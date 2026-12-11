@@ -1,5 +1,51 @@
 {
   "stagingBranch": "staging/platform-canary",
-  "generatedAt": "2026-01-08T10:41:33.328Z",
-  "branches": []
+  "generatedAt": "2026-12-11T20:55:59.194Z",
+  "branches": [
+    {
+      "name": "autosave/main",
+      "requires": [
+        "install",
+        "build",
+        "test",
+        "baseline"
+      ]
+    },
+    {
+      "name": "ci/registry-update",
+      "requires": [
+        "install",
+        "build",
+        "test",
+        "baseline"
+      ]
+    },
+    {
+      "name": "dependabot/npm_and_yarn/npm_and_yarn-3df0d07f99",
+      "requires": [
+        "install",
+        "build",
+        "test",
+        "baseline"
+      ]
+    },
+    {
+      "name": "main",
+      "requires": [
+        "install",
+        "build",
+        "test",
+        "baseline"
+      ]
+    },
+    {
+      "name": "worker-preview",
+      "requires": [
+        "install",
+        "build",
+        "test",
+        "baseline"
+      ]
+    }
+  ]
 }
