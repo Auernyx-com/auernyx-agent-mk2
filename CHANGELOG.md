@@ -6,6 +6,9 @@
   answers `internal_error ref=<id>` instead of the raw error message, which
   could hold local file paths (CodeQL #3). The full message goes to the
   daemon's stderr and to a `daemon.error` ledger entry with the same id.
+  If the ledger write itself fails, that is reported on stderr and the caller
+  still gets the 500. Not changed: capability failures (422) still return their
+  reason in `hints`, and `GET /ledger` still shows the full message.
 - Fixed a gap found on the way: `/plan` and `/step` crashes wrote no ledger
   entry at all; only `/run` did.
 - `core/state.ts`: the session id uses `crypto.randomUUID()` instead of

@@ -846,7 +846,14 @@ function writeInternalError(res: http.ServerResponse, core: AuernyxCore, route: 
     const msg = err instanceof Error ? err.message : String(err);
     // eslint-disable-next-line no-console
     console.error(`[daemon] ${route} failed, ref=${errorId}: ${msg}`);
-    core.ledger.append(core.sessionId, "daemon.error", { errorId, route, error: msg });
+    try {
+        core.ledger.append(core.sessionId, "daemon.error", { errorId, route, error: msg });
+    } catch (ledgerErr) {
+        // Callers are already inside a catch block: throwing here would be an
+        // unhandled rejection, which stops the daemon.
+        // eslint-disable-next-line no-console
+        console.error(`[daemon] ref=${errorId} NOT written to ledger: ${ledgerErr instanceof Error ? ledgerErr.message : String(ledgerErr)}`);
+    }
     writeJson(res, 500, { ok: false, error: `internal_error ref=${errorId}` } satisfies DaemonRunResponse);
 }
 

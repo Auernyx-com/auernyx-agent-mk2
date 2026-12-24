@@ -571,3 +571,29 @@ for (const route of ["/run", "/plan", "/step"]) {
     });
   }
 }
+
+test("a crash while the ledger is unreadable still gets a 500, and the daemon keeps running", async () => {
+  const repoRoot = makeServerRepoRoot();
+  const daemon = await startTestDaemon(repoRoot, { writeEnabled: true });
+  const stderr: string[] = [];
+  const originalError = console.error;
+  try {
+    // A directory where the ledger file belongs makes Ledger.append throw.
+    const ledgerFile = path.join(repoRoot, "logs", "ledger.ndjson");
+    fs.rmSync(ledgerFile);
+    fs.mkdirSync(ledgerFile);
+
+    console.error = (...args: unknown[]) => void stderr.push(args.join(" "));
+    const r = await httpPostJson(daemon.port, "/plan", null);
+    console.error = originalError;
+
+    assert.equal(r.status, 500);
+    assert.match((r.json as any).error, /^internal_error ref=/);
+    assert.ok(stderr.some((l) => l.includes("NOT written to ledger")), "the lost ledger entry is reported");
+    const after = await httpRequest(daemon.port, "GET", "/?format=json");
+    assert.equal(after.status, 200);
+  } finally {
+    console.error = originalError;
+    daemon.close();
+  }
+});
