@@ -1,0 +1,9 @@
+{
+  "governance_record": "2026-12-24-branch-fix-daemon-timeout-double-run",
+  "authorization_logic": "Ghostwolf101 authorized via allowlist for branch fix/daemon-timeout-double-run: fix: a slow daemon step can no longer run twice (record committed by the author in the PR's first push, tools/open-pr.sh)",
+  "signature": "Ghostwolf101-2026-12-24-fix/daemon-timeout-double-run",
+  "authorizedBy": "Ghostwolf101",
+  "authorizedAt": "2026-12-24",
+  "reason": "fix/daemon-timeout-double-run: fix: a slow daemon step can no longer run twice",
+  "branch": "fix/daemon-timeout-double-run"
+}
