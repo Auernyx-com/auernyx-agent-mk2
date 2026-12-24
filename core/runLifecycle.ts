@@ -4,7 +4,7 @@ import type { Approval, StepApproval } from "./approvals";
 import type { Router, RouterContext } from "./router";
 import { legitimacyGate } from "./legitimacyGate";
 import { planForIntent, type Plan, type PlanStep } from "./planner";
-import { createReceiptWriter, ReceiptUnavailableError, type ReceiptFailure, type ReceiptWriter } from "./receipts";
+import { createReceiptWriter, ReceiptUnavailableError, writeRequestRecord, type ReceiptFailure, type ReceiptWriter } from "./receipts";
 import { loadConfig } from "./config";
 import { evidenceFromExternalRef, evidenceFromFileHash, evidenceFromPastedText, type Evidence } from "./evidence";
 import { ApprovalRequiredError } from "./approvals";
@@ -13,7 +13,7 @@ import { sha256Hex, stableStringify } from "./crypto";
 import { computeReceiptHash, RECEIPT_HASH_VERSION } from "./receiptHash";
 import { gitStatusPorcelain, isDirtyPorcelain } from "./git";
 import { canonGitignoreStatus, computePlanHash, computePseudoDiff, loadVsCodePolicy } from "./vscodePolicy";
-import { GovernanceRefusalError } from "./governanceRefusal";
+import { GovernanceRefusalError, isBeforeAnyChange } from "./governanceRefusal";
 import { getApproverIdentity } from "./kintsugi/memory";
 
 type DecisionCode = "OK_PREVIEW_ONLY" | "OK_APPLIED";
@@ -36,6 +36,9 @@ export type RunLifecycleResult = {
     receipt?: { runId: string; dirPath: string };
     // Set when the receipt is missing or incomplete; ok is then always false.
     receiptFailure?: { file: string; code: string };
+    // Set when ok is false but these writing steps had started, so they may
+    // have changed something. A gate refusal never sets it.
+    writesStarted?: string[];
 };
 
 export type EvidenceInput =
@@ -55,6 +58,8 @@ type RunLifecycleArgs = {
     // Preferred path: per-step approvals.
     stepApprovals?: StepApproval[];
     evidence?: EvidenceInput[];
+    // The client's id for this request, saved in the receipt before any step.
+    requestId?: string;
 };
 
 // What the run had done, kept outside executeRun so a receipt failure can say so.
@@ -63,6 +68,7 @@ type RunProgress = {
     outputs: unknown[];
     completedStepIds: string[];
     runningStepId?: string;
+    writesStarted: string[];
 };
 
 // Placeholder reason for a run stopped only because its receipt failed;
@@ -86,8 +92,9 @@ export async function runLifecycle(args: RunLifecycleArgs): Promise<RunLifecycle
         return reportReceiptFailure(args, err.failure, refusal, { ok: false });
     }
 
-    const progress: RunProgress = { receiptOpened: false, outputs: [], completedStepIds: [] };
+    const progress: RunProgress = { receiptOpened: false, outputs: [], completedStepIds: [], writesStarted: [] };
     const result = await executeRun(args, cfg, vscodePolicy, receipt, progress);
+    if (progress.writesStarted.length && (!result.ok || receipt.failure())) result.writesStarted = progress.writesStarted;
 
     // Every return path passes here: no run reports success on a broken receipt.
     const failure = receipt.failure();
@@ -104,7 +111,7 @@ export async function runLifecycle(args: RunLifecycleArgs): Promise<RunLifecycle
         code: own?.code ?? "REFUSE_AUDIT_WEAKENING",
         reason: [...(own ? [own.reason] : []), ...parts].join("; "),
     };
-    receipt.replaceRecord("final.json", { ok: false, status: "REFUSED", decision_code: refusal.code, stage: "receipt", refusal });
+    receipt.replaceRecord("final.json", { ok: false, status: "REFUSED", decision_code: refusal.code, stage: "receipt", ...(progress.writesStarted.length ? { writesStarted: progress.writesStarted } : {}), refusal });
     correctGovernanceRecord(receipt, refusal);
     return reportReceiptFailure(args, failure, refusal, {
         ...result,
@@ -224,6 +231,7 @@ async function executeRun(
 
     const intake = { intent: args.intent, input: args.input };
     receipt.writeJson("intake.json", intake);
+    if (args.requestId) writeRequestRecord(receipt, args.requestId, args.executeStepId);
     receipt.ensureEmptyFile("approvals.ndjson");
     receipt.ensureEmptyFile("toolcalls.ndjson");
 
@@ -945,7 +953,16 @@ async function executeRun(
 
             const ctx: RouterContext = {
                 ...args.ctx,
-                execution: { planId: plan.planId, stepId: step.id }
+                execution: { planId: plan.planId, stepId: step.id },
+                onWriteStart: () => {
+                    // On disk first: the receipt is what people check after a lost reply.
+                    receipt.appendEvent("write.start", { id: step.id });
+                    if (receipt.failure()) {
+                        progress.runningStepId = undefined;
+                        throw new Error(RECEIPT_STOP);
+                    }
+                    progress.writesStarted.push(step.id);
+                }
             };
 
             progress.runningStepId = step.id;
@@ -1025,7 +1042,12 @@ async function executeRun(
         };
     } catch (e) {
         const refusal = classifyToCanonicalRefusal(e);
-        receipt.appendEvent("step.error", { refusal });
+        if (isBeforeAnyChange(e)) {
+            progress.writesStarted = progress.writesStarted.filter((id) => id !== progress.runningStepId);
+            progress.runningStepId = undefined;
+        }
+        const writesStarted = progress.writesStarted.length ? { writesStarted: progress.writesStarted } : {};
+        receipt.appendEvent("step.error", { refusal, ...writesStarted });
         receipt.writeJson("outputs.json", { outputs });
 
         const gitPost = vscodePolicy.git_rules.capture_status_porcelain_post ? captureGit("post") : { ok: false, error: "git_capture_disabled" };
@@ -1054,6 +1076,8 @@ async function executeRun(
             stage: "execution",
             planId: plan.planId,
             ...(warnings.length ? { warnings } : {}),
+            // Steps that may have changed something, not undone.
+            ...writesStarted,
             refusal: { code: refusal.code, reason: refusal.message }
         });
         const finalized = receipt.finalize();

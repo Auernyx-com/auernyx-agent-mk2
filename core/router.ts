@@ -30,6 +30,9 @@ export interface RouterContext {
         planId: string;
         stepId: string;
     };
+
+    // Called once every gate has passed, just before a writing capability runs.
+    onWriteStart?: () => void;
 }
 
 export type CapabilityFn = (ctx: RouterContext, input?: unknown) => Promise<unknown>;
@@ -159,6 +162,7 @@ export function createRouter(policy: Policy, capabilities: Record<CapabilityName
         }
 
         const fn = capabilities[capability];
+        if (!meta.readOnly) ctx.onWriteStart?.();
         return fn({ ...ctx, approval }, input);
     }
 

@@ -16,7 +16,7 @@
  */
 
 import { createCore } from "../../core/server";
-import { tryRunViaDaemon } from "../../core/daemonClient";
+import { DAEMON_BUSY, tryRunViaDaemon } from "../../core/daemonClient";
 import { createHumanApproval } from "../../core/approvals";
 import { capabilityRequiresApproval, CapabilityName, getCapabilityMeta } from "../../core/policy";
 import { runLifecycle } from "../../core/runLifecycle";
@@ -301,6 +301,11 @@ function printStepOutputs(outputs: unknown): void {
     console.error("Steps that already ran:\n" + JSON.stringify(outputs, null, 2));
 }
 
+function onSlowStep(): void {
+    // eslint-disable-next-line no-console
+    console.error("Daemon is still working. Stopping this command won't stop the run.");
+}
+
 async function main() {
     const repoRoot = process.cwd();
     const argv = process.argv.slice(2);
@@ -370,9 +375,9 @@ async function main() {
                 ...(daemonRollbackPointIds.length > 0 ? { acknowledgedRollbackPointIds: daemonRollbackPointIds } : {}),
             };
 
-            const retry = await tryRunViaDaemon({ repoRoot }, daemonIntent, daemonInput, approval);
+            const retry = await tryRunViaDaemon({ repoRoot, onSlowStep }, daemonIntent, daemonInput, approval);
             if (retry === null) {
-                // daemon disappeared mid-flight; fall through to local
+                // daemon disappeared before any step was sent; fall through to local
                 daemonResp = null;
             } else {
                 daemonResp = retry;
@@ -418,7 +423,12 @@ async function main() {
                     console.error(daemonResp.reason);
                     printStepOutputs(daemonResp.result);
                 }
-                process.exit(3);
+                if (daemonResp.error === DAEMON_BUSY) {
+                    // eslint-disable-next-line no-console
+                    console.error("Try again shortly. For a read-only command, --local runs it without the daemon.");
+                }
+                // 5: something ran or may have, so a script must not just retry.
+                process.exit(daemonResp.mayHaveRun ? 5 : 3);
             }
 
             // eslint-disable-next-line no-console
@@ -487,7 +497,11 @@ async function main() {
         console.error(lifecycle.refusal?.code ?? lifecycle.refusal?.reason ?? "refused");
         // The reason is already on stderr (runLifecycle prints receipt failures).
         if (lifecycle.receiptFailure) printStepOutputs(lifecycle.result);
-        process.exit(3);
+        if (lifecycle.writesStarted) {
+            // eslint-disable-next-line no-console
+            console.error(`${lifecycle.refusal?.reason}\nThese steps may have changed something, and it was not undone: ${lifecycle.writesStarted.join(",")}. Check the receipt before running this again: ${lifecycle.receipt?.dirPath}`);
+        }
+        process.exit(lifecycle.writesStarted ? 5 : 3);
     }
 
     core.ledger.append(core.sessionId, "cli.intent", { input: raw, capability: lifecycle.capability, result: lifecycle.result });

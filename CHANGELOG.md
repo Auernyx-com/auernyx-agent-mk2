@@ -1,5 +1,43 @@
 # Changelog
 
+## 2026-12-24 — A slow step can no longer run twice
+
+Reproduced first: with a daemon running, a firewall apply that took 2.5 seconds
+was applied twice. The CLI gave up on the daemon after 1.5 seconds, took that as
+"no daemon", and ran the same write locally while the daemon was still working:
+two OK receipts, exit 0, no warning.
+
+- `core/daemonClient.ts`: a request runs locally only if the daemon was never
+  reached. After connecting, the client waits 10 seconds for a plan and 120
+  seconds for a step. New results: `daemon_busy` (no answer to a plan, nothing
+  ran), `outcome_unknown` (a step was sent and no usable result came back, so it
+  may have run) and `daemon_lost_partway` (the daemon went away between steps).
+  The same mix-up after a daemon crash or an unreadable reply is fixed too.
+  Another program on the daemon's port still counts as no daemon.
+- `core/server.ts`, `core/runLifecycle.ts`, `core/receipts.ts`: the client sends
+  a `requestId` with each step, and it is saved as `request.json` in the receipt
+  before the step starts. After a lost reply the client looks the receipt up and
+  prints its folder (in the daemon's repo, if that differs) and whether the run
+  finished. `/step` answers 400 to a
+  malformed `requestId`; leaving it out still works.
+- `core/router.ts`, `core/runLifecycle.ts`: a run now reports which writing steps
+  had started when it failed (`writesStarted`). Before, a firewall apply that
+  went through and then failed its status check came back as a bare refusal
+  code, as if nothing had happened. It is saved in the receipt too: a
+  `write.start` event before the write, and `writesStarted` in `final.json`.
+- `core/governanceRefusal.ts`: capabilities mark errors thrown before their first
+  change with `beforeAnyChange()`, so a disabled add-on or bad input is still a
+  plain refusal. An unmarked error counts as "may have changed something".
+- `clients/cli/auernyx.ts`: says when the daemon is still working after 1.5
+  seconds. New exit code 5, with or without a daemon: something ran, or may
+  have, so don't just retry. A refusal before anything started still exits 3.
+- `clients/vscode/extension.ts`: an unknown outcome is titled "CHECK THE
+  RECEIPT", not "REFUSED". If the daemon is busy, a read-only command offers
+  "Run locally".
+- Changed on purpose: read-only requests follow the same rule. If a daemon
+  accepts the connection but never answers, a scan stops with a message instead
+  of running locally; `--local` runs it without the daemon.
+
 ## 2026-12-24 — A run never goes ahead, or reports success, without its receipt
 
 Reproduced first: with `.auernyx/receipts` blocked, scans, previews and writes

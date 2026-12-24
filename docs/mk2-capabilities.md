@@ -412,7 +412,7 @@ More structured CLI inputs:
 The VS Code extension acts as a thin wrapper:
 
 - It attempts to call the daemon first.
-- If the daemon isn’t running, it falls back to local execution.
+- If the daemon isn’t running, it falls back to local execution. A daemon that is reached but slow never triggers a local run.
 
 Commands:
 - `Ask Auernyx`
