@@ -1,5 +1,31 @@
 # Changelog
 
+## 2026-12-24 — A run never goes ahead, or reports success, without its receipt
+
+Reproduced first: with `.auernyx/receipts` blocked, scans, previews and writes
+all ran and reported OK with no receipt; on a full disk a write reported OK
+with a 0-byte `final.json`; and a receipt that broke during step 1 did not stop
+step 2 from writing.
+
+- `core/receipts.ts`: a receipt folder that can't be created now throws
+  (`null` only means `receiptsEnabled: false`). Failed writes are remembered in
+  `failure()` instead of being swallowed. `final.json` is written aside and
+  renamed, so it is never half-written. After a receipt failure, a `final.json`
+  or `governance.json` that already said OK is replaced with the refusal (or
+  renamed `*.invalid.json` if that can't be written).
+- `core/runLifecycle.ts`: no receipt means the run is refused before anything
+  runs (`REFUSE_AUDIT_WEAKENING`, `receipt_unavailable:...`), read-only and
+  preview runs included. If the receipt breaks later, no further step starts
+  and the run reports `receipt_incomplete:...` with the steps already run.
+  Finished steps are not undone. A run already refused for another reason keeps
+  its code and gains the receipt failure in its reason.
+- The refusal goes to the caller, to stderr, and to the ledger as
+  `lifecycle.receipt_failed` when a ledger is available and writable.
+- `core/server.ts`: `/plan` no longer answers 200 when the receipt failed.
+  `/run` and `/step` return the finished steps' outputs with the 422.
+- Effect: on a full or read-only disk every run refuses, recovery capabilities
+  included. Fix the disk or permissions outside Mk2, then run again.
+
 ## 2026-12-24 — CodeQL findings: crash replies, session id, no-op replaces
 
 - `core/server.ts`: an unexpected failure on `/run`, `/plan` or `/step` now

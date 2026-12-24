@@ -597,3 +597,53 @@ test("a crash while the ledger is unreadable still gets a 500, and the daemon ke
     daemon.close();
   }
 });
+
+// ─── A failed receipt is never reported as success ─────────────────────────
+
+test("/plan, /step and /run all refuse with 422 when the receipt folder can't be created", async () => {
+  const repoRoot = makeServerRepoRoot();
+  const daemon = await startTestDaemon(repoRoot, { writeEnabled: true });
+  try {
+    fs.rmSync(path.join(repoRoot, ".auernyx", "receipts"), { recursive: true, force: true });
+    fs.writeFileSync(path.join(repoRoot, ".auernyx", "receipts"), "not a folder");
+    const intent = "scan the repo";
+    for (const [route, body] of [
+      ["/plan", { intent }],
+      ["/step", { intent, stepId: "step-1", approval: validApproval }],
+      ["/run", { intent, approval: validApproval }],
+    ] as const) {
+      const r = await httpPostJson(daemon.port, route, body);
+      assert.equal(r.status, 422, route);
+      assert.equal((r.json as any).ok, false, route);
+      assert.equal((r.json as any).error, "REFUSE_AUDIT_WEAKENING", route);
+      assert.match((r.json as any).hints.reason, /^receipt_unavailable:/, route);
+      assert.equal(r.bodyText.includes(repoRoot), false, `${route} leaks a local path`);
+    }
+  } finally {
+    daemon.close();
+  }
+});
+
+test("/plan refuses when the receipt breaks after the plan was made", async () => {
+  const repoRoot = makeServerRepoRoot();
+  const daemon = await startTestDaemon(repoRoot, { writeEnabled: true });
+  // The real module object: `import * as fs` is a read-only view of it.
+  const realFs = require("fs");
+  const realWrite = realFs.writeFileSync;
+  try {
+    // Only governance.json fails: by then the plan exists, which is what
+    // used to be enough for a 200.
+    realFs.writeFileSync = (file: any, ...rest: any[]) => {
+      if (String(file).endsWith("governance.json")) throw Object.assign(new Error("disk full"), { code: "ENOSPC" });
+      return realWrite(file, ...rest);
+    };
+    const r = await httpPostJson(daemon.port, "/plan", { intent: "scan the repo" });
+    assert.equal(r.status, 422);
+    assert.equal((r.json as any).ok, false);
+    assert.equal((r.json as any).error, "REFUSE_AUDIT_WEAKENING");
+    assert.match((r.json as any).hints.reason, /receipt_incomplete:governance\.json:ENOSPC; no steps run$/);
+  } finally {
+    daemon.close();
+    realFs.writeFileSync = realWrite;
+  }
+});

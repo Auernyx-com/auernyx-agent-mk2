@@ -1,8 +1,10 @@
+import * as fs from "fs";
+import * as path from "path";
 import type { Approval, StepApproval } from "./approvals";
 import type { Router, RouterContext } from "./router";
 import { legitimacyGate } from "./legitimacyGate";
 import { planForIntent, type Plan, type PlanStep } from "./planner";
-import { createReceiptWriter } from "./receipts";
+import { createReceiptWriter, ReceiptUnavailableError, type ReceiptFailure, type ReceiptWriter } from "./receipts";
 import { loadConfig } from "./config";
 import { evidenceFromExternalRef, evidenceFromFileHash, evidenceFromPastedText, type Evidence } from "./evidence";
 import { ApprovalRequiredError } from "./approvals";
@@ -32,6 +34,8 @@ export type RunLifecycleResult = {
     missingStepIds?: string[];
     warnings?: string[];
     receipt?: { runId: string; dirPath: string };
+    // Set when the receipt is missing or incomplete; ok is then always false.
+    receiptFailure?: { file: string; code: string };
 };
 
 export type EvidenceInput =
@@ -39,7 +43,7 @@ export type EvidenceInput =
     | { type: "file_hash"; path: string; notes?: string }
     | { type: "external_ref"; ref: string; notes?: string };
 
-export async function runLifecycle(args: {
+type RunLifecycleArgs = {
     router: Router;
     ctx: RouterContext;
     intent: string;
@@ -51,19 +55,121 @@ export async function runLifecycle(args: {
     // Preferred path: per-step approvals.
     stepApprovals?: StepApproval[];
     evidence?: EvidenceInput[];
-}): Promise<RunLifecycleResult> {
+};
+
+// What the run had done, kept outside executeRun so a receipt failure can say so.
+type RunProgress = {
+    receiptOpened: boolean;
+    outputs: unknown[];
+    completedStepIds: string[];
+    runningStepId?: string;
+};
+
+// Placeholder reason for a run stopped only because its receipt failed;
+// runLifecycle replaces it with the details.
+const RECEIPT_STOP = "receipt_stop";
+
+export async function runLifecycle(args: RunLifecycleArgs): Promise<RunLifecycleResult> {
+    // Loaded first: a broken config throws before a receipt folder is made.
+    const cfg = loadConfig(args.ctx.repoRoot);
+    const vscodePolicy = loadVsCodePolicy(args.ctx.repoRoot);
+
+    let receipt: ReceiptWriter;
+    try {
+        // Receipts are always-on for audit cleanliness.
+        const writer = createReceiptWriter(args.ctx.repoRoot, { receiptsEnabled: true });
+        if (!writer) throw new ReceiptUnavailableError({ file: "receipt folder", code: "disabled", detail: "receipts are disabled" });
+        receipt = writer;
+    } catch (err) {
+        if (!(err instanceof ReceiptUnavailableError)) throw err;
+        const refusal = { code: "REFUSE_AUDIT_WEAKENING", reason: `${err.message}; no steps run` };
+        return reportReceiptFailure(args, err.failure, refusal, { ok: false });
+    }
+
+    const progress: RunProgress = { receiptOpened: false, outputs: [], completedStepIds: [] };
+    const result = await executeRun(args, cfg, vscodePolicy, receipt, progress);
+
+    // Every return path passes here: no run reports success on a broken receipt.
+    const failure = receipt.failure();
+    if (!failure) return result;
+
+    const parts = [`${progress.receiptOpened ? "receipt_incomplete" : "receipt_unavailable"}:${failure.file}:${failure.code}`];
+    if (progress.completedStepIds.length) parts.push(`steps already run: ${progress.completedStepIds.join(",")}`);
+    if (progress.runningStepId) parts.push(`step failed partway: ${progress.runningStepId}`);
+    parts.push(progress.completedStepIds.length || progress.runningStepId ? "changes not undone" : "no steps run");
+
+    // A run already refused for its own reason keeps that code and reason.
+    const own = result.refusal && result.refusal.reason !== RECEIPT_STOP ? result.refusal : undefined;
+    const refusal = {
+        code: own?.code ?? "REFUSE_AUDIT_WEAKENING",
+        reason: [...(own ? [own.reason] : []), ...parts].join("; "),
+    };
+    receipt.replaceRecord("final.json", { ok: false, status: "REFUSED", decision_code: refusal.code, stage: "receipt", refusal });
+    correctGovernanceRecord(receipt, refusal);
+    return reportReceiptFailure(args, failure, refusal, {
+        ...result,
+        ok: false,
+        ...(progress.outputs.length ? { result: progress.outputs } : {}),
+    });
+}
+
+// governance.json is written before the last receipt files, so it can already
+// say OK_* with a valid hash when the receipt breaks. Turn it into the refusal.
+function correctGovernanceRecord(receipt: ReceiptWriter, refusal: { code: string; reason: string }) {
+    let record: any;
+    try {
+        record = JSON.parse(fs.readFileSync(path.join(receipt.dirPath, "governance.json"), "utf8"));
+    } catch {
+        return; // Missing or half-written: it claims nothing, and verify-receipts flags it.
+    }
+    if (!String(record?.decision_code).startsWith("OK_")) return;
+    receipt.replaceRecord("governance.json", {
+        ...record,
+        decision_code: refusal.code,
+        message: refusal.reason,
+        receipt_hash_sha256: computeReceiptHash(refusal.code, record.plan_hash_sha256, record.diff_hash_sha256, refusal.reason),
+    });
+}
+
+// The receipt can't hold this refusal, so it goes to stderr, the ledger when
+// one is available, and the caller.
+function reportReceiptFailure(
+    args: RunLifecycleArgs,
+    failure: ReceiptFailure,
+    refusal: { code: string; reason: string },
+    result: RunLifecycleResult
+): RunLifecycleResult {
+    // eslint-disable-next-line no-console
+    console.error(`[receipts] ${refusal.code}: ${refusal.reason} (run ${result.receipt?.runId ?? "none"}): ${failure.detail}`);
+    const receiptFailure = { file: failure.file, code: failure.code };
+    try {
+        args.ctx.ledger?.append(args.ctx.sessionId, "lifecycle.receipt_failed", {
+            intent: args.intent,
+            capability: result.capability,
+            refusal,
+            receipt: result.receipt,
+            receiptFailure,
+        });
+    } catch (err) {
+        // eslint-disable-next-line no-console
+        console.error(`[receipts] ledger entry not written: ${err instanceof Error ? err.message : String(err)}`);
+    }
+    return { ...result, refusal, receiptFailure };
+}
+
+async function executeRun(
+    args: RunLifecycleArgs,
+    cfg: ReturnType<typeof loadConfig>,
+    vscodePolicy: ReturnType<typeof loadVsCodePolicy>,
+    receipt: ReceiptWriter,
+    progress: RunProgress
+): Promise<RunLifecycleResult> {
     // GOVERNANCE LAW (must remain true):
     // - Single execution path: all real execution flows through runLifecycle.
     // - Plan-based execution only: router will reject any unmarked execution.
     // - Step-scoped approvals: every executed step requires a StepApproval.
     // - Receipts are mandatory: success and refusal produce an end-to-end trail.
-    const cfg = loadConfig(args.ctx.repoRoot);
-    const vscodePolicy = loadVsCodePolicy(args.ctx.repoRoot);
-
-    // Receipts are always-on for audit cleanliness.
-    const receipt = createReceiptWriter(args.ctx.repoRoot, { receiptsEnabled: true });
-
-
+    //   No step starts, and no run reports success, once the receipt has failed.
     const classifyToCanonicalRefusal = (err: unknown): { code: RefusalCode; message: string; protectedPathViolation: boolean } => {
         // Protected path violations must be hard-coded to the canonical refusal code.
         if (err instanceof GovernanceRefusalError) {
@@ -111,17 +217,22 @@ export async function runLifecycle(args: {
 
     const captureGit = (name: "pre" | "post") => {
         const st = gitStatusPorcelain(args.ctx.repoRoot);
-        if (receipt) {
-            receipt.writeJson(`git/status.${name}.json`, st);
-            receipt.writeText(`git/status.${name}.porcelain.txt`, st.ok ? (st.porcelain ?? "") : `ERROR: ${st.error ?? "git_error"}`);
-        }
+        receipt.writeJson(`git/status.${name}.json`, st);
+        receipt.writeText(`git/status.${name}.porcelain.txt`, st.ok ? (st.porcelain ?? "") : `ERROR: ${st.error ?? "git_error"}`);
         return st;
     };
 
     const intake = { intent: args.intent, input: args.input };
-    receipt?.writeJson("intake.json", intake);
-    receipt?.ensureEmptyFile("approvals.ndjson");
-    receipt?.ensureEmptyFile("toolcalls.ndjson");
+    receipt.writeJson("intake.json", intake);
+    receipt.ensureEmptyFile("approvals.ndjson");
+    receipt.ensureEmptyFile("toolcalls.ndjson");
+
+    // A folder that won't take its first files is no receipt: stop here, before
+    // provenance or any step touches anything.
+    if (receipt.failure()) {
+        return { ok: false, refusal: { code: "REFUSE_AUDIT_WEAKENING", reason: RECEIPT_STOP }, receipt: receipt.finalize() };
+    }
+    progress.receiptOpened = true;
 
     // Provenance verification happens before any human-facing response.
     // If provenance fails, enter Obsidian's Judgment and restrict privileged execution.
@@ -130,7 +241,7 @@ export async function runLifecycle(args: {
     const prov = verifyProvenance(args.ctx.repoRoot);
     if (!prov.ok) {
         appendProvenanceAudit(args.ctx.repoRoot, { kind: "provenance.fail", data: prov });
-        receipt?.appendEvent("provenance.fail", prov);
+        receipt.appendEvent("provenance.fail", prov);
         activateJudgment(args.ctx.repoRoot, prov);
 
         // Allow read-only intents to continue; refuse privileged operations.
@@ -148,10 +259,10 @@ export async function runLifecycle(args: {
     } else {
         // Provenance ok => clear any prior judgment marker.
         clearJudgment(args.ctx.repoRoot);
-        receipt?.appendEvent("provenance.ok");
+        receipt.appendEvent("provenance.ok");
         // A seal from before sealed copies gets its copy now (config proven by hash).
         if (recordSealedCopyIfMissing(args.ctx.repoRoot, { writeEnabled: provenanceWriteEnabled }).written) {
-            receipt?.appendEvent("provenance.sealed_copy_restored");
+            receipt.appendEvent("provenance.sealed_copy_restored");
         }
     }
 
@@ -163,9 +274,9 @@ export async function runLifecycle(args: {
         const gitPost = vscodePolicy.git_rules.capture_status_porcelain_post ? captureGit("post") : { ok: false, error: "git_capture_disabled" };
 
         const refusal = { code: "REFUSE_AMBIGUOUS_REQUEST" as const, message: `illegitimate_request:${gate.reason}` };
-        receipt?.writeJson("legitimacy.json", gate);
-        receipt?.appendEvent("refusal", refusal);
-        receipt?.writeJson("governance.json", {
+        receipt.writeJson("legitimacy.json", gate);
+        receipt.appendEvent("refusal", refusal);
+        receipt.writeJson("governance.json", {
             decision_code: refusal.code,
             write_gate: { env: cfg.writeEnabled, armed: false },
             git_porcelain_pre: gitPre.ok ? (gitPre.porcelain ?? "") : "",
@@ -182,16 +293,16 @@ export async function runLifecycle(args: {
             repo_root: args.ctx.repoRoot,
             invocation: intake,
         });
-        receipt?.writeJson("final.json", { ok: false, status: "REFUSED", stage: "legitimacy", refusal: { code: refusal.code, reason: refusal.message } });
-        const finalized = receipt?.finalize();
+        receipt.writeJson("final.json", { ok: false, status: "REFUSED", stage: "legitimacy", refusal: { code: refusal.code, reason: refusal.message } });
+        const finalized = receipt.finalize();
         return {
             ok: false,
             refusal: { code: refusal.code, reason: refusal.message },
-            ...(finalized ? { receipt: finalized } : {})
+            receipt: finalized
         };
     }
 
-    receipt?.writeJson("legitimacy.json", gate);
+    receipt.writeJson("legitimacy.json", gate);
 
     let plan: Plan;
     try {
@@ -201,8 +312,8 @@ export async function runLifecycle(args: {
         const gitPost = vscodePolicy.git_rules.capture_status_porcelain_post ? captureGit("post") : { ok: false, error: "git_capture_disabled" };
         const msg = e instanceof Error ? e.message : String(e);
         const refusal = { code: "REFUSE_AMBIGUOUS_REQUEST" as const, message: `unroutable_intent:${msg}` };
-        receipt?.appendEvent("unroutable", { intent: args.intent, error: msg });
-        receipt?.writeJson("governance.json", {
+        receipt.appendEvent("unroutable", { intent: args.intent, error: msg });
+        receipt.writeJson("governance.json", {
             decision_code: refusal.code,
             write_gate: { env: cfg.writeEnabled, armed: false },
             git_porcelain_pre: gitPre.ok ? (gitPre.porcelain ?? "") : "",
@@ -219,16 +330,16 @@ export async function runLifecycle(args: {
             repo_root: args.ctx.repoRoot,
             invocation: intake,
         });
-        receipt?.writeJson("final.json", { ok: false, status: "REFUSED", stage: "planning", refusal: { code: refusal.code, reason: refusal.message } });
-        const finalized = receipt?.finalize();
+        receipt.writeJson("final.json", { ok: false, status: "REFUSED", stage: "planning", refusal: { code: refusal.code, reason: refusal.message } });
+        const finalized = receipt.finalize();
         return {
             ok: false,
             refusal: { code: refusal.code, reason: refusal.message },
-            ...(finalized ? { receipt: finalized } : {})
+            receipt: finalized
         };
     }
 
-    receipt?.writeJson("plan.json", plan);
+    receipt.writeJson("plan.json", plan);
 
     const plannedCapability = plan.steps[0]?.tool?.name;
     const proposedFiles: string[] = (() => {
@@ -267,8 +378,8 @@ export async function runLifecycle(args: {
 
     const diffPreview = computePseudoDiff({ capability: plannedCapability as any, proposedFiles });
     const planHashSha256 = computePlanHash(plan);
-    receipt?.writeText("diff.preview.txt", diffPreview.text);
-    receipt?.writeJson("preview.json", {
+    receipt.writeText("diff.preview.txt", diffPreview.text);
+    receipt.writeJson("preview.json", {
         timestamp_local: timestampLocal,
         timestamp_utc: timestampUtc,
         repo_root: args.ctx.repoRoot,
@@ -295,8 +406,8 @@ export async function runLifecycle(args: {
                 message: `dangling_rollback_ref:${dangling.join(",")}`,
                 protectedPathViolation: false
             };
-            receipt?.appendEvent("rollback.dangling_ref", { dangling });
-            receipt?.writeJson("governance.json", {
+            receipt.appendEvent("rollback.dangling_ref", { dangling });
+            receipt.writeJson("governance.json", {
                 decision_code: refusal.code,
                 write_gate: { env: cfg.writeEnabled, armed: false },
                 git_porcelain_pre: gitPre.ok ? (gitPre.porcelain ?? "") : "",
@@ -313,14 +424,14 @@ export async function runLifecycle(args: {
                 repo_root: args.ctx.repoRoot,
                 invocation: intake,
             });
-            receipt?.writeJson("final.json", { ok: false, status: "REFUSED", stage: "preflight", planId: plan.planId, refusal: { code: refusal.code, reason: refusal.message } });
-            const finalized = receipt?.finalize();
+            receipt.writeJson("final.json", { ok: false, status: "REFUSED", stage: "preflight", planId: plan.planId, refusal: { code: refusal.code, reason: refusal.message } });
+            const finalized = receipt.finalize();
             return {
                 ok: false,
                 capability: plannedCapability,
                 plan,
                 refusal: { code: refusal.code, reason: refusal.message },
-                ...(finalized ? { receipt: finalized } : {})
+                receipt: finalized
             };
         }
     }
@@ -337,8 +448,8 @@ export async function runLifecycle(args: {
             message: "ambiguous_side_effect_request",
             protectedPathViolation: false
         };
-        receipt?.appendEvent("refusal", refusal);
-        receipt?.writeJson("governance.json", {
+        receipt.appendEvent("refusal", refusal);
+        receipt.writeJson("governance.json", {
             decision_code: refusal.code,
             write_gate: { env: cfg.writeEnabled, armed: false },
             git_porcelain_pre: gitPre.ok ? (gitPre.porcelain ?? "") : "",
@@ -355,19 +466,19 @@ export async function runLifecycle(args: {
             repo_root: args.ctx.repoRoot,
             invocation: intake,
         });
-        receipt?.writeJson("final.json", { ok: false, status: "REFUSED", stage: "preflight", refusal: { code: refusal.code, reason: refusal.message } });
-        const finalized = receipt?.finalize();
+        receipt.writeJson("final.json", { ok: false, status: "REFUSED", stage: "preflight", refusal: { code: refusal.code, reason: refusal.message } });
+        const finalized = receipt.finalize();
         return {
             ok: false,
             capability: plannedCapability,
             plan,
             refusal: { code: refusal.code, reason: refusal.message },
-            ...(finalized ? { receipt: finalized } : {})
+            receipt: finalized
         };
     }
 
     const evidenceOut: Evidence[] = [];
-    if (receipt && Array.isArray(args.evidence) && args.evidence.length > 0) {
+    if (Array.isArray(args.evidence) && args.evidence.length > 0) {
         for (const ev of args.evidence) {
             try {
                 if (ev.type === "pasted_text") {
@@ -432,7 +543,7 @@ export async function runLifecycle(args: {
 
     if (unknownApprovalStepIds.size > 0) {
         const unknown = Array.from(unknownApprovalStepIds).sort();
-        receipt?.appendEvent("approval.unknown_step", { unknownStepIds: unknown, knownStepIds: Array.from(planStepIds).sort() });
+        receipt.appendEvent("approval.unknown_step", { unknownStepIds: unknown, knownStepIds: Array.from(planStepIds).sort() });
         const gitPost = vscodePolicy.git_rules.capture_status_porcelain_post ? captureGit("post") : { ok: false, error: "git_capture_disabled" };
         const canon = canonGitignoreStatus(args.ctx.repoRoot);
         const refusal: { code: RefusalCode; message: string; protectedPathViolation: boolean } = {
@@ -440,14 +551,14 @@ export async function runLifecycle(args: {
             message: `unknown_step_approval:${unknown.join(",")}`,
             protectedPathViolation: false
         };
-        receipt?.writeJson("final.json", {
+        receipt.writeJson("final.json", {
             ok: false,
             status: "REFUSED",
             stage: "approval",
             planId: plan.planId,
             refusal: { code: refusal.code, reason: refusal.message }
         });
-        receipt?.writeJson("governance.json", {
+        receipt.writeJson("governance.json", {
             decision_code: refusal.code,
             write_gate: { env: cfg.writeEnabled, armed: false },
             git_porcelain_pre: gitPre.ok ? (gitPre.porcelain ?? "") : "",
@@ -464,28 +575,28 @@ export async function runLifecycle(args: {
             repo_root: args.ctx.repoRoot,
             invocation: intake,
         });
-        const finalized = receipt?.finalize();
+        const finalized = receipt.finalize();
         return {
             ok: false,
             capability: plan.steps[0]?.tool?.name,
             plan,
             refusal: { code: refusal.code, reason: refusal.message },
-            ...(finalized ? { receipt: finalized } : {})
+            receipt: finalized
         };
     }
 
     const warnings: string[] = [];
     if (duplicateApprovalStepIds.size > 0) {
-        receipt?.appendEvent("approval.duplicate", { stepIds: Array.from(duplicateApprovalStepIds).sort(), policy: "last_write_wins" });
+        receipt.appendEvent("approval.duplicate", { stepIds: Array.from(duplicateApprovalStepIds).sort(), policy: "last_write_wins" });
         warnings.push("duplicate_step_approval_last_write_wins");
     }
 
     const approverIdentity = getApproverIdentity(args.ctx.repoRoot);
-    const outputs: unknown[] = [];
+    const outputs = progress.outputs;
     const stepIds = plan.steps.map((s) => s.id);
     const requestedIndex = requestedStepId ? stepIds.indexOf(requestedStepId) : -1;
     if (requestedStepId && requestedIndex < 0) {
-        receipt?.appendEvent("refusal", { code: "unknown_step", stepId: requestedStepId, knownStepIds: stepIds });
+        receipt.appendEvent("refusal", { code: "unknown_step", stepId: requestedStepId, knownStepIds: stepIds });
         const gitPost = vscodePolicy.git_rules.capture_status_porcelain_post ? captureGit("post") : { ok: false, error: "git_capture_disabled" };
         const canon = canonGitignoreStatus(args.ctx.repoRoot);
         const refusal: { code: RefusalCode; message: string; protectedPathViolation: boolean } = {
@@ -493,7 +604,7 @@ export async function runLifecycle(args: {
             message: `unknown_step:${requestedStepId}`,
             protectedPathViolation: false
         };
-        receipt?.writeJson("final.json", {
+        receipt.writeJson("final.json", {
             ok: false,
             status: "REFUSED",
             stage: "execution",
@@ -501,7 +612,7 @@ export async function runLifecycle(args: {
             ...(warnings.length ? { warnings } : {}),
             refusal: { code: refusal.code, reason: refusal.message }
         });
-        receipt?.writeJson("governance.json", {
+        receipt.writeJson("governance.json", {
             decision_code: refusal.code,
             write_gate: { env: cfg.writeEnabled, armed: false },
             git_porcelain_pre: gitPre.ok ? (gitPre.porcelain ?? "") : "",
@@ -518,14 +629,14 @@ export async function runLifecycle(args: {
             repo_root: args.ctx.repoRoot,
             invocation: intake,
         });
-        const finalized = receipt?.finalize();
+        const finalized = receipt.finalize();
         return {
             ok: false,
             capability: plan.steps[0]?.tool?.name,
             plan,
             ...(warnings.length ? { warnings } : {}),
             refusal: { code: refusal.code, reason: refusal.message },
-            ...(finalized ? { receipt: finalized } : {})
+            receipt: finalized
         };
     }
 
@@ -565,8 +676,8 @@ export async function runLifecycle(args: {
     if (targetIsMutating && !armed) {
         const gitPost = vscodePolicy.git_rules.capture_status_porcelain_post ? captureGit("post") : { ok: false, error: "git_capture_disabled" };
         const decision: DecisionCode = "OK_PREVIEW_ONLY";
-        receipt?.appendEvent("preview_only", { reason: "not_armed" });
-        receipt?.writeJson("outputs.json", {
+        receipt.appendEvent("preview_only", { reason: "not_armed" });
+        receipt.writeJson("outputs.json", {
             outputs: [
                 {
                     stepId: plan.steps[0]?.id ?? "step-1",
@@ -582,7 +693,7 @@ export async function runLifecycle(args: {
             ]
         });
         const okMessage = "preview_only_not_armed";
-        receipt?.writeJson("governance.json", {
+        receipt.writeJson("governance.json", {
             decision_code: decision,
             write_gate: { env: cfg.writeEnabled, armed: false },
             git_porcelain_pre: gitPre.ok ? (gitPre.porcelain ?? "") : "",
@@ -599,14 +710,14 @@ export async function runLifecycle(args: {
             repo_root: args.ctx.repoRoot,
             invocation: intake,
         });
-        receipt?.writeJson("final.json", {
+        receipt.writeJson("final.json", {
             ok: true,
             status: "OK",
             decision_code: decision,
             planId: plan.planId,
             steps: []
         });
-        const finalized = receipt?.finalize();
+        const finalized = receipt.finalize();
         return {
             ok: true,
             // The step actually being gated here, not always steps[0] — same
@@ -616,7 +727,7 @@ export async function runLifecycle(args: {
             capability: plan.steps[targetStepIndex]?.tool?.name,
             plan,
             result: [],
-            ...(finalized ? { receipt: finalized } : {}),
+            receipt: finalized,
         };
     }
 
@@ -637,8 +748,8 @@ export async function runLifecycle(args: {
             const approval = byStepId.get(step.id);
             if (!approval) {
                 const missingStepIds = (requestedStepId ? [step.id] : plan.steps.slice(i).map((s) => s.id));
-                receipt?.appendEvent("approval.missing", { missingStepIds });
-                receipt?.writeJson("outputs.json", { outputs });
+                receipt.appendEvent("approval.missing", { missingStepIds });
+                receipt.writeJson("outputs.json", { outputs });
                 const gitPost = vscodePolicy.git_rules.capture_status_porcelain_post ? captureGit("post") : { ok: false, error: "git_capture_disabled" };
                 const canon = canonGitignoreStatus(args.ctx.repoRoot);
                 const refusal: { code: RefusalCode; message: string; protectedPathViolation: boolean } = {
@@ -646,7 +757,7 @@ export async function runLifecycle(args: {
                     message: `step_approval_required:${missingStepIds.join(",")}`,
                     protectedPathViolation: false
                 };
-                receipt?.writeJson("final.json", {
+                receipt.writeJson("final.json", {
                     ok: false,
                     status: "REFUSED",
                     stage: "approval",
@@ -655,7 +766,7 @@ export async function runLifecycle(args: {
                     ...(warnings.length ? { warnings } : {}),
                     refusal: { code: refusal.code, reason: refusal.message }
                 });
-                receipt?.writeJson("governance.json", {
+                receipt.writeJson("governance.json", {
                     decision_code: refusal.code,
                     write_gate: { env: cfg.writeEnabled, armed: false },
                     git_porcelain_pre: gitPre.ok ? (gitPre.porcelain ?? "") : "",
@@ -672,7 +783,7 @@ export async function runLifecycle(args: {
                     repo_root: args.ctx.repoRoot,
                     invocation: intake,
                 });
-                const finalized = receipt?.finalize();
+                const finalized = receipt.finalize();
                 return {
                     ok: false,
                     capability: step.tool?.name, // the step actually missing approval, not always steps[0]
@@ -680,7 +791,7 @@ export async function runLifecycle(args: {
                     missingStepIds,
                     ...(warnings.length ? { warnings } : {}),
                     refusal: { code: refusal.code, reason: refusal.message },
-                    ...(finalized ? { receipt: finalized } : {})
+                    receipt: finalized
                 };
             }
 
@@ -701,8 +812,8 @@ export async function runLifecycle(args: {
                 }
             }
             if (missingEvidenceIds.length > 0) {
-                receipt?.appendEvent("evidence.missing", { stepId: step.id, missingEvidenceIds });
-                receipt?.writeJson("outputs.json", { outputs });
+                receipt.appendEvent("evidence.missing", { stepId: step.id, missingEvidenceIds });
+                receipt.writeJson("outputs.json", { outputs });
                 const gitPost = vscodePolicy.git_rules.capture_status_porcelain_post ? captureGit("post") : { ok: false, error: "git_capture_disabled" };
                 const canonPost = canonGitignoreStatus(args.ctx.repoRoot);
                 const refusal: { code: RefusalCode; message: string; protectedPathViolation: boolean } = {
@@ -710,7 +821,7 @@ export async function runLifecycle(args: {
                     message: `step_evidence_required:${step.id}:${missingEvidenceIds.join(",")}`,
                     protectedPathViolation: false
                 };
-                receipt?.writeJson("final.json", {
+                receipt.writeJson("final.json", {
                     ok: false,
                     status: "REFUSED",
                     stage: "evidence",
@@ -720,7 +831,7 @@ export async function runLifecycle(args: {
                     ...(warnings.length ? { warnings } : {}),
                     refusal: { code: refusal.code, reason: refusal.message }
                 });
-                receipt?.writeJson("governance.json", {
+                receipt.writeJson("governance.json", {
                     decision_code: refusal.code,
                     write_gate: { env: cfg.writeEnabled, armed },
                     git_porcelain_pre: gitPre.ok ? (gitPre.porcelain ?? "") : "",
@@ -737,14 +848,14 @@ export async function runLifecycle(args: {
                     repo_root: args.ctx.repoRoot,
                     invocation: intake,
                 });
-                const finalized = receipt?.finalize();
+                const finalized = receipt.finalize();
                 return {
                     ok: false,
                     capability: step.tool?.name, // the step actually missing evidence, not always steps[0]
                     plan,
                     ...(warnings.length ? { warnings } : {}),
                     refusal: { code: refusal.code, reason: refusal.message },
-                    ...(finalized ? { receipt: finalized } : {})
+                    receipt: finalized
                 };
             }
 
@@ -760,8 +871,8 @@ export async function runLifecycle(args: {
                     ? (approval as any).acknowledgedRollbackPointIds as string[]
                     : [];
                 if (!acked.includes(step.rollbackPointId)) {
-                    receipt?.appendEvent("rollback.unacknowledged", { stepId: step.id, rollbackPointId: step.rollbackPointId });
-                    receipt?.writeJson("outputs.json", { outputs });
+                    receipt.appendEvent("rollback.unacknowledged", { stepId: step.id, rollbackPointId: step.rollbackPointId });
+                    receipt.writeJson("outputs.json", { outputs });
                     const gitPost = vscodePolicy.git_rules.capture_status_porcelain_post ? captureGit("post") : { ok: false, error: "git_capture_disabled" };
                     const canonPost = canonGitignoreStatus(args.ctx.repoRoot);
                     const refusal: { code: RefusalCode; message: string; protectedPathViolation: boolean } = {
@@ -769,7 +880,7 @@ export async function runLifecycle(args: {
                         message: `rollback_acknowledgment_required:${step.id}:${step.rollbackPointId}`,
                         protectedPathViolation: false
                     };
-                    receipt?.writeJson("final.json", {
+                    receipt.writeJson("final.json", {
                         ok: false,
                         status: "REFUSED",
                         stage: "execution",
@@ -779,7 +890,7 @@ export async function runLifecycle(args: {
                         ...(warnings.length ? { warnings } : {}),
                         refusal: { code: refusal.code, reason: refusal.message }
                     });
-                    receipt?.writeJson("governance.json", {
+                    receipt.writeJson("governance.json", {
                         decision_code: refusal.code,
                         write_gate: { env: cfg.writeEnabled, armed },
                         git_porcelain_pre: gitPre.ok ? (gitPre.porcelain ?? "") : "",
@@ -796,14 +907,14 @@ export async function runLifecycle(args: {
                         repo_root: args.ctx.repoRoot,
                         invocation: intake,
                     });
-                    const finalized = receipt?.finalize();
+                    const finalized = receipt.finalize();
                     return {
                         ok: false,
                         capability: step.tool?.name, // the step actually missing its rollback ack, not always steps[0]
                         plan,
                         ...(warnings.length ? { warnings } : {}),
                         refusal: { code: refusal.code, reason: refusal.message },
-                        ...(finalized ? { receipt: finalized } : {})
+                        receipt: finalized
                     };
                 }
             }
@@ -825,18 +936,24 @@ export async function runLifecycle(args: {
             }
 
             const approvalHash = sha256Hex(stableStringify(approval));
-            receipt?.appendNdjson("approvals.ndjson", { ...approval, approvalHash });
-            receipt?.appendNdjson("toolcalls.ndjson", { ts: new Date().toISOString(), stepId: step.id, tool: step.tool, input: step.input });
-            receipt?.appendEvent("step.start", { id: step.id, tool: step.tool });
+            receipt.appendNdjson("approvals.ndjson", { ...approval, approvalHash });
+            receipt.appendNdjson("toolcalls.ndjson", { ts: new Date().toISOString(), stepId: step.id, tool: step.tool, input: step.input });
+            receipt.appendEvent("step.start", { id: step.id, tool: step.tool });
+
+            // Never act without a working receipt.
+            if (receipt.failure()) throw new Error(RECEIPT_STOP);
 
             const ctx: RouterContext = {
                 ...args.ctx,
                 execution: { planId: plan.planId, stepId: step.id }
             };
 
+            progress.runningStepId = step.id;
             const out = await args.router.executeStep(step as any, ctx, approval);
+            progress.runningStepId = undefined;
+            progress.completedStepIds.push(step.id);
             outputs.push({ stepId: step.id, tool: step.tool, output: out });
-            receipt?.appendEvent("step.ok", { id: step.id, tool: step.tool });
+            receipt.appendEvent("step.ok", { id: step.id, tool: step.tool });
         }
 
         const gitPost = vscodePolicy.git_rules.capture_status_porcelain_post ? captureGit("post") : { ok: false, error: "git_capture_disabled" };
@@ -866,7 +983,7 @@ export async function runLifecycle(args: {
         // real via a direct probe (fenerisPrep, a READ_ONLY step, no
         // approval.apply anywhere, receipt still said armed:true).
         const okMessage = vscodePolicy.closeout_reminder.enabled ? vscodePolicy.closeout_reminder.message : "";
-        receipt?.writeJson("governance.json", {
+        receipt.writeJson("governance.json", {
             decision_code: decision,
             write_gate: { env: cfg.writeEnabled, armed },
             git_porcelain_pre: gitPre.ok ? (gitPre.porcelain ?? "") : "",
@@ -884,8 +1001,8 @@ export async function runLifecycle(args: {
             invocation: intake,
         });
 
-        receipt?.writeJson("outputs.json", { outputs });
-        receipt?.writeJson("final.json", {
+        receipt.writeJson("outputs.json", { outputs });
+        receipt.writeJson("final.json", {
             ok: true,
             status: "OK",
             decision_code: decision,
@@ -893,7 +1010,7 @@ export async function runLifecycle(args: {
             ...(warnings.length ? { warnings } : {}),
             steps: requestedStepId ? [requestedStepId] : plan.steps.map((s: any) => s.id)
         });
-        const finalized = receipt?.finalize();
+        const finalized = receipt.finalize();
         return {
             ok: true,
             // The step(s) actually executed, not always steps[0] — verified
@@ -904,15 +1021,15 @@ export async function runLifecycle(args: {
             plan,
             result: outputs,
             ...(warnings.length ? { warnings } : {}),
-            ...(finalized ? { receipt: finalized } : {})
+            receipt: finalized
         };
     } catch (e) {
         const refusal = classifyToCanonicalRefusal(e);
-        receipt?.appendEvent("step.error", { refusal });
-        receipt?.writeJson("outputs.json", { outputs });
+        receipt.appendEvent("step.error", { refusal });
+        receipt.writeJson("outputs.json", { outputs });
 
         const gitPost = vscodePolicy.git_rules.capture_status_porcelain_post ? captureGit("post") : { ok: false, error: "git_capture_disabled" };
-        receipt?.writeJson("governance.json", {
+        receipt.writeJson("governance.json", {
             decision_code: refusal.code,
             write_gate: { env: cfg.writeEnabled, armed: armed },
             git_porcelain_pre: gitPre.ok ? (gitPre.porcelain ?? "") : "",
@@ -930,7 +1047,7 @@ export async function runLifecycle(args: {
             invocation: intake,
         });
 
-        receipt?.writeJson("final.json", {
+        receipt.writeJson("final.json", {
             ok: false,
             status: "REFUSED",
             decision_code: refusal.code,
@@ -939,7 +1056,7 @@ export async function runLifecycle(args: {
             ...(warnings.length ? { warnings } : {}),
             refusal: { code: refusal.code, reason: refusal.message }
         });
-        const finalized = receipt?.finalize();
+        const finalized = receipt.finalize();
         return {
             ok: false,
             // Whichever step was actually being attempted when this threw,
@@ -949,7 +1066,7 @@ export async function runLifecycle(args: {
             plan,
             ...(warnings.length ? { warnings } : {}),
             refusal: { code: refusal.code, reason: refusal.message },
-            ...(finalized ? { receipt: finalized } : {})
+            receipt: finalized
         };
     }
 }
