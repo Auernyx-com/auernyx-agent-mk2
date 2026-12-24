@@ -8,6 +8,21 @@ export type ReceiptEvent = {
     data?: unknown;
 };
 
+// file: receipt file name (never an absolute path). code: errno such as ENOSPC.
+// detail: raw error text; may hold local paths, so keep it to local logs.
+export type ReceiptFailure = { file: string; code: string; detail: string };
+
+export class ReceiptUnavailableError extends Error {
+    readonly failure: ReceiptFailure;
+    constructor(failure: ReceiptFailure) {
+        super(`receipt_unavailable:${failure.code}`);
+        this.name = "ReceiptUnavailableError";
+        this.failure = failure;
+    }
+}
+
+// Writes never throw. The first failure is remembered and never cleared;
+// callers must check failure() before acting and before reporting success.
 export type ReceiptWriter = {
     runId: string;
     dirPath: string;
@@ -17,7 +32,19 @@ export type ReceiptWriter = {
     ensureEmptyFile(name: string): void;
     appendEvent(kind: string, data?: unknown): void;
     finalize(): { runId: string; dirPath: string };
+    failure(): ReceiptFailure | null;
+    // Best effort, after a failure: make sure a record already on disk
+    // (final.json, governance.json) can't still claim OK.
+    replaceRecord(name: string, value: unknown): void;
 };
+
+function toFailure(file: string, err: unknown): ReceiptFailure {
+    const errno = (err as NodeJS.ErrnoException | undefined)?.code;
+    const code = typeof errno === "string" ? errno : err instanceof Error ? err.name : "unknown";
+    return { file, code, detail: err instanceof Error ? err.message : String(err) };
+}
+
+const FINAL_NAME = "final.json";
 
 function sha256Hex(buf: Buffer | string): string {
     return crypto.createHash("sha256").update(buf).digest("hex");
@@ -32,6 +59,8 @@ function ensureParentDir(filePath: string) {
     ensureDir(dir);
 }
 
+// null only when receiptsEnabled is false. Throws ReceiptUnavailableError when
+// the receipt folder can't be created.
 export function createReceiptWriter(repoRoot: string, options: { receiptsEnabled: boolean }): ReceiptWriter | null {
     if (!options.receiptsEnabled) return null;
 
@@ -39,91 +68,120 @@ export function createReceiptWriter(repoRoot: string, options: { receiptsEnabled
     const baseDir = path.join(repoRoot, ".auernyx", "receipts", runId);
     try {
         ensureDir(baseDir);
-    } catch {
-        return null;
+    } catch (err) {
+        throw new ReceiptUnavailableError(toFailure("receipt folder", err));
     }
 
     const eventsPath = path.join(baseDir, "events.ndjson");
     const ndjsonFiles = new Set<string>();
 
-    const writeJson = (name: string, value: unknown) => {
+    let firstFailure: ReceiptFailure | null = null;
+    const attempt = (name: string, fn: () => void) => {
         try {
-            const filePath = path.join(baseDir, name);
-            ensureParentDir(filePath);
-            const body = JSON.stringify(value, null, 2) + "\n";
-            fs.writeFileSync(filePath, body, "utf8");
-            const hash = sha256Hex(body);
-            fs.writeFileSync(filePath + ".sha256", hash + "\n", "utf8");
-        } catch {
-            // ignore
+            fn();
+        } catch (err) {
+            firstFailure ??= toFailure(name, err);
         }
     };
 
-    const writeText = (name: string, value: string) => {
-        try {
-            const filePath = path.join(baseDir, name);
-            ensureParentDir(filePath);
-            const body = (value ?? "") + (value.endsWith("\n") ? "" : "\n");
-            fs.writeFileSync(filePath, body, "utf8");
-            const hash = sha256Hex(body);
-            fs.writeFileSync(filePath + ".sha256", hash + "\n", "utf8");
-        } catch {
-            // ignore
-        }
+    const writeWithHash = (name: string, body: string) => {
+        const filePath = path.join(baseDir, name);
+        ensureParentDir(filePath);
+        fs.writeFileSync(filePath, body, "utf8");
+        fs.writeFileSync(filePath + ".sha256", sha256Hex(body) + "\n", "utf8");
     };
 
-    const ensureEmptyFile = (name: string) => {
+    // final.json marks a run as complete, so it must never exist half-written:
+    // a full disk used to leave it at 0 bytes. Write aside, then rename.
+    const writeAside = (name: string, value: unknown) => {
+        const filePath = path.join(baseDir, name);
+        const tmpPath = filePath + ".tmp";
+        const body = JSON.stringify(value, null, 2) + "\n";
         try {
-            const filePath = path.join(baseDir, name);
-            ensureParentDir(filePath);
-            if (fs.existsSync(filePath)) return;
-            fs.writeFileSync(filePath, "", "utf8");
-            fs.writeFileSync(filePath + ".sha256", sha256Hex("") + "\n", "utf8");
-        } catch {
-            // ignore
+            fs.writeFileSync(tmpPath, body, "utf8");
+            fs.renameSync(tmpPath, filePath);
+        } catch (err) {
+            try {
+                fs.rmSync(tmpPath, { force: true });
+            } catch {
+                // The write failure below is the one that matters.
+            }
+            throw err;
         }
+        fs.writeFileSync(filePath + ".sha256", sha256Hex(body) + "\n", "utf8");
     };
 
-    const appendNdjson = (name: string, value: unknown) => {
-        try {
+    const writeJson = (name: string, value: unknown) =>
+        attempt(name, () => {
+            if (name === FINAL_NAME) writeAside(name, value);
+            else writeWithHash(name, JSON.stringify(value, null, 2) + "\n");
+        });
+
+    const writeText = (name: string, value: string) =>
+        attempt(name, () => writeWithHash(name, (value ?? "") + (value.endsWith("\n") ? "" : "\n")));
+
+    const ensureEmptyFile = (name: string) =>
+        attempt(name, () => {
+            if (fs.existsSync(path.join(baseDir, name))) return;
+            writeWithHash(name, "");
+        });
+
+    const appendNdjson = (name: string, value: unknown) =>
+        attempt(name, () => {
             const filePath = path.join(baseDir, name);
             ensureParentDir(filePath);
             ndjsonFiles.add(filePath);
             fs.appendFileSync(filePath, JSON.stringify(value) + "\n", "utf8");
-        } catch {
-            // ignore
-        }
-    };
+        });
 
-    const appendEvent = (kind: string, data?: unknown) => {
-        try {
+    const appendEvent = (kind: string, data?: unknown) =>
+        attempt("events.ndjson", () => {
             const event: ReceiptEvent = { ts: new Date().toISOString(), kind, data };
             fs.appendFileSync(eventsPath, JSON.stringify(event) + "\n", "utf8");
-        } catch {
-            // ignore
-        }
-    };
+        });
+
+    const sealFile = (filePath: string) =>
+        attempt(path.basename(filePath) + ".sha256", () => {
+            fs.writeFileSync(filePath + ".sha256", sha256Hex(fs.readFileSync(filePath)) + "\n", "utf8");
+        });
 
     const finalize = () => {
-        try {
-            if (fs.existsSync(eventsPath)) {
-                const raw = fs.readFileSync(eventsPath);
-                fs.writeFileSync(eventsPath + ".sha256", sha256Hex(raw) + "\n", "utf8");
-            }
-
-            for (const fp of ndjsonFiles) {
-                try {
-                    const raw = fs.readFileSync(fp);
-                    fs.writeFileSync(fp + ".sha256", sha256Hex(raw) + "\n", "utf8");
-                } catch {
-                    // ignore
-                }
-            }
-        } catch {
-            // ignore
-        }
+        if (fs.existsSync(eventsPath)) sealFile(eventsPath);
+        for (const fp of ndjsonFiles) sealFile(fp);
         return { runId, dirPath: baseDir };
     };
 
-    return { runId, dirPath: baseDir, writeJson, writeText, appendNdjson, ensureEmptyFile, appendEvent, finalize };
+    const replaceRecord = (name: string, value: unknown) => {
+        const filePath = path.join(baseDir, name);
+        try {
+            writeAside(name, value);
+        } catch {
+            try {
+                // The correction landed and only its .sha256 failed: keep it.
+                // The old hash no longer matches, so drop that instead.
+                if (fs.existsSync(filePath) && fs.readFileSync(filePath, "utf8") === JSON.stringify(value, null, 2) + "\n") {
+                    fs.rmSync(filePath + ".sha256", { force: true });
+                    return;
+                }
+                // Can't write the correction. Renaming needs no free space, and
+                // Feneris reports a run without final.json as incomplete.
+                if (fs.existsSync(filePath)) fs.renameSync(filePath, path.join(baseDir, name.replace(/\.json$/, ".invalid.json")));
+            } catch {
+                // Nothing on disk can be fixed; the caller still reports it.
+            }
+        }
+    };
+
+    return {
+        runId,
+        dirPath: baseDir,
+        writeJson,
+        writeText,
+        appendNdjson,
+        ensureEmptyFile,
+        appendEvent,
+        finalize,
+        failure: () => firstFailure,
+        replaceRecord,
+    };
 }

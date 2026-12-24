@@ -1415,11 +1415,14 @@ export function startDaemon(repoRoot: string) {
                         ok: false,
                         capability: lifecycle.capability,
                         error: lifecycle.refusal?.code ?? (lifecycle.refusal?.reason ?? "refused"),
+                        // Steps may have run before the receipt failed; return what they did.
+                        ...(lifecycle.receiptFailure ? { result: lifecycle.result } : {}),
                         hints: {
                             ...lifecycle.refusal,
                             plan: lifecycle.plan,
                             missingStepIds: lifecycle.missingStepIds,
                             receipt: lifecycle.receipt,
+                            receiptFailure: lifecycle.receiptFailure,
                         },
                     } satisfies DaemonRunResponse);
                 }
@@ -1471,7 +1474,8 @@ export function startDaemon(repoRoot: string) {
                 });
 
                 // runLifecycle returns step_approval_required when approvals are missing; that is expected for /plan.
-                if (lifecycle.plan) {
+                // A plan whose receipt failed is still a refusal.
+                if (lifecycle.plan && !lifecycle.receiptFailure) {
                     return writeJson(res, 200, {
                         ok: true,
                         capability: lifecycle.capability,
@@ -1485,8 +1489,11 @@ export function startDaemon(repoRoot: string) {
 
                 return writeJson(res, 422, {
                     ok: false,
-                    error: lifecycle.refusal?.code ?? (lifecycle.refusal?.reason ?? "refused"),
-                    hints: lifecycle.refusal,
+                    // Missing approvals are normal for /plan; the receipt is the real problem.
+                    error: lifecycle.receiptFailure && lifecycle.missingStepIds
+                        ? "REFUSE_AUDIT_WEAKENING"
+                        : lifecycle.refusal?.code ?? (lifecycle.refusal?.reason ?? "refused"),
+                    hints: { ...lifecycle.refusal, receiptFailure: lifecycle.receiptFailure },
                 } satisfies DaemonRunResponse);
             } catch (err) {
                 return writeInternalError(res, core, "/plan", err);
@@ -1531,11 +1538,14 @@ export function startDaemon(repoRoot: string) {
                         ok: false,
                         capability: lifecycle.capability,
                         error: lifecycle.refusal?.code ?? (lifecycle.refusal?.reason ?? "refused"),
+                        // Steps may have run before the receipt failed; return what they did.
+                        ...(lifecycle.receiptFailure ? { result: lifecycle.result } : {}),
                         hints: {
                             ...lifecycle.refusal,
                             plan: lifecycle.plan,
                             missingStepIds: lifecycle.missingStepIds,
                             receipt: lifecycle.receipt,
+                            receiptFailure: lifecycle.receiptFailure,
                         },
                     } satisfies DaemonRunResponse);
                 }

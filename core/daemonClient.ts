@@ -6,6 +6,17 @@ export interface DaemonRunResponse {
     capability?: string;
     result?: unknown;
     error?: string;
+    // Set only for a receipt failure: steps may already have run, so callers
+    // must show this (and any result), not just the error code.
+    reason?: string;
+}
+
+// A receipt failure comes back with why it failed and what already ran.
+function receiptFailureDetail(json: any, earlierStepIds: string[] = []): Pick<DaemonRunResponse, "reason" | "result"> {
+    if (!json?.hints?.receiptFailure || typeof json.hints.reason !== "string") return {};
+    // Each /step is its own run, so the daemon's reason can't know about these.
+    const earlier = earlierStepIds.length ? `; earlier steps already run: ${earlierStepIds.join(",")}` : "";
+    return { reason: json.hints.reason + earlier, ...(json.result !== undefined ? { result: json.result } : {}) };
 }
 
 export interface DaemonClientOptions {
@@ -135,6 +146,12 @@ export async function tryRunViaDaemon(
         const plan = planJson?.result?.plan;
         const capability = typeof planJson?.capability === "string" ? planJson.capability : undefined;
 
+        // No point asking for approval: the run can't be recorded.
+        const planProblem = planResp.status >= 400 ? receiptFailureDetail(planJson) : {};
+        if (planProblem.reason) {
+            return { ok: false, capability, error: typeof planJson.error === "string" ? planJson.error : `HTTP ${planResp.status}`, ...planProblem };
+        }
+
         const stepIds: string[] = Array.isArray(plan?.steps)
             ? plan.steps
                   .map((s: any) => (typeof s?.id === "string" ? s.id : undefined))
@@ -170,6 +187,7 @@ export async function tryRunViaDaemon(
         // steps is not a gap for anything that exists today.
         let lastStepJson: any = null;
         let lastCapability = capability;
+        const doneStepIds: string[] = [];
         for (const stepId of stepIds) {
             const stepResp = await post("/step", { intent, input, stepId, approval });
             const stepJson = stepResp.json as any;
@@ -180,9 +198,11 @@ export async function tryRunViaDaemon(
                 return {
                     ok: false,
                     capability: lastCapability,
-                    error: typeof stepJson?.error === "string" ? stepJson.error : `HTTP ${stepResp.status}`
+                    error: typeof stepJson?.error === "string" ? stepJson.error : `HTTP ${stepResp.status}`,
+                    ...receiptFailureDetail(stepJson, doneStepIds)
                 };
             }
+            doneStepIds.push(stepId);
         }
 
         return {

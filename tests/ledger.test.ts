@@ -97,3 +97,56 @@ test("a normal, successful append has no persisted field at all — existing cal
   const entry = new Ledger(repoRoot).append("s1", "event.one");
   assert.equal("persisted" in entry, false);
 });
+
+test("a write error is reported at once instead of retried for 2 seconds, and leaves no partial line", () => {
+  const repoRoot = makeRepoRoot();
+  const ledger = new Ledger(repoRoot);
+  ledger.append("s1", "event.one");
+
+  // The real module object: `import * as fs` is a read-only view of it.
+  const realFs = require("fs");
+  const realAppend = realFs.appendFileSync;
+  const originalWarn = console.warn;
+  const warnings: string[] = [];
+  console.warn = (msg: string) => warnings.push(msg);
+  let calls = 0;
+  let result;
+  try {
+    // A full disk: part of the line lands, then ENOSPC.
+    realFs.appendFileSync = (file: string, line: string) => {
+      calls++;
+      realAppend(file, line.slice(0, 10));
+      throw Object.assign(new Error("ENOSPC: no space left on device"), { code: "ENOSPC" });
+    };
+    result = ledger.append("s1", "event.two");
+  } finally {
+    realFs.appendFileSync = realAppend;
+    console.warn = originalWarn;
+  }
+
+  assert.equal(calls, 1, "must not retry a write error");
+  assert.equal(result.persisted, false);
+  assert.match(warnings[0], /write failed \(ENOSPC/);
+  assert.equal(fs.existsSync(path.join(repoRoot, "logs", "ledger.ndjson.lock")), false);
+
+  // The chain carries on cleanly from the last good entry.
+  ledger.append("s1", "event.three");
+  const entries = readEntries(repoRoot);
+  assert.deepEqual(entries.map((e) => e.event), ["event.one", "event.three"]);
+  assert.equal(entries[1].prevHash, entries[0].hash);
+});
+
+test("a lock file that can't be created for another reason is not waited on", () => {
+  const repoRoot = makeRepoRoot();
+  const ledger = new Ledger(repoRoot);
+  fs.rmdirSync(path.join(repoRoot, "logs"));
+  const originalWarn = console.warn;
+  console.warn = () => {};
+  const started = Date.now();
+  try {
+    assert.equal(ledger.append("s1", "event.one").persisted, false);
+  } finally {
+    console.warn = originalWarn;
+  }
+  assert.ok(Date.now() - started < 1000, "waited on an error that waiting can't fix");
+});
