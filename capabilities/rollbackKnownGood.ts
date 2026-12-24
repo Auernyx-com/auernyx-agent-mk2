@@ -1,5 +1,5 @@
 import type { RouterContext } from "../core/router";
-import { GovernanceRefusalError } from "../core/governanceRefusal";
+import { beforeAnyChange, GovernanceRefusalError } from "../core/governanceRefusal";
 import { getApproverIdentity, getKintsugiPolicy, ledgerHasRecordHash, makeMfr, makeSnapshotHash, policyHash, recordFailure, recordHumanApprovedPolicyChange, verifyKintsugiIntegrity } from "../core/kintsugi/memory";
 import { listKnownGoodSnapshotsWithPaths, type KnownGoodSnapshotEntry } from "../core/kintsugi/knownGood";
 import { restoreKnownGood } from "../core/knownGood";
@@ -57,7 +57,7 @@ export async function rollbackKnownGood(ctx: RouterContext, input?: unknown): Pr
 
     if (action === "restore") {
         if (!policy.allowRollback) {
-            throw new GovernanceRefusalError({
+            throw beforeAnyChange(new GovernanceRefusalError({
                 system: "kintsugi:rollback",
                 requestedAction: "Rollback to Known Good",
                 refusalReason: "POLICY_CONFLICT",
@@ -65,13 +65,13 @@ export async function rollbackKnownGood(ctx: RouterContext, input?: unknown): Pr
                 riskLevel: "HIGH",
                 whatWouldBeRequired: "Enable Kintsugi policy allowRollback",
                 notes: "Rollback is disabled by policy.",
-            });
+            }));
         }
 
         if (policy.rollbackRequiresIntegrityPass) {
             const integrity = await verifyKintsugiIntegrity(ctx.repoRoot);
             if (!integrity.ok) {
-                throw new GovernanceRefusalError({
+                throw beforeAnyChange(new GovernanceRefusalError({
                     system: "kintsugi:rollback",
                     requestedAction: "Rollback to Known Good",
                     refusalReason: "AUDIT_INVARIANT_VIOLATION",
@@ -79,19 +79,19 @@ export async function rollbackKnownGood(ctx: RouterContext, input?: unknown): Pr
                     riskLevel: "CRITICAL",
                     whatWouldBeRequired: "Ledger integrity must validate (hash chain)",
                     notes: integrity.warnings.slice(0, 5).join(" | "),
-                });
+                }));
             }
         }
 
         const kgsId = String((parsed as any).kgsId ?? "").trim();
-        if (!kgsId) throw new Error("kgsId is required for restore");
+        if (!kgsId) throw beforeAnyChange(new Error("kgsId is required for restore"));
 
         const all = (await listKnownGoodSnapshotsWithPaths(ctx.repoRoot)).map((x) => x.entry);
         const candidates = withinWindowAndDepth(all, policy);
         const entry = candidates.find((e) => e.kgs_id === kgsId);
 
         if (!entry) {
-            throw new GovernanceRefusalError({
+            throw beforeAnyChange(new GovernanceRefusalError({
                 system: "kintsugi:rollback",
                 requestedAction: `Rollback to ${kgsId}`,
                 refusalReason: "PRECONDITIONS_NOT_MET",
@@ -99,12 +99,12 @@ export async function rollbackKnownGood(ctx: RouterContext, input?: unknown): Pr
                 riskLevel: "HIGH",
                 whatWouldBeRequired: "Select a KGS within rollback window/depth",
                 notes: "KGS is not within rollback window/depth constraints.",
-            });
+            }));
         }
 
         const headOk = await ledgerHasRecordHash(ctx.repoRoot, entry.ledger_head_hash);
         if (!headOk) {
-            throw new GovernanceRefusalError({
+            throw beforeAnyChange(new GovernanceRefusalError({
                 system: "kintsugi:rollback",
                 requestedAction: `Rollback to ${kgsId}`,
                 refusalReason: "AUDIT_INVARIANT_VIOLATION",
@@ -112,13 +112,13 @@ export async function rollbackKnownGood(ctx: RouterContext, input?: unknown): Pr
                 riskLevel: "CRITICAL",
                 whatWouldBeRequired: "A Known Good Snapshot whose ledger_head_hash exists in the current ledger chain",
                 notes: "KGS ledger_head_hash not found in current ledger; chain continuity cannot be proven.",
-            });
+            }));
         }
 
         const snap = parsePolicySnapshot(entry.policy_snapshot_path);
         const computed = policyHash(snap.policy);
         if (snap.policy_hash && snap.policy_hash !== computed) {
-            throw new GovernanceRefusalError({
+            throw beforeAnyChange(new GovernanceRefusalError({
                 system: "kintsugi:rollback",
                 requestedAction: `Rollback to ${kgsId}`,
                 refusalReason: "AUDIT_INVARIANT_VIOLATION",
@@ -126,10 +126,10 @@ export async function rollbackKnownGood(ctx: RouterContext, input?: unknown): Pr
                 riskLevel: "CRITICAL",
                 whatWouldBeRequired: "An intact policy snapshot whose declared hash matches content",
                 notes: "Policy snapshot hash mismatch.",
-            });
+            }));
         }
         if (entry.policy_hash && entry.policy_hash !== computed) {
-            throw new GovernanceRefusalError({
+            throw beforeAnyChange(new GovernanceRefusalError({
                 system: "kintsugi:rollback",
                 requestedAction: `Rollback to ${kgsId}`,
                 refusalReason: "AUDIT_INVARIANT_VIOLATION",
@@ -137,14 +137,14 @@ export async function rollbackKnownGood(ctx: RouterContext, input?: unknown): Pr
                 riskLevel: "CRITICAL",
                 whatWouldBeRequired: "An intact policy snapshot matching the KGS entry policy_hash",
                 notes: "KGS entry policy_hash does not match snapshot content.",
-            });
+            }));
         }
 
         const rollbackClass = policy.rollbackRiskClass;
         const riskLevel: "CONTROLLED" | "ELEVATED" | "CRITICAL" =
             rollbackClass === "CONTROLLED" ? "ELEVATED" : "CONTROLLED";
         if (rollbackClass === "CONTROLLED" && ctx.approval?.confirm !== "APPLY") {
-            throw new GovernanceRefusalError({
+            throw beforeAnyChange(new GovernanceRefusalError({
                 system: "kintsugi:rollback",
                 requestedAction: `Rollback to ${kgsId}`,
                 refusalReason: "HIL_REQUIRED",
@@ -152,7 +152,7 @@ export async function rollbackKnownGood(ctx: RouterContext, input?: unknown): Pr
                 riskLevel: "HIGH",
                 whatWouldBeRequired: "Human approval via typed APPLY (approval.confirm=APPLY)",
                 notes: "CONTROLLED rollback blocked without typed APPLY.",
-            });
+            }));
         }
 
         const before = getKintsugiPolicy(ctx.repoRoot);
@@ -206,5 +206,5 @@ export async function rollbackKnownGood(ctx: RouterContext, input?: unknown): Pr
         return { restoredPolicyHash: policyHash(after), kgsId, configRestored, configRestoreWarning };
     }
 
-    throw new Error(`Unknown action: ${String(action)}`);
+    throw beforeAnyChange(new Error(`Unknown action: ${String(action)}`));
 }

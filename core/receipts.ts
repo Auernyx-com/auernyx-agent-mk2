@@ -67,7 +67,7 @@ export function writeRequestRecord(receipt: ReceiptWriter, requestId: string, st
     receipt.writeJson(REQUEST_NAME, { requestId, ...(stepId ? { stepId } : {}) });
 }
 
-export type RequestReceipt = { runId: string; dirPath: string; stepId?: string; status?: string };
+export type RequestReceipt = { runId: string; dirPath: string; stepId?: string; status?: string; writesStarted?: string[] };
 
 // Oldest first. status is unset until the run has written final.json.
 export function findReceiptsByRequestId(baseDir: string, requestId: string): RequestReceipt[] {
@@ -90,7 +90,7 @@ export function findReceiptsByRequestId(baseDir: string, requestId: string): Req
         const request = readJson(dirPath, REQUEST_NAME);
         if (request?.requestId !== requestId) continue;
         const final = readJson(dirPath, FINAL_NAME);
-        found.push({ runId, dirPath, stepId: request.stepId, status: final ? String(final.status ?? "no status") : undefined });
+        found.push({ runId, dirPath, stepId: request.stepId, status: final ? String(final.status ?? "no status") : undefined, writesStarted: final?.writesStarted });
     }
     return found;
 }

@@ -151,7 +151,7 @@ function receiptLines(receiptsDir: string, requestId: string): string {
         return `No receipt found yet for request ${requestId}. Look for it in request.json under ${receiptsDir}.`;
     }
     return found
-        .map((r) => `Receipt for ${r.stepId ?? "run"}: ${r.dirPath} (${r.status ? `finished: ${r.status}` : "not finished: still running, or stopped partway"})`)
+        .map((r) => `Receipt for ${r.stepId ?? "run"}: ${r.dirPath} (${r.status ? `finished: ${r.status}${r.writesStarted?.length ? ", but it may have changed something" : ""}` : "not finished: still running, or stopped partway"})`)
         .join("\n");
 }
 

@@ -13,7 +13,7 @@ import { sha256Hex, stableStringify } from "./crypto";
 import { computeReceiptHash, RECEIPT_HASH_VERSION } from "./receiptHash";
 import { gitStatusPorcelain, isDirtyPorcelain } from "./git";
 import { canonGitignoreStatus, computePlanHash, computePseudoDiff, loadVsCodePolicy } from "./vscodePolicy";
-import { GovernanceRefusalError } from "./governanceRefusal";
+import { GovernanceRefusalError, isBeforeAnyChange } from "./governanceRefusal";
 import { getApproverIdentity } from "./kintsugi/memory";
 
 type DecisionCode = "OK_PREVIEW_ONLY" | "OK_APPLIED";
@@ -954,7 +954,15 @@ async function executeRun(
             const ctx: RouterContext = {
                 ...args.ctx,
                 execution: { planId: plan.planId, stepId: step.id },
-                onWriteStart: () => progress.writesStarted.push(step.id)
+                onWriteStart: () => {
+                    // On disk first: the receipt is what people check after a lost reply.
+                    receipt.appendEvent("write.start", { id: step.id });
+                    if (receipt.failure()) {
+                        progress.runningStepId = undefined;
+                        throw new Error(RECEIPT_STOP);
+                    }
+                    progress.writesStarted.push(step.id);
+                }
             };
 
             progress.runningStepId = step.id;
@@ -1034,7 +1042,12 @@ async function executeRun(
         };
     } catch (e) {
         const refusal = classifyToCanonicalRefusal(e);
-        receipt.appendEvent("step.error", { refusal });
+        if (isBeforeAnyChange(e)) {
+            progress.writesStarted = progress.writesStarted.filter((id) => id !== progress.runningStepId);
+            progress.runningStepId = undefined;
+        }
+        const writesStarted = progress.writesStarted.length ? { writesStarted: progress.writesStarted } : {};
+        receipt.appendEvent("step.error", { refusal, ...writesStarted });
         receipt.writeJson("outputs.json", { outputs });
 
         const gitPost = vscodePolicy.git_rules.capture_status_porcelain_post ? captureGit("post") : { ok: false, error: "git_capture_disabled" };
@@ -1063,6 +1076,8 @@ async function executeRun(
             stage: "execution",
             planId: plan.planId,
             ...(warnings.length ? { warnings } : {}),
+            // Steps that may have changed something, not undone.
+            ...writesStarted,
             refusal: { code: refusal.code, reason: refusal.message }
         });
         const finalized = receipt.finalize();

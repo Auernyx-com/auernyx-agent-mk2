@@ -23,7 +23,11 @@ two OK receipts, exit 0, no warning.
 - `core/router.ts`, `core/runLifecycle.ts`: a run now reports which writing steps
   had started when it failed (`writesStarted`). Before, a firewall apply that
   went through and then failed its status check came back as a bare refusal
-  code, as if nothing had happened.
+  code, as if nothing had happened. It is saved in the receipt too: a
+  `write.start` event before the write, and `writesStarted` in `final.json`.
+- `core/governanceRefusal.ts`: capabilities mark errors thrown before their first
+  change with `beforeAnyChange()`, so a disabled add-on or bad input is still a
+  plain refusal. An unmarked error counts as "may have changed something".
 - `clients/cli/auernyx.ts`: says when the daemon is still working after 1.5
   seconds. New exit code 5, with or without a daemon: something ran, or may
   have, so don't just retry. A refusal before anything started still exits 3.

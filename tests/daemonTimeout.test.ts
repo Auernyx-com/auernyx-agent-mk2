@@ -324,3 +324,42 @@ test("VS Code: a busy daemon offers to run a read-only command locally, and only
     }
   }
 });
+
+test("the receipt itself says a failed write had started, and a lost reply points that out", async () => {
+  const { repoRoot } = makeSlowApplyRepo(1500, true);
+  const daemon = await startTestDaemon(repoRoot, { writeEnabled: true });
+  try {
+    // The reply is lost first; then the apply goes through and the status check fails.
+    const r = await withPort(daemon.port, () =>
+      tryRunViaDaemon({ repoRoot, stepTimeoutMs: 1000 }, "skjoldr apply profile home", { profile: "home" }, approval));
+    const id = requestIdIn(r!.reason!);
+    const find = () => findReceiptsByRequestId(receiptsIn(repoRoot), id)[0];
+    await waitFor(() => find()?.status !== undefined);
+    assert.equal(find().status, "REFUSED");
+    assert.deepEqual(find().writesStarted, ["step-1"]);
+    assert.match(fs.readFileSync(path.join(find().dirPath, "events.ndjson"), "utf8"), /"write\.start"/);
+  } finally {
+    daemon.close();
+  }
+});
+
+test("CLI: a writing capability that refuses before changing anything exits 3", async () => {
+  const { repoRoot, applies } = makeSlowApplyRepo(0);
+  const missing = ["skjoldr", "apply-ruleset", path.join(repoRoot, "missing.json"), ...applyArgs.slice(3)];
+  const allow = path.join(repoRoot, "config", "allowlist.json");
+  fs.writeFileSync(allow, JSON.stringify({ allowedCapabilities: ["skjoldrFirewallApplyRulesetFile"] }));
+  execFileSync("git", ["commit", "-qam", "allow"], { cwd: repoRoot });
+  const daemon = await startTestDaemon(repoRoot, { writeEnabled: true });
+  try {
+    for (const args of [missing, [...missing, "--local"]]) {
+      const r = await runCli(repoRoot, daemon.port, args);
+      assert.equal(r.code, 3, r.stderr);
+      assert.doesNotMatch(r.stderr, /may have changed/);
+    }
+    const reasons = fs.readdirSync(receiptsIn(repoRoot)).map((d) => fs.readFileSync(path.join(receiptsIn(repoRoot), d, "final.json"), "utf8"));
+    assert.equal(reasons.filter((f) => f.includes("Ruleset file not found")).length, 2);
+    assert.equal(applies(), 0);
+  } finally {
+    daemon.close();
+  }
+});

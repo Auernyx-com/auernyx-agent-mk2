@@ -34,6 +34,20 @@ export class GovernanceRefusalError extends Error {
     }
 }
 
+const untouched = new WeakSet<object>();
+
+// Marks an error a writing capability throws before its first change, so the
+// run is reported as a plain refusal. Leave it off when unsure: an unmarked
+// error is reported as "may have changed something".
+export function beforeAnyChange<E extends Error>(err: E): E {
+    untouched.add(err);
+    return err;
+}
+
+export function isBeforeAnyChange(err: unknown): boolean {
+    return typeof err === "object" && err !== null && untouched.has(err);
+}
+
 function normalizeRel(p: string): string {
     return String(p).replace(/\\/g, "/").replace(/^\/+/, "").trim();
 }

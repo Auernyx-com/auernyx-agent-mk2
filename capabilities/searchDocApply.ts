@@ -2,6 +2,7 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import type { RouterContext } from "../core/router";
+import { beforeAnyChange } from "../core/governanceRefusal";
 
 type SearchDocAction = "add" | "remove";
 
@@ -17,8 +18,8 @@ function sha256Hex(buf: Buffer | string): string {
 
 function normalizeDocPath(p: string): string {
     const v = String(p ?? "").trim().replace(/\\/g, "/");
-    if (!v) throw new Error("invalid_doc_path");
-    if (v.includes("..")) throw new Error("invalid_doc_path");
+    if (!v) throw beforeAnyChange(new Error("invalid_doc_path"));
+    if (v.includes("..")) throw beforeAnyChange(new Error("invalid_doc_path"));
     // " | " is the docPath/title separator entryLine renders and
     // entryDocPath parses back out. A docPath containing it literally shifts
     // where that first split lands — verified directly: adding
@@ -27,7 +28,7 @@ function normalizeDocPath(p: string): string {
     // extracted "docs/a.md" out of the bogus entry too. Rejecting it here
     // keeps the encoding unambiguous rather than trying to make the parser
     // handle a docPath that can never be told apart from a title boundary.
-    if (v.includes(" | ")) throw new Error("invalid_doc_path");
+    if (v.includes(" | ")) throw beforeAnyChange(new Error("invalid_doc_path"));
     return v;
 }
 
@@ -135,7 +136,7 @@ function parseInput(ctx: RouterContext, input?: unknown): SearchDocInput {
     let action: SearchDocAction = "add";
     if (actionProvided !== undefined) {
         if (actionProvided !== "add" && actionProvided !== "remove") {
-            throw new Error(`invalid_action: expected "add" or "remove", got ${JSON.stringify(actionProvided)}`);
+            throw beforeAnyChange(new Error(`invalid_action: expected "add" or "remove", got ${JSON.stringify(actionProvided)}`));
         }
         action = actionProvided;
     }

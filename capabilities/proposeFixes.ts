@@ -1,5 +1,5 @@
 import type { RouterContext } from "../core/router";
-import { GovernanceRefusalError } from "../core/governanceRefusal";
+import { beforeAnyChange, GovernanceRefusalError } from "../core/governanceRefusal";
 import { getKintsugiPolicy, isRiskToleranceFailClosed, policyHash, recordHumanApprovedPolicyChange, verifyKintsugiIntegrity } from "../core/kintsugi/memory";
 
 type Suggestion = {
@@ -82,9 +82,9 @@ export async function proposeFixes(ctx: RouterContext, input?: unknown): Promise
     // Apply option: patch config/auernyx.config.json.
     if (parsed.apply) {
         const suggestionId = String(parsed.suggestionId ?? "").trim();
-        if (!suggestionId) throw new Error("suggestionId is required when apply=true");
+        if (!suggestionId) throw beforeAnyChange(new Error("suggestionId is required when apply=true"));
         const picked = suggestions.find((s) => s.id === suggestionId);
-        if (!picked) throw new Error(`Unknown/unsupported suggestionId: ${suggestionId}`);
+        if (!picked) throw beforeAnyChange(new Error(`Unknown/unsupported suggestionId: ${suggestionId}`));
 
         const before = getKintsugiPolicy(ctx.repoRoot);
         const after = { ...before, ...(picked.patch as any) };
@@ -97,7 +97,7 @@ export async function proposeFixes(ctx: RouterContext, input?: unknown): Promise
         // FAILED_CLOSED. Checked before the typed-APPLY gate on purpose: no
         // confirmation can loosen a fail-closed policy from inside.
         if (loosening && isFailClosed(before.riskTolerance)) {
-            throw new GovernanceRefusalError({
+            throw beforeAnyChange(new GovernanceRefusalError({
                 system: "kintsugi:policy",
                 requestedAction: `Apply policy suggestion ${picked.id}`,
                 refusalReason: "RISK_EXCEEDS_THRESHOLD",
@@ -105,7 +105,7 @@ export async function proposeFixes(ctx: RouterContext, input?: unknown): Promise
                 riskLevel: "CRITICAL",
                 whatWouldBeRequired: "riskTolerance must be WITHIN_TOLERANCE or CONTROLLED before any loosening change",
                 notes: failClosedReason(before.riskTolerance),
-            });
+            }));
         }
 
         // Was `riskLevel === "CONTROLLED"` — the inverse of what the refusal's
@@ -120,7 +120,7 @@ export async function proposeFixes(ctx: RouterContext, input?: unknown): Promise
         // typed-APPLY requirement on the higher-risk classification, matching
         // plain reading of "ELEVATED" — this now does the same.
         if (riskLevel === "ELEVATED" && ctx.approval?.confirm !== "APPLY") {
-            throw new GovernanceRefusalError({
+            throw beforeAnyChange(new GovernanceRefusalError({
                 system: "kintsugi:policy",
                 requestedAction: `Apply policy suggestion ${picked.id}`,
                 refusalReason: "LOOSENING_REQUIRES_CONTROLLED_APPROVAL",
@@ -128,7 +128,7 @@ export async function proposeFixes(ctx: RouterContext, input?: unknown): Promise
                 riskLevel: "HIGH",
                 whatWouldBeRequired: "Provide approval.confirm=APPLY",
                 notes: "Controlled confirmation required for loosening policy changes.",
-            });
+            }));
         }
 
         await recordHumanApprovedPolicyChange(ctx.repoRoot, {
