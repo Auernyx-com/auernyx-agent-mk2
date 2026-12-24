@@ -36,6 +36,9 @@ export type RunLifecycleResult = {
     receipt?: { runId: string; dirPath: string };
     // Set when the receipt is missing or incomplete; ok is then always false.
     receiptFailure?: { file: string; code: string };
+    // Set when ok is false but these writing steps had started, so they may
+    // have changed something. A gate refusal never sets it.
+    writesStarted?: string[];
 };
 
 export type EvidenceInput =
@@ -65,6 +68,7 @@ type RunProgress = {
     outputs: unknown[];
     completedStepIds: string[];
     runningStepId?: string;
+    writesStarted: string[];
 };
 
 // Placeholder reason for a run stopped only because its receipt failed;
@@ -88,8 +92,9 @@ export async function runLifecycle(args: RunLifecycleArgs): Promise<RunLifecycle
         return reportReceiptFailure(args, err.failure, refusal, { ok: false });
     }
 
-    const progress: RunProgress = { receiptOpened: false, outputs: [], completedStepIds: [] };
+    const progress: RunProgress = { receiptOpened: false, outputs: [], completedStepIds: [], writesStarted: [] };
     const result = await executeRun(args, cfg, vscodePolicy, receipt, progress);
+    if (progress.writesStarted.length && (!result.ok || receipt.failure())) result.writesStarted = progress.writesStarted;
 
     // Every return path passes here: no run reports success on a broken receipt.
     const failure = receipt.failure();
@@ -948,7 +953,8 @@ async function executeRun(
 
             const ctx: RouterContext = {
                 ...args.ctx,
-                execution: { planId: plan.planId, stepId: step.id }
+                execution: { planId: plan.planId, stepId: step.id },
+                onWriteStart: () => progress.writesStarted.push(step.id)
             };
 
             progress.runningStepId = step.id;

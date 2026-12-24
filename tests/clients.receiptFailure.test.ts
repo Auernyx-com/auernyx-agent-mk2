@@ -5,6 +5,7 @@ import * as path from "path";
 import { spawn } from "child_process";
 import { tryRunViaDaemon } from "../core/daemonClient";
 import { makeGitRepoRoot, makeServerRepoRoot, startTestDaemon, validApproval } from "./helpers/testDaemon";
+import { runVsCode } from "./helpers/fakeVsCode";
 
 // When a receipt breaks after a step ran, the person at the CLI or in VS Code
 // must be told the step ran. The bare refusal code reads as "nothing happened".
@@ -112,43 +113,10 @@ fs.writeFileSync = (f, ...r) => { if (String(f).endsWith("outputs.json")) throw 
   assert.match(r.stderr, /Steps that already ran:\n[\s\S]*"scanRepo"/);
 });
 
-// ─── VS Code extension, against a stand-in for the `vscode` module ─────────
+// ─── VS Code extension ──────────────────────────────────────────────────────
 
-async function runVsCodeScan(repoRoot: string, port: number) {
-  const lines: string[] = [];
-  const dialogs: string[] = [];
-  const commands = new Map<string, () => Promise<void>>();
-  const uri = (p: string) => ({ fsPath: p });
-  const vscode = {
-    Uri: { file: uri, joinPath: (u: any, ...parts: string[]) => uri(path.join(u.fsPath, ...parts)) },
-    StatusBarAlignment: { Left: 1 },
-    workspace: { workspaceFolders: [{ uri: uri(repoRoot) }], fs: { stat: async (u: any) => fs.statSync(u.fsPath) } },
-    window: {
-      createOutputChannel: () => ({ appendLine: (l: string) => lines.push(l), show() {}, dispose() {} }),
-      createStatusBarItem: () => ({ show() {}, dispose() {} }),
-      showWarningMessage: async () => "Approve",
-      showInputBox: async () => "test",
-      showInformationMessage: async () => undefined,
-      showErrorMessage: async (_m: string, o: any) => { dialogs.push(o?.detail ?? _m); return "Dismiss"; },
-    },
-    commands: {
-      registerCommand: (name: string, fn: () => Promise<void>) => { commands.set(name, fn); return { dispose() {} }; },
-      executeCommand: async () => undefined,
-    },
-  };
-  const Module = require("module");
-  const realLoad = Module._load;
-  Module._load = (request: string, ...rest: any[]) => (request === "vscode" ? vscode : realLoad(request, ...rest));
-  const extPath = require.resolve("../clients/vscode/extension");
-  delete require.cache[extPath];
-  try {
-    await require(extPath).activate({ subscriptions: [] });
-  } finally {
-    Module._load = realLoad;
-  }
-  await withBrokenOutputs(aStepRan, () => withPort(port, () => commands.get("auernyx.scanRepo")!()));
-  return { log: lines.join("\n"), dialogs };
-}
+const runVsCodeScan = (repoRoot: string, port: number) =>
+  runVsCode(repoRoot, (scan) => withBrokenOutputs(aStepRan, () => withPort(port, scan)));
 
 test("VS Code local run: shows the steps that ran and writes the failure to the ledger", async () => {
   const repoRoot = makeServerRepoRoot();

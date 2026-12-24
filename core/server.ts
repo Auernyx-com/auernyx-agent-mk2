@@ -1423,6 +1423,7 @@ export function startDaemon(repoRoot: string) {
                             missingStepIds: lifecycle.missingStepIds,
                             receipt: lifecycle.receipt,
                             receiptFailure: lifecycle.receiptFailure,
+                            writesStarted: lifecycle.writesStarted,
                         },
                     } satisfies DaemonRunResponse);
                 }
@@ -1550,6 +1551,7 @@ export function startDaemon(repoRoot: string) {
                             missingStepIds: lifecycle.missingStepIds,
                             receipt: lifecycle.receipt,
                             receiptFailure: lifecycle.receiptFailure,
+                            writesStarted: lifecycle.writesStarted,
                         },
                     } satisfies DaemonRunResponse);
                 }

@@ -70,8 +70,7 @@ export function writeRequestRecord(receipt: ReceiptWriter, requestId: string, st
 export type RequestReceipt = { runId: string; dirPath: string; stepId?: string; status?: string };
 
 // Oldest first. status is unset until the run has written final.json.
-export function findReceiptsByRequestId(repoRoot: string, requestId: string): RequestReceipt[] {
-    const baseDir = path.join(repoRoot, ".auernyx", "receipts");
+export function findReceiptsByRequestId(baseDir: string, requestId: string): RequestReceipt[] {
     const readJson = (dirPath: string, name: string): any => {
         try {
             return JSON.parse(fs.readFileSync(path.join(dirPath, name), "utf8"));

@@ -16,7 +16,7 @@
  */
 
 import { createCore } from "../../core/server";
-import { DAEMON_BUSY, mayHaveRun, tryRunViaDaemon } from "../../core/daemonClient";
+import { DAEMON_BUSY, tryRunViaDaemon } from "../../core/daemonClient";
 import { createHumanApproval } from "../../core/approvals";
 import { capabilityRequiresApproval, CapabilityName, getCapabilityMeta } from "../../core/policy";
 import { runLifecycle } from "../../core/runLifecycle";
@@ -428,7 +428,7 @@ async function main() {
                     console.error("Try again shortly. For a read-only command, --local runs it without the daemon.");
                 }
                 // 5: something ran or may have, so a script must not just retry.
-                process.exit(mayHaveRun(daemonResp.error) ? 5 : 3);
+                process.exit(daemonResp.mayHaveRun ? 5 : 3);
             }
 
             // eslint-disable-next-line no-console
@@ -497,7 +497,11 @@ async function main() {
         console.error(lifecycle.refusal?.code ?? lifecycle.refusal?.reason ?? "refused");
         // The reason is already on stderr (runLifecycle prints receipt failures).
         if (lifecycle.receiptFailure) printStepOutputs(lifecycle.result);
-        process.exit(3);
+        if (lifecycle.writesStarted) {
+            // eslint-disable-next-line no-console
+            console.error(`${lifecycle.refusal?.reason}\nThese steps may have changed something, and it was not undone: ${lifecycle.writesStarted.join(",")}. Check the receipt before running this again: ${lifecycle.receipt?.dirPath}`);
+        }
+        process.exit(lifecycle.writesStarted ? 5 : 3);
     }
 
     core.ledger.append(core.sessionId, "cli.intent", { input: raw, capability: lifecycle.capability, result: lifecycle.result });

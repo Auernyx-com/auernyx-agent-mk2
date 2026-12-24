@@ -1,8 +1,8 @@
 import * as vscode from "vscode";
 import { createCore } from "../../core/server";
-import { DAEMON_BUSY, mayHaveRun, tryRunViaDaemon } from "../../core/daemonClient";
+import { DAEMON_BUSY, tryRunViaDaemon } from "../../core/daemonClient";
 import { createHumanApproval } from "../../core/approvals";
-import { capabilityRequiresApproval, CapabilityName } from "../../core/policy";
+import { capabilityRequiresApproval, CapabilityName, getCapabilityMeta } from "../../core/policy";
 import { runLifecycle } from "../../core/runLifecycle";
 import { isJudgmentActive } from "../../core/provenance";
 
@@ -110,11 +110,11 @@ function refusalSummary(refusal: RefusalLike): { code: string; reason: string } 
     return { code, reason };
 }
 
-function nextValidStateForRefusal(code: string, reason: string): string {
+function nextValidStateForRefusal(code: string, reason: string, mayHaveRun: boolean): string {
     if (/receipt_(unavailable|incomplete):/.test(reason)) {
         return "Free disk space or fix permissions on .auernyx/receipts. Check which steps already ran before trying again.";
     }
-    if (mayHaveRun(code)) return "Open the receipt and check what ran before trying again.";
+    if (mayHaveRun) return "Open the receipt and check what ran before trying again.";
     if (code === DAEMON_BUSY) return "Wait for the daemon to finish, then try again.";
     if (code === "obsidian_judgment") return "Monitor-only: run Scan/Memory; fix provenance or enable write to create genesis.";
     if (code === "approval_required" || code === "step_approval_required") return "Provide explicit approval (human) for the requested capability.";
@@ -128,14 +128,15 @@ async function showRefused(
     repoRoot: string,
     channel: vscode.OutputChannel,
     refusal: RefusalLike,
-    receiptDirPath?: string
+    receiptDirPath?: string,
+    mayHaveRun = false
 ): Promise<void> {
     const { code, reason } = refusalSummary(refusal);
     // "Refused" would read as "nothing happened".
-    const title = mayHaveRun(code) ? "CHECK THE RECEIPT" : "REFUSED";
+    const title = mayHaveRun ? "CHECK THE RECEIPT" : "REFUSED";
     channel.appendLine(title);
     channel.appendLine(`Reason: ${reason}`);
-    channel.appendLine(`Next valid state: ${nextValidStateForRefusal(code, reason)}`);
+    channel.appendLine(`Next valid state: ${nextValidStateForRefusal(code, reason, mayHaveRun)}`);
 
     const receiptFinal = receiptDirPath
         ? vscode.Uri.joinPath(vscode.Uri.file(receiptDirPath), "final.json")
@@ -149,7 +150,7 @@ async function showRefused(
 
     const picked = await vscode.window.showErrorMessage(
         title,
-        { modal: true, detail: `${code}\n${reason}\n\nNext valid state: ${nextValidStateForRefusal(code, reason)}` },
+        { modal: true, detail: `${code}\n${reason}\n\nNext valid state: ${nextValidStateForRefusal(code, reason, mayHaveRun)}` },
         ...buttons
     );
 
@@ -274,6 +275,22 @@ export async function activate(context: vscode.ExtensionContext) {
                 repoRoot: root,
                 onSlowStep: () => rails.appendLine("Daemon is still working. Closing this won't stop the run."),
             }, params.intent, params.daemonInput, params.approval);
+            if (daemon?.error === DAEMON_BUSY) {
+                // Nothing ran, so a read-only command may run here if the person says so.
+                const wanted = core.router.route({ raw: params.intent });
+                if (wanted && getCapabilityMeta(wanted).readOnly) {
+                    rails.appendLine(`DAEMON BUSY: ${daemon.reason}`);
+                    const picked = await vscode.window.showErrorMessage("DAEMON BUSY", { modal: true, detail: daemon.reason }, "Run locally", "Dismiss");
+                    if (picked !== "Run locally") {
+                        uiState.status = "READY";
+                        uiState.lastReasonCode = DAEMON_BUSY;
+                        renderStatus();
+                        return;
+                    }
+                    rails.appendLine("Running locally, without the daemon.");
+                    daemon = null;
+                }
+            }
             if (daemon !== null) {
                 if (!daemon.ok && daemon.error === "approval_required") {
                     uiState.status = "REFUSED";
@@ -287,7 +304,7 @@ export async function activate(context: vscode.ExtensionContext) {
                     uiState.lastReasonCode = String(daemon.error ?? "daemon_error");
                     renderStatus();
                     if (daemon.reason) appendStepOutputs(rails, daemon.result);
-                    await showRefused(root, rails, { code: daemon.error ?? "daemon_error", reason: daemon.reason ?? daemon.error ?? "daemon error" });
+                    await showRefused(root, rails, { code: daemon.error ?? "daemon_error", reason: daemon.reason ?? daemon.error ?? "daemon error" }, undefined, daemon.mayHaveRun);
                     return;
                 }
 
@@ -335,7 +352,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 uiState.lastReasonCode = String(lifecycle.refusal?.code ?? lifecycle.refusal?.reason ?? "refused");
                 renderStatus();
                 if (lifecycle.receiptFailure) appendStepOutputs(rails, lifecycle.result);
-                await showRefused(root, rails, lifecycle.refusal, lifecycle.receipt?.dirPath);
+                await showRefused(root, rails, lifecycle.refusal, lifecycle.receipt?.dirPath, Boolean(lifecycle.writesStarted));
                 return;
             }
 

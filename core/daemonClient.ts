@@ -1,5 +1,6 @@
 import * as crypto from "crypto";
 import * as http from "http";
+import * as path from "path";
 import { loadConfig } from "./config";
 import { findReceiptsByRequestId } from "./receipts";
 
@@ -8,10 +9,12 @@ export interface DaemonRunResponse {
     capability?: string;
     result?: unknown;
     error?: string;
-    // Set for a receipt failure or a daemon that stopped answering: steps may
-    // already have run, so callers must show this (and any result), not just
-    // the error code.
+    // Set when the error code alone would mislead: a receipt failure, a daemon
+    // that stopped answering, or a write that failed after it started. Callers
+    // must show it (and any result).
     reason?: string;
+    // Something ran, or may have: running it again could repeat a write.
+    mayHaveRun?: boolean;
 }
 
 // Connected, but no answer to a request that runs nothing. Nothing ran.
@@ -20,11 +23,6 @@ export const DAEMON_BUSY = "daemon_busy";
 export const OUTCOME_UNKNOWN = "outcome_unknown";
 // The daemon went away between steps: earlier ones ran, the next was not sent.
 export const DAEMON_LOST_PARTWAY = "daemon_lost_partway";
-
-// True when something ran, or may have: running it again could repeat a write.
-export function mayHaveRun(error: string | undefined): boolean {
-    return error === OUTCOME_UNKNOWN || error === DAEMON_LOST_PARTWAY;
-}
 
 // A receipt failure comes back with why it failed and what already ran.
 function receiptFailureDetail(json: any, earlierStepIds: string[] = []): Pick<DaemonRunResponse, "reason" | "result"> {
@@ -118,7 +116,12 @@ function requestJson(
             });
         });
 
-        req.on("error", (e) => fail(e.message));
+        req.on("error", (e: NodeJS.ErrnoException) => {
+            // HPE_*: whatever answered does not speak HTTP.
+            if (!e.code?.startsWith("HPE_")) return fail(e.message);
+            clearTimeout(timer);
+            reject(new DaemonRequestError("bad_reply", e.message));
+        });
         if (payload) req.write(payload);
         req.end();
     });
@@ -142,10 +145,10 @@ function getDaemonSecret(repoRoot: string): string {
 }
 
 // What the receipts on disk say about a request the daemon never answered.
-function receiptLines(repoRoot: string, requestId: string): string {
-    const found = findReceiptsByRequestId(repoRoot, requestId);
+function receiptLines(receiptsDir: string, requestId: string): string {
+    const found = findReceiptsByRequestId(receiptsDir, requestId);
     if (found.length === 0) {
-        return `No receipt found yet for request ${requestId}. Look for it in request.json under .auernyx/receipts.`;
+        return `No receipt found yet for request ${requestId}. Look for it in request.json under ${receiptsDir}.`;
     }
     return found
         .map((r) => `Receipt for ${r.stepId ?? "run"}: ${r.dirPath} (${r.status ? `finished: ${r.status}` : "not finished: still running, or stopped partway"})`)
@@ -183,6 +186,7 @@ export async function tryRunViaDaemon(
     const requestId = crypto.randomUUID();
     const doneStepIds: string[] = [];
     let sendingStepId: string | undefined;
+    let receiptsDir = path.join(opts.repoRoot, ".auernyx", "receipts");
     let slowTimer: NodeJS.Timeout | undefined;
 
     try {
@@ -224,6 +228,9 @@ export async function tryRunViaDaemon(
         if (typeof planJson !== "object" || planJson === null) return null;
 
         const plan = planJson?.result?.plan;
+        // The daemon may have been started for another repo; its receipts are there.
+        const planReceiptDir = planJson?.result?.receipt?.dirPath;
+        if (typeof planReceiptDir === "string") receiptsDir = path.dirname(planReceiptDir);
         const capability = typeof planJson?.capability === "string" ? planJson.capability : undefined;
 
         // No point asking for approval: the run can't be recorded.
@@ -276,10 +283,21 @@ export async function tryRunViaDaemon(
             lastCapability = typeof stepJson?.capability === "string" ? stepJson.capability : lastCapability;
 
             if (stepResp.status >= 400) {
+                const isWrite = (id: string) =>
+                    String(plan?.steps?.find((s: any) => s?.id === id)?.type).toUpperCase() !== "READ_ONLY";
+                const started: string[] = Array.isArray(stepJson?.hints?.writesStarted) ? stepJson.hints.writesStarted : [];
+                // A crash reply (5xx) can't say how far the step got.
+                const crashed = stepResp.status >= 500 && isWrite(stepId);
+                const writes = [...doneStepIds.filter(isWrite), ...(crashed ? [stepId] : started)];
+                const why = typeof stepJson?.hints?.reason === "string" ? ` (${stepJson.hints.reason})` : "";
                 return {
                     ok: false,
                     capability: lastCapability,
                     error: typeof stepJson?.error === "string" ? stepJson.error : `HTTP ${stepResp.status}`,
+                    ...(writes.length ? {
+                        mayHaveRun: true,
+                        reason: `${stepId} failed${why}. These steps may have changed something, and it was not undone: ${writes.join(",")}. Check the receipt before running this again.\n${receiptLines(receiptsDir, requestId)}`
+                    } : {}),
                     ...receiptFailureDetail(stepJson, doneStepIds)
                 };
             }
@@ -304,7 +322,8 @@ export async function tryRunViaDaemon(
             return {
                 ok: false,
                 error: DAEMON_LOST_PARTWAY,
-                reason: `The daemon went away. ${sendingStepId} was not started.${earlier} Check the receipt before running this again.\n${receiptLines(opts.repoRoot, requestId)}`
+                mayHaveRun: true,
+                reason: `The daemon went away. ${sendingStepId} was not started.${earlier} Check the receipt before running this again.\n${receiptLines(receiptsDir, requestId)}`
             };
         }
 
@@ -312,11 +331,12 @@ export async function tryRunViaDaemon(
             return {
                 ok: false,
                 error: OUTCOME_UNKNOWN,
-                reason: `The daemon did not report a result for ${sendingStepId} (${detail}). It may have run, or may still be running.${earlier} Don't run this again until you check the receipt.\n${receiptLines(opts.repoRoot, requestId)}`
+                mayHaveRun: true,
+                reason: `The daemon did not report a result for ${sendingStepId} (${detail}). It may have run, or may still be running.${earlier} Don't run this again until you check the receipt.\n${receiptLines(receiptsDir, requestId)}`
             };
         }
 
-        // Not JSON: some other program has this port, so there is no daemon.
+        // Not HTTP or not JSON: some other program has this port, so there is no daemon.
         if (kind === "bad_reply") return null;
         return { ok: false, error: DAEMON_BUSY, reason: `The daemon is there but did not answer (${detail}). Nothing ran.` };
     } finally {

@@ -8,6 +8,7 @@ import { spawn, execFileSync } from "child_process";
 import { tryRunViaDaemon } from "../core/daemonClient";
 import { getKintsugiPolicy } from "../core/kintsugi/memory";
 import { findReceiptsByRequestId } from "../core/receipts";
+import { runVsCode } from "./helpers/fakeVsCode";
 import { httpPostJson, makeServerRepoRoot, startTestDaemon, validApproval } from "./helpers/testDaemon";
 
 // The client used to treat every failure as "no daemon", so a step slower than
@@ -21,7 +22,7 @@ const approval = { ...validApproval, identity: "Test Approver", apply: true, con
 const applyArgs = ["skjoldr", "apply-profile", "home", "--reason", "test", "--identity", "Test Approver", "--apply"];
 
 // A git repo whose firewall tool takes `delayMs` to apply and logs each apply.
-function makeSlowApplyRepo(delayMs: number): { repoRoot: string; applies: () => number } {
+function makeSlowApplyRepo(delayMs: number, failStatus = false): { repoRoot: string; applies: () => number } {
   const repoRoot = makeServerRepoRoot(["skjoldrFirewallApplyProfile"]);
   const log = path.join(repoRoot, "logs", "applies.log");
   const tool = path.join(repoRoot, "slow-tool.js");
@@ -29,6 +30,7 @@ function makeSlowApplyRepo(delayMs: number): { repoRoot: string; applies: () => 
   fs.writeFileSync(tool, `#!/usr/bin/env node
 const isApply = process.argv[2] === "apply" && !process.argv.includes("--dry-run");
 if (isApply) require("fs").appendFileSync(${JSON.stringify(log)}, "apply\\n");
+if (${failStatus} && process.argv[2] === "status") process.exit(1);
 setTimeout(() => process.stdout.write('{"ok":true}'), isApply ? ${delayMs} : 0);
 `, { mode: 0o755 });
   fs.writeFileSync(path.join(repoRoot, "config", "auernyx.config.json"), JSON.stringify({
@@ -84,6 +86,7 @@ async function waitFor(check: () => boolean): Promise<void> {
   throw new Error("condition not met within 10s");
 }
 
+const receiptsIn = (repoRoot: string) => path.join(repoRoot, ".auernyx", "receipts");
 const requestIdIn = (reason: string) => {
   const dir = /Receipt for step-1: (.+?) \(/.exec(reason)![1];
   return JSON.parse(fs.readFileSync(path.join(dir, "request.json"), "utf8")).requestId as string;
@@ -134,8 +137,8 @@ test("a step that outlasts the wait is reported as unknown, with a receipt that 
     assert.match(r!.reason!, /may still be running/);
     assert.match(r!.reason!, /not finished: still running, or stopped partway/);
     const id = requestIdIn(r!.reason!);
-    await waitFor(() => findReceiptsByRequestId(repoRoot, id)[0]?.status !== undefined);
-    assert.equal(findReceiptsByRequestId(repoRoot, id)[0].status, "OK");
+    await waitFor(() => findReceiptsByRequestId(receiptsIn(repoRoot), id)[0]?.status !== undefined);
+    assert.equal(findReceiptsByRequestId(receiptsIn(repoRoot), id)[0].status, "OK");
     assert.equal(applies(), 1);
   } finally {
     daemon.close();
@@ -218,12 +221,15 @@ test("a daemon that connects but never answers /plan or a meta request is busy, 
 test("still 'no daemon' (run locally): nothing listening, an invalid port, or another program on the port", async () => {
   const repoRoot = makeServerRepoRoot();
   const other = await startFakeDaemon(() => ({ status: 404, body: "<html>" }));
+  const notHttp = net.createServer((s) => { s.on("error", () => {}); s.write("SSH-2.0-OpenSSH_9.9\r\n"); });
+  await new Promise<void>((resolve) => notHttp.listen(0, "127.0.0.1", resolve));
   try {
-    for (const port of [1, 99999, other.port]) {
+    for (const port of [1, 99999, other.port, (notHttp.address() as net.AddressInfo).port]) {
       assert.equal(await withPort(port, () => tryRunViaDaemon({ repoRoot }, "scan", undefined, approval)), null, `port ${port}`);
     }
   } finally {
     other.close();
+    notHttp.close();
   }
 });
 
@@ -238,5 +244,83 @@ test("/step refuses a malformed requestId before running anything", async () => 
     }
   } finally {
     daemon.close();
+  }
+});
+
+test("CLI: a write that failed after it started exits 5 with its receipt, through the daemon and locally", async () => {
+  const { repoRoot, applies } = makeSlowApplyRepo(0, true);
+  const daemon = await startTestDaemon(repoRoot, { writeEnabled: true });
+  try {
+    for (const args of [applyArgs, [...applyArgs, "--local"]]) {
+      const before = applies();
+      const r = await runCli(repoRoot, daemon.port, args);
+      assert.equal(applies(), before + 1);
+      assert.equal(r.code, 5, r.stderr);
+      assert.match(r.stderr, /may have changed something, and it was not undone: step-1/);
+      assert.ok(r.stderr.includes(receiptsIn(repoRoot)), r.stderr);
+    }
+  } finally {
+    daemon.close();
+  }
+});
+
+test("CLI: a write refused before it started still exits 3", async () => {
+  const { repoRoot, applies } = makeSlowApplyRepo(0);
+  const daemon = await startTestDaemon(repoRoot, { writeEnabled: true });
+  try {
+    const wrongPerson = applyArgs.map((a) => (a === "Test Approver" ? "Someone Else" : a));
+    for (const args of [wrongPerson, [...wrongPerson, "--local"]]) {
+      const r = await runCli(repoRoot, daemon.port, args);
+      assert.equal(r.code, 3, r.stderr);
+      assert.doesNotMatch(r.stderr, /may have changed/);
+    }
+    assert.equal(applies(), 0);
+  } finally {
+    daemon.close();
+  }
+});
+
+test("a crash reply to a write step says it may have run; to a read-only step it does not", async () => {
+  for (const [type, expected] of [["CONTROLLED_WRITE", true], ["READ_ONLY", undefined]] as const) {
+    const repoRoot = makeServerRepoRoot();
+    const fake = await startFakeDaemon((url) => url === "/plan"
+      ? { body: JSON.stringify({ ok: true, result: { plan: { steps: [{ id: "step-1", type }] } } }) }
+      : { status: 500, body: '{"ok":false,"error":"internal_error ref=x"}' });
+    try {
+      const r = await withPort(fake.port, () => tryRunViaDaemon({ repoRoot }, "x", undefined, approval));
+      assert.equal(r!.error, "internal_error ref=x");
+      assert.equal(r!.mayHaveRun, expected);
+    } finally {
+      fake.close();
+    }
+  }
+});
+
+test("the receipt is looked up in the daemon's repo, not the client's", async () => {
+  const { repoRoot } = makeSlowApplyRepo(1500);
+  const clientRoot = makeServerRepoRoot();
+  const daemon = await startTestDaemon(repoRoot, { writeEnabled: true });
+  try {
+    const r = await withPort(daemon.port, () =>
+      tryRunViaDaemon({ repoRoot: clientRoot, stepTimeoutMs: 1000 }, "skjoldr apply profile home", { profile: "home" }, approval));
+    assert.equal(r!.error, "outcome_unknown");
+    const id = requestIdIn(r!.reason!);
+    await waitFor(() => findReceiptsByRequestId(receiptsIn(repoRoot), id)[0]?.status !== undefined);
+  } finally {
+    daemon.close();
+  }
+});
+
+test("VS Code: a busy daemon offers to run a read-only command locally, and only does so if picked", async () => {
+  for (const [pick, ran] of [["Run locally", true], ["Dismiss", false]] as const) {
+    const repoRoot = makeServerRepoRoot();
+    const fake = await startFakeDaemon(() => "hang up");
+    try {
+      const r = await runVsCode(repoRoot, (scan) => withPort(fake.port, scan), pick);
+      assert.match(r.dialogs[0], /Nothing ran/);
+      assert.equal(r.log.includes("Capability: scanRepo"), ran);
+    } finally {
+      fake.close();
+    }
   }
 });
