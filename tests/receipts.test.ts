@@ -179,8 +179,20 @@ test("replaceRecord overwrites an OK final.json, or renames it when it can't", (
   assert.equal(JSON.parse(body).ok, false);
   assert.equal(fs.readFileSync(final + ".sha256", "utf8").trim(), sha256(body));
 
+  writer.writeJson("final.json", { ok: true });
   fs.mkdirSync(final + ".tmp");
   writer.replaceRecord("final.json", { ok: false });
   assert.equal(fs.existsSync(final), false);
   assert.equal(fs.existsSync(path.join(writer.dirPath, "final.invalid.json")), true);
+});
+
+test("replaceRecord keeps the refusal when only its .sha256 can't be written", () => {
+  const writer = createReceiptWriter(makeRepoRoot(), { receiptsEnabled: true })!;
+  const final = path.join(writer.dirPath, "final.json");
+  fs.mkdirSync(final + ".sha256");
+  writer.writeJson("final.json", { ok: true });
+  assert.equal(writer.failure()?.code, "EISDIR");
+  writer.replaceRecord("final.json", { ok: false });
+  assert.equal(JSON.parse(fs.readFileSync(final, "utf8")).ok, false);
+  assert.equal(fs.existsSync(path.join(writer.dirPath, "final.invalid.json")), false);
 });

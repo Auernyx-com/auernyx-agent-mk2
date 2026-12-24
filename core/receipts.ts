@@ -156,9 +156,15 @@ export function createReceiptWriter(repoRoot: string, options: { receiptsEnabled
         try {
             writeAside(name, value);
         } catch {
-            // Can't write the correction. Renaming needs no free space, and
-            // Feneris reports a run without final.json as incomplete.
             try {
+                // The correction landed and only its .sha256 failed: keep it.
+                // The old hash no longer matches, so drop that instead.
+                if (fs.existsSync(filePath) && fs.readFileSync(filePath, "utf8") === JSON.stringify(value, null, 2) + "\n") {
+                    fs.rmSync(filePath + ".sha256", { force: true });
+                    return;
+                }
+                // Can't write the correction. Renaming needs no free space, and
+                // Feneris reports a run without final.json as incomplete.
                 if (fs.existsSync(filePath)) fs.renameSync(filePath, path.join(baseDir, name.replace(/\.json$/, ".invalid.json")));
             } catch {
                 // Nothing on disk can be fixed; the caller still reports it.
