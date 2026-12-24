@@ -1422,6 +1422,7 @@ export function startDaemon(repoRoot: string) {
                             plan: lifecycle.plan,
                             missingStepIds: lifecycle.missingStepIds,
                             receipt: lifecycle.receipt,
+                            receiptFailure: lifecycle.receiptFailure,
                         },
                     } satisfies DaemonRunResponse);
                 }
@@ -1492,7 +1493,7 @@ export function startDaemon(repoRoot: string) {
                     error: lifecycle.receiptFailure && lifecycle.missingStepIds
                         ? "REFUSE_AUDIT_WEAKENING"
                         : lifecycle.refusal?.code ?? (lifecycle.refusal?.reason ?? "refused"),
-                    hints: lifecycle.refusal,
+                    hints: { ...lifecycle.refusal, receiptFailure: lifecycle.receiptFailure },
                 } satisfies DaemonRunResponse);
             } catch (err) {
                 return writeInternalError(res, core, "/plan", err);
@@ -1544,6 +1545,7 @@ export function startDaemon(repoRoot: string) {
                             plan: lifecycle.plan,
                             missingStepIds: lifecycle.missingStepIds,
                             receipt: lifecycle.receipt,
+                            receiptFailure: lifecycle.receiptFailure,
                         },
                     } satisfies DaemonRunResponse);
                 }

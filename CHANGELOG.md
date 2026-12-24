@@ -23,6 +23,16 @@ step 2 from writing.
   `lifecycle.receipt_failed` when a ledger is available and writable.
 - `core/server.ts`: `/plan` no longer answers 200 when the receipt failed.
   `/run` and `/step` return the finished steps' outputs with the 422.
+- `core/daemonClient.ts`, CLI, VS Code: a receipt failure now shows its reason and
+  the outputs of steps that already ran, not just the code, so nobody repeats a
+  write that already happened. If `/plan` can't be recorded, no approval is
+  asked for.
+- `core/ledger.ts`: only a held lock is waited for. Any other error used to be
+  retried for 2 seconds, blocking the daemon; it now returns `persisted: false`
+  at once, and a line cut short by a full disk is removed so the hash chain
+  stays intact.
+- `clients/vscode/extension.ts`: local runs pass the ledger, so a receipt
+  failure there is recorded too.
 - Effect: on a full or read-only disk every run refuses, recovery capabilities
   included. Fix the disk or permissions outside Mk2, then run again.
 

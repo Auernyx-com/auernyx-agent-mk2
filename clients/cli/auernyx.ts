@@ -293,6 +293,14 @@ function buildNextCommandHint(args: {
     return extra.length ? `${base} ${extra.join(" ")}` : base;
 }
 
+// After a receipt failure: show what the finished steps did, so nobody re-runs
+// a write that already happened.
+function printStepOutputs(outputs: unknown): void {
+    if (!Array.isArray(outputs) || outputs.length === 0) return;
+    // eslint-disable-next-line no-console
+    console.error("Steps that already ran:\n" + JSON.stringify(outputs, null, 2));
+}
+
 async function main() {
     const repoRoot = process.cwd();
     const argv = process.argv.slice(2);
@@ -405,6 +413,11 @@ async function main() {
             if (!daemonResp.ok) {
                 // eslint-disable-next-line no-console
                 console.error(daemonResp.error ?? "daemon error");
+                if (daemonResp.reason) {
+                    // eslint-disable-next-line no-console
+                    console.error(daemonResp.reason);
+                    printStepOutputs(daemonResp.result);
+                }
                 process.exit(3);
             }
 
@@ -472,6 +485,8 @@ async function main() {
         }
         // eslint-disable-next-line no-console
         console.error(lifecycle.refusal?.code ?? lifecycle.refusal?.reason ?? "refused");
+        // The reason is already on stderr (runLifecycle prints receipt failures).
+        if (lifecycle.receiptFailure) printStepOutputs(lifecycle.result);
         process.exit(3);
     }
 

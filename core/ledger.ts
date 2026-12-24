@@ -10,7 +10,7 @@ export interface LedgerEntry {
     prevHash?: string;
     hash: string;
     // Present and false only when the entry could not actually be written to
-    // disk (lock contention timed out). Absent — not merely true — for every
+    // disk (lock contention timed out, or the write itself failed). Absent — not merely true — for every
     // normal, successfully-persisted append, so existing callers that never
     // check this field see no shape change. Without this, a caller had no
     // way to tell a real append apart from one that computed a valid-looking
@@ -18,6 +18,13 @@ export interface LedgerEntry {
     persisted?: false;
 }
 
+
+// Only a lock held by another writer is worth waiting for. Windows reports a
+// lock file that is still being deleted as EPERM or EBUSY.
+function isLockHeld(err: unknown): boolean {
+    const code = (err as NodeJS.ErrnoException | undefined)?.code;
+    return code === "EEXIST" || (process.platform === "win32" && (code === "EPERM" || code === "EBUSY"));
+}
 
 export class Ledger {
     private readonly ledgerPath: string;
@@ -60,26 +67,16 @@ export class Ledger {
         }
     }
 
+    // Waits only for a held lock. Any other error (full disk, no permission)
+    // is thrown at once: retrying it would block the whole daemon for nothing.
     private withLock<T>(fn: () => T): { acquired: true; value: T } | { acquired: false } {
         const deadline = Date.now() + 2000;
         while (true) {
+            let fd: number;
             try {
-                const fd = fs.openSync(this.lockPath, "wx");
-                try {
-                    return { acquired: true, value: fn() };
-                } finally {
-                    try {
-                        fs.closeSync(fd);
-                    } catch {
-                        // ignore
-                    }
-                    try {
-                        fs.unlinkSync(this.lockPath);
-                    } catch {
-                        // ignore
-                    }
-                }
-            } catch {
+                fd = fs.openSync(this.lockPath, "wx");
+            } catch (err) {
+                if (!isLockHeld(err)) throw err;
                 if (Date.now() > deadline) {
                     return { acquired: false };
                 }
@@ -88,7 +85,38 @@ export class Ledger {
                 while (Date.now() - start < 15) {
                     // spin
                 }
+                continue;
             }
+            try {
+                return { acquired: true, value: fn() };
+            } finally {
+                try {
+                    fs.closeSync(fd);
+                } catch {
+                    // ignore
+                }
+                try {
+                    fs.unlinkSync(this.lockPath);
+                } catch {
+                    // ignore
+                }
+            }
+        }
+    }
+
+    // Call with the lock held. A full disk can cut the line short; a partial
+    // last line would break the hash chain, so take back what this call wrote.
+    private appendLine(line: string): void {
+        const sizeBefore = fs.existsSync(this.ledgerPath) ? fs.statSync(this.ledgerPath).size : 0;
+        try {
+            fs.appendFileSync(this.ledgerPath, line);
+        } catch (err) {
+            try {
+                if (fs.existsSync(this.ledgerPath)) fs.truncateSync(this.ledgerPath, sizeBefore);
+            } catch {
+                // The append failure below is the one that matters.
+            }
+            throw err;
         }
     }
 
@@ -105,24 +133,29 @@ export class Ledger {
             return computeEntry(this.lastHash);
         }
 
-        const locked = this.withLock(() => {
-            const prevHash = this.getTailHashFromFile() ?? this.lastHash;
-            const entry = computeEntry(prevHash);
-            fs.appendFileSync(this.ledgerPath, JSON.stringify(entry) + "\n");
-            this.lastHash = entry.hash;
-            return entry;
-        });
+        let problem = "could not acquire lock within timeout";
+        try {
+            const locked = this.withLock(() => {
+                const prevHash = this.getTailHashFromFile() ?? this.lastHash;
+                const entry = computeEntry(prevHash);
+                this.appendLine(JSON.stringify(entry) + "\n");
+                this.lastHash = entry.hash;
+                return entry;
+            });
+            if (locked.acquired) return locked.value;
+        } catch (err) {
+            problem = `write failed (${err instanceof Error ? err.message : String(err)})`;
+        }
 
-        if (locked.acquired) return locked.value;
-
-        // Could not acquire the lock: do not write (prevents hash-chain forks).
+        // Lock not acquired (writing anyway would fork the hash chain) or the
+        // write failed. Not thrown: callers must still answer their request.
         // This is a real, audit-relevant event — the caller asked for an
         // observation to be recorded and it wasn't — so it's surfaced two
         // ways: a console warning (visible operationally even if the caller
         // ignores the return value) and persisted: false on the returned
         // entry (visible programmatically to any caller that checks).
         console.warn(
-            `[ledger] could not acquire lock within timeout — entry NOT written: session=${sessionId} event=${event}`
+            `[ledger] ${problem} — entry NOT written: session=${sessionId} event=${event}`
         );
         const bestEffortPrev = this.getTailHashFromFile() ?? this.lastHash;
         return { ...computeEntry(bestEffortPrev), persisted: false };

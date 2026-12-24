@@ -87,6 +87,14 @@ async function getApprovalFromUser(
     return createHumanApproval(reason.trim(), apply ? { apply: true, confirm: "APPLY" } : undefined);
 }
 
+// After a receipt failure: list what the finished steps did, so nobody re-runs
+// a write that already happened.
+function appendStepOutputs(channel: vscode.OutputChannel, outputs: unknown): void {
+    if (!Array.isArray(outputs) || outputs.length === 0) return;
+    channel.appendLine("Steps that already ran:");
+    channel.appendLine(JSON.stringify(outputs, null, 2));
+}
+
 type RefusalLike = { code?: string; reason?: string } | undefined;
 
 function refusalSummary(refusal: RefusalLike): { code: string; reason: string } {
@@ -102,7 +110,10 @@ function refusalSummary(refusal: RefusalLike): { code: string; reason: string } 
     return { code, reason };
 }
 
-function nextValidStateForRefusal(code: string): string {
+function nextValidStateForRefusal(code: string, reason: string): string {
+    if (/receipt_(unavailable|incomplete):/.test(reason)) {
+        return "Free disk space or fix permissions on .auernyx/receipts. Check which steps already ran before trying again.";
+    }
     if (code === "obsidian_judgment") return "Monitor-only: run Scan/Memory; fix provenance or enable write to create genesis.";
     if (code === "approval_required" || code === "step_approval_required") return "Provide explicit approval (human) for the requested capability.";
     if (code === "REFUSE_WRITE_GATE_MISSING") return "Set AUERNYX_WRITE_ENABLED=1 and use an Apply command/flag.";
@@ -120,7 +131,7 @@ async function showRefused(
     const { code, reason } = refusalSummary(refusal);
     channel.appendLine("REFUSED");
     channel.appendLine(`Reason: ${reason}`);
-    channel.appendLine(`Next valid state: ${nextValidStateForRefusal(code)}`);
+    channel.appendLine(`Next valid state: ${nextValidStateForRefusal(code, reason)}`);
 
     const receiptFinal = receiptDirPath
         ? vscode.Uri.joinPath(vscode.Uri.file(receiptDirPath), "final.json")
@@ -134,7 +145,7 @@ async function showRefused(
 
     const picked = await vscode.window.showErrorMessage(
         "REFUSED",
-        { modal: true, detail: `${code}\n${reason}\n\nNext valid state: ${nextValidStateForRefusal(code)}` },
+        { modal: true, detail: `${code}\n${reason}\n\nNext valid state: ${nextValidStateForRefusal(code, reason)}` },
         ...buttons
     );
 
@@ -268,7 +279,8 @@ export async function activate(context: vscode.ExtensionContext) {
                     uiState.status = "REFUSED";
                     uiState.lastReasonCode = String(daemon.error ?? "daemon_error");
                     renderStatus();
-                    await showRefused(root, rails, { code: daemon.error ?? "daemon_error", reason: daemon.error ?? "daemon error" });
+                    if (daemon.reason) appendStepOutputs(rails, daemon.result);
+                    await showRefused(root, rails, { code: daemon.error ?? "daemon_error", reason: daemon.reason ?? daemon.error ?? "daemon error" });
                     return;
                 }
 
@@ -301,7 +313,7 @@ export async function activate(context: vscode.ExtensionContext) {
 
             const lifecycle = await runLifecycle({
                 router: core.router,
-                ctx: { repoRoot: root, sessionId: core.sessionId },
+                ctx: { repoRoot: root, sessionId: core.sessionId, ledger: core.ledger },
                 intent: params.intent,
                 input: params.daemonInput,
                 approval: approval ?? params.approval ?? undefined,
@@ -315,6 +327,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 uiState.status = "REFUSED";
                 uiState.lastReasonCode = String(lifecycle.refusal?.code ?? lifecycle.refusal?.reason ?? "refused");
                 renderStatus();
+                if (lifecycle.receiptFailure) appendStepOutputs(rails, lifecycle.result);
                 await showRefused(root, rails, lifecycle.refusal, lifecycle.receipt?.dirPath);
                 return;
             }
