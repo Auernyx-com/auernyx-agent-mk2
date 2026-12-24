@@ -475,6 +475,7 @@ Notes:
 - Missing approval returns `approval_required`.
 - Rate limiting may return `rate_limited`.
 - Oversized requests may return `payload_too_large`.
+- An unexpected failure on `/run`, `/plan` or `/step` returns `internal_error ref=<id>`. The full message is in the daemon's stderr and, when writes are enabled, in a `daemon.error` ledger entry with the same `errorId`.
 
 ---
 

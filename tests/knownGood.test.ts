@@ -28,7 +28,7 @@ test("recordKnownGood snapshots the current config and hashes match the snapshot
   const repoRoot = makeRepoRoot({ allowedCapabilities: ["scanRepo"] }, { governance: { approverIdentity: "x" } });
   const entry = recordKnownGood(repoRoot, { createdBy: "justin", reason: "before a risky change" });
 
-  assert.ok(entry.kgsId.startsWith("KGS-"));
+  assert.match(entry.kgsId, /^KGS-\d{8}T\d{6}_\d{3}Z-[0-9a-f]{8}$/);
   assert.equal(fs.existsSync(entry.allowlistPath), true);
   assert.equal(fs.existsSync(entry.configPath), true);
   assert.deepEqual(

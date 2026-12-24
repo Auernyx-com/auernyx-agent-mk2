@@ -28,7 +28,7 @@ function nowIso(): string {
 
 function fileStamp(iso: string): string {
     // 2025-12-30T05:12:34.567Z -> 20251230T051234_567Z
-    return iso.replace(/[-:]/g, "").replace(".", "_").replace("Z", "Z").replace("T", "T");
+    return iso.replace(/[-:]/g, "").replace(".", "_");
 }
 
 export function knownGoodBaseDir(repoRoot: string): string {

@@ -1,0 +1,12 @@
+{
+  "governance_record": "2026-12-24-branch-fix-code-scanning-findings",
+  "authorization_logic": "Ghostwolf101 authorized via allowlist for branch fix/code-scanning-findings: fix: CodeQL findings, crash reference ids, log /plan and /step crashes (record committed by the author in the PR's first push, tools/open-pr.sh)",
+  "signature": "Ghostwolf101-2026-12-24-fix/code-scanning-findings",
+  "authorizedBy": "Ghostwolf101",
+  "authorizedAt": "2026-12-24",
+  "reason": "fix/code-scanning-findings: fix: CodeQL findings, crash reference ids, log /plan and /step crashes",
+  "branch": "fix/code-scanning-findings",
+  "backfilledDependabotPRs": [
+    230
+  ]
+}
