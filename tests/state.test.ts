@@ -7,7 +7,7 @@ import { createState } from "../core/state";
 
 test("createState returns a fresh session id, a valid ISO startedAt, and empty memory", () => {
   const state = createState();
-  assert.match(state.sessionId, /^\d+-[0-9a-f]+$/);
+  assert.match(state.sessionId, /^\d+-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/);
   assert.equal(new Date(state.startedAt).toISOString(), state.startedAt);
   assert.deepEqual(state.memory, {});
 });

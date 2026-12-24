@@ -836,6 +836,20 @@ function writeJson(res: http.ServerResponse, status: number, body: unknown) {
     res.end(data);
 }
 
+// Unexpected failure in a request handler. The caller gets a reference id, not
+// the raw message (it can hold local file paths). The full message goes to the
+// ledger AND the daemon's own stderr under the same id: the ledger writes
+// nothing when writes are disabled or its lock is busy, and a failure must
+// never be hidden from the operator.
+function writeInternalError(res: http.ServerResponse, core: AuernyxCore, route: string, err: unknown) {
+    const errorId = crypto.randomUUID();
+    const msg = err instanceof Error ? err.message : String(err);
+    // eslint-disable-next-line no-console
+    console.error(`[daemon] ${route} failed, ref=${errorId}: ${msg}`);
+    core.ledger.append(core.sessionId, "daemon.error", { errorId, route, error: msg });
+    writeJson(res, 500, { ok: false, error: `internal_error ref=${errorId}` } satisfies DaemonRunResponse);
+}
+
 function getHeader(req: http.IncomingMessage, name: string): string | undefined {
     const header = req.headers[name.toLowerCase()];
     return Array.isArray(header) ? header[0] : header;
@@ -1422,9 +1436,7 @@ export function startDaemon(repoRoot: string) {
                     core.ledger.append(core.sessionId, "daemon.approval_required", { capability: err.capability });
                     return writeJson(res, 428, { ok: false, capability: err.capability, error: "approval_required" } satisfies DaemonRunResponse);
                 }
-                const msg = err instanceof Error ? err.message : String(err);
-                core.ledger.append(core.sessionId, "daemon.error", { error: msg });
-                return writeJson(res, 500, { ok: false, error: msg } satisfies DaemonRunResponse);
+                return writeInternalError(res, core, "/run", err);
             }
         }
 
@@ -1470,8 +1482,7 @@ export function startDaemon(repoRoot: string) {
                     hints: lifecycle.refusal,
                 } satisfies DaemonRunResponse);
             } catch (err) {
-                const msg = err instanceof Error ? err.message : String(err);
-                return writeJson(res, 500, { ok: false, error: msg } satisfies DaemonRunResponse);
+                return writeInternalError(res, core, "/plan", err);
             }
         }
 
@@ -1532,8 +1543,7 @@ export function startDaemon(repoRoot: string) {
                     result: { outputs: lifecycle.result, receipt: lifecycle.receipt, plan: lifecycle.plan },
                 } satisfies DaemonRunResponse);
             } catch (err) {
-                const msg = err instanceof Error ? err.message : String(err);
-                return writeJson(res, 500, { ok: false, error: msg } satisfies DaemonRunResponse);
+                return writeInternalError(res, core, "/step", err);
             }
         }
 

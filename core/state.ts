@@ -1,3 +1,5 @@
+import { randomUUID } from "crypto";
+
 export type WorkingMemory = Record<string, unknown>;
 
 export interface AuernyxState {
@@ -8,7 +10,7 @@ export interface AuernyxState {
 
 export function createState(): AuernyxState {
     return {
-        sessionId: `${Date.now()}-${Math.random().toString(16).slice(2)}`,
+        sessionId: `${Date.now()}-${randomUUID()}`,
         startedAt: new Date().toISOString(),
         memory: {}
     };

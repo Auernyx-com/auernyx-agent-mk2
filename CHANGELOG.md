@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026-12-24 — CodeQL findings: crash replies, session id, no-op replaces
+
+- `core/server.ts`: an unexpected failure on `/run`, `/plan` or `/step` now
+  answers `internal_error ref=<id>` instead of the raw error message, which
+  could hold local file paths (CodeQL #3). The full message goes to the
+  daemon's stderr and to a `daemon.error` ledger entry with the same id.
+- Fixed a gap found on the way: `/plan` and `/step` crashes wrote no ledger
+  entry at all; only `/run` did.
+- `core/state.ts`: the session id uses `crypto.randomUUID()` instead of
+  `Math.random()` (CodeQL #2). It is only a label in the ledger and reports,
+  never a login or approval, so this was not an exploitable hole.
+- `core/knownGood.ts`: removed two replaces that swapped a letter for itself
+  (CodeQL #4, #5). Output is unchanged; a test now pins the id format.
+- CodeQL #7 (`core/skjoldrFirewall.ts`) was dismissed as a false positive: no
+  shell is used, and the `cmd.exe` path refuses unsafe characters.
+
 ## 2026-11-27 — CI on Node 24, @types/node pinned to 24
 
 CI tested on Node 20 while Citadel runs Node 24.22.1, and `@types/node` had

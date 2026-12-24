@@ -524,3 +524,50 @@ test("an unknown route returns 404", async () => {
     daemon.close();
   }
 });
+
+// ─── Unexpected failures (500) ──────────────────────────────────────────────
+// Real failure, not a mock: a body of JSON `null` parses fine, then reading
+// `.intent` off it throws a TypeError inside each handler.
+
+const RAW_CRASH = "Cannot read properties of null";
+
+for (const route of ["/run", "/plan", "/step"]) {
+  for (const writeEnabled of [true, false]) {
+    test(`${route} crash (writes ${writeEnabled ? "on" : "off"}): caller gets a reference id, the full message is kept`, async () => {
+      const repoRoot = makeServerRepoRoot();
+      const daemon = await startTestDaemon(repoRoot, { writeEnabled });
+      const stderr: string[] = [];
+      const originalError = console.error;
+      try {
+        console.error = (...args: unknown[]) => void stderr.push(args.join(" "));
+        const r = await httpPostJson(daemon.port, route, null);
+        console.error = originalError;
+
+        assert.equal(r.status, 500);
+        assert.ok(!r.bodyText.includes(RAW_CRASH), "response must not contain the raw message");
+        const ref = /^internal_error ref=([0-9a-f-]{36})$/.exec((r.json as any).error)?.[1];
+        assert.ok(ref, `unexpected error text: ${(r.json as any).error}`);
+        assert.ok(stderr.some((l) => l.includes(ref) && l.includes(RAW_CRASH)), "stderr keeps the full message");
+
+        const ledgerFile = path.join(repoRoot, "logs", "ledger.ndjson");
+        if (!writeEnabled) {
+          assert.ok(!fs.existsSync(ledgerFile), "read-only daemon writes no ledger, so stderr is the only record");
+          return;
+        }
+        const entries = fs
+          .readFileSync(ledgerFile, "utf8")
+          .trim()
+          .split("\n")
+          .map((l) => JSON.parse(l))
+          .filter((e) => e.event === "daemon.error");
+        assert.equal(entries.length, 1);
+        assert.equal(entries[0].data.errorId, ref);
+        assert.equal(entries[0].data.route, route);
+        assert.ok(entries[0].data.error.includes(RAW_CRASH), "ledger keeps the full message");
+      } finally {
+        console.error = originalError;
+        daemon.close();
+      }
+    });
+  }
+}
