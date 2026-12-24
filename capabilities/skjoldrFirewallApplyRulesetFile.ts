@@ -1,5 +1,5 @@
 import type { RouterContext } from "../core/router";
-import { beforeAnyChange } from "../core/governanceRefusal";
+import { beforeAnyChange, preflight } from "../core/governanceRefusal";
 import * as fs from "fs";
 import { getSkjoldrFirewallStatus, runSkjoldrJsonCommand } from "../core/skjoldrFirewall";
 
@@ -19,15 +19,14 @@ export async function skjoldrFirewallApplyRulesetFile(ctx: RouterContext, input?
 
     const common = ["--json", "--timeout", String(status.timeoutMs)];
 
-    const preExport = await runSkjoldrJsonCommand(status.resolvedCommand, ["export", ...common], status.timeoutMs);
-    const dryRun = await runSkjoldrJsonCommand(
-        status.resolvedCommand,
-        ["apply", "--file", rulesetPath, "--dry-run", ...common],
-        status.timeoutMs
-    );
-
-    if (!preExport.ok) throw new Error("Skjoldr export returned ok=false");
-    if (!dryRun.ok) throw new Error("Skjoldr dry-run returned ok=false");
+    const command = status.resolvedCommand;
+    const { preExport, dryRun } = await preflight(async () => {
+        const preExport = await runSkjoldrJsonCommand(command, ["export", ...common], status.timeoutMs);
+        const dryRun = await runSkjoldrJsonCommand(command, ["apply", "--file", rulesetPath, "--dry-run", ...common], status.timeoutMs);
+        if (!preExport.ok) throw new Error("Skjoldr export returned ok=false");
+        if (!dryRun.ok) throw new Error("Skjoldr dry-run returned ok=false");
+        return { preExport, dryRun };
+    });
 
     const applied = await runSkjoldrJsonCommand(status.resolvedCommand, ["apply", "--file", rulesetPath, ...common], status.timeoutMs);
     const postStatus = await runSkjoldrJsonCommand(status.resolvedCommand, ["status", ...common], status.timeoutMs);

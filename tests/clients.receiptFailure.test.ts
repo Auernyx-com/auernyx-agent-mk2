@@ -69,6 +69,10 @@ test("daemon client: a write that was applied before the receipt broke is report
     assert.equal(r!.error, "REFUSE_AUDIT_WEAKENING");
     assert.match(r!.reason!, /steps already run: step-2; changes not undone; earlier steps already run: step-1$/);
     assert.equal((r!.result as any[])[0].stepId, "step-2");
+    assert.equal(r!.mayHaveRun, true);
+    const receipts = path.join(repoRoot, ".auernyx", "receipts");
+    const finals = fs.readdirSync(receipts).map((d) => JSON.parse(fs.readFileSync(path.join(receipts, d, "final.json"), "utf8")));
+    assert.deepEqual(finals.filter((f) => f.stage === "receipt").map((f) => f.writesStarted), [["step-2"]]);
   } finally {
     daemon.close();
   }

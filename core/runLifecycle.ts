@@ -111,7 +111,7 @@ export async function runLifecycle(args: RunLifecycleArgs): Promise<RunLifecycle
         code: own?.code ?? "REFUSE_AUDIT_WEAKENING",
         reason: [...(own ? [own.reason] : []), ...parts].join("; "),
     };
-    receipt.replaceRecord("final.json", { ok: false, status: "REFUSED", decision_code: refusal.code, stage: "receipt", refusal });
+    receipt.replaceRecord("final.json", { ok: false, status: "REFUSED", decision_code: refusal.code, stage: "receipt", ...(progress.writesStarted.length ? { writesStarted: progress.writesStarted } : {}), refusal });
     correctGovernanceRecord(receipt, refusal);
     return reportReceiptFailure(args, failure, refusal, {
         ...result,

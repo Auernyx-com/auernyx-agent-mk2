@@ -22,7 +22,7 @@ const approval = { ...validApproval, identity: "Test Approver", apply: true, con
 const applyArgs = ["skjoldr", "apply-profile", "home", "--reason", "test", "--identity", "Test Approver", "--apply"];
 
 // A git repo whose firewall tool takes `delayMs` to apply and logs each apply.
-function makeSlowApplyRepo(delayMs: number, failStatus = false): { repoRoot: string; applies: () => number } {
+function makeSlowApplyRepo(delayMs: number, failVerb: "" | "status" | "--dry-run" = ""): { repoRoot: string; applies: () => number } {
   const repoRoot = makeServerRepoRoot(["skjoldrFirewallApplyProfile"]);
   const log = path.join(repoRoot, "logs", "applies.log");
   const tool = path.join(repoRoot, "slow-tool.js");
@@ -30,7 +30,7 @@ function makeSlowApplyRepo(delayMs: number, failStatus = false): { repoRoot: str
   fs.writeFileSync(tool, `#!/usr/bin/env node
 const isApply = process.argv[2] === "apply" && !process.argv.includes("--dry-run");
 if (isApply) require("fs").appendFileSync(${JSON.stringify(log)}, "apply\\n");
-if (${failStatus} && process.argv[2] === "status") process.exit(1);
+if (${JSON.stringify(failVerb)} && process.argv.includes(${JSON.stringify(failVerb)})) process.exit(1);
 setTimeout(() => process.stdout.write('{"ok":true}'), isApply ? ${delayMs} : 0);
 `, { mode: 0o755 });
   fs.writeFileSync(path.join(repoRoot, "config", "auernyx.config.json"), JSON.stringify({
@@ -248,7 +248,7 @@ test("/step refuses a malformed requestId before running anything", async () => 
 });
 
 test("CLI: a write that failed after it started exits 5 with its receipt, through the daemon and locally", async () => {
-  const { repoRoot, applies } = makeSlowApplyRepo(0, true);
+  const { repoRoot, applies } = makeSlowApplyRepo(0, "status");
   const daemon = await startTestDaemon(repoRoot, { writeEnabled: true });
   try {
     for (const args of [applyArgs, [...applyArgs, "--local"]]) {
@@ -326,7 +326,7 @@ test("VS Code: a busy daemon offers to run a read-only command locally, and only
 });
 
 test("the receipt itself says a failed write had started, and a lost reply points that out", async () => {
-  const { repoRoot } = makeSlowApplyRepo(1500, true);
+  const { repoRoot } = makeSlowApplyRepo(1500, "status");
   const daemon = await startTestDaemon(repoRoot, { writeEnabled: true });
   try {
     // The reply is lost first; then the apply goes through and the status check fails.
@@ -362,4 +362,12 @@ test("CLI: a writing capability that refuses before changing anything exits 3", 
   } finally {
     daemon.close();
   }
+});
+
+test("CLI: a firewall apply rejected by its own dry run exits 3", async () => {
+  const { repoRoot, applies } = makeSlowApplyRepo(0, "--dry-run");
+  const r = await runCli(repoRoot, 1, [...applyArgs, "--local"]);
+  assert.equal(r.code, 3, r.stderr);
+  assert.doesNotMatch(r.stderr, /may have changed/);
+  assert.equal(applies(), 0);
 });

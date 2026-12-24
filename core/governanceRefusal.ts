@@ -44,6 +44,15 @@ export function beforeAnyChange<E extends Error>(err: E): E {
     return err;
 }
 
+// Same, for a whole block of checks that changes nothing.
+export async function preflight<T>(checks: () => Promise<T>): Promise<T> {
+    try {
+        return await checks();
+    } catch (err) {
+        throw beforeAnyChange(err instanceof Error ? err : new Error(String(err)));
+    }
+}
+
 export function isBeforeAnyChange(err: unknown): boolean {
     return typeof err === "object" && err !== null && untouched.has(err);
 }

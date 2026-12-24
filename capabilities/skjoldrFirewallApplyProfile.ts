@@ -1,5 +1,5 @@
 import type { RouterContext } from "../core/router";
-import { beforeAnyChange } from "../core/governanceRefusal";
+import { beforeAnyChange, preflight } from "../core/governanceRefusal";
 import { getSkjoldrFirewallStatus, runSkjoldrJsonCommand } from "../core/skjoldrFirewall";
 
 export interface SkjoldrApplyProfileInput {
@@ -18,15 +18,14 @@ export async function skjoldrFirewallApplyProfile(ctx: RouterContext, input?: un
     const common = ["--json", "--timeout", String(status.timeoutMs)];
 
     // Preflight dry-run first.
-    const preExport = await runSkjoldrJsonCommand(status.resolvedCommand, ["export", ...common], status.timeoutMs);
-    const dryRun = await runSkjoldrJsonCommand(
-        status.resolvedCommand,
-        ["apply", "--profile", profile, "--dry-run", ...common],
-        status.timeoutMs
-    );
-
-    if (!preExport.ok) throw new Error("Skjoldr export returned ok=false");
-    if (!dryRun.ok) throw new Error("Skjoldr dry-run returned ok=false");
+    const command = status.resolvedCommand;
+    const { preExport, dryRun } = await preflight(async () => {
+        const preExport = await runSkjoldrJsonCommand(command, ["export", ...common], status.timeoutMs);
+        const dryRun = await runSkjoldrJsonCommand(command, ["apply", "--profile", profile, "--dry-run", ...common], status.timeoutMs);
+        if (!preExport.ok) throw new Error("Skjoldr export returned ok=false");
+        if (!dryRun.ok) throw new Error("Skjoldr dry-run returned ok=false");
+        return { preExport, dryRun };
+    });
 
     // Governed apply.
     const applied = await runSkjoldrJsonCommand(status.resolvedCommand, ["apply", "--profile", profile, ...common], status.timeoutMs);

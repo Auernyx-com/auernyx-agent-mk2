@@ -1,5 +1,5 @@
 import type { RouterContext } from "../core/router";
-import { beforeAnyChange } from "../core/governanceRefusal";
+import { beforeAnyChange, preflight } from "../core/governanceRefusal";
 import { getSkjoldrFirewallStatus, runSkjoldrJsonCommand, verifyBaselineSnapshot } from "../core/skjoldrFirewall";
 
 export async function skjoldrFirewallRestoreBaseline(ctx: RouterContext, input?: unknown): Promise<unknown> {
@@ -19,7 +19,8 @@ export async function skjoldrFirewallRestoreBaseline(ctx: RouterContext, input?:
 
     const common = ["--json", "--timeout", String(status.timeoutMs)];
 
-    const pre = await runSkjoldrJsonCommand(status.resolvedCommand, ["export", ...common], status.timeoutMs);
+    const command = status.resolvedCommand;
+    const pre = await preflight(() => runSkjoldrJsonCommand(command, ["export", ...common], status.timeoutMs));
     const restored = await runSkjoldrJsonCommand(
         status.resolvedCommand,
         ["restore", "--snapshot", baselineSnapshotPath, ...common],

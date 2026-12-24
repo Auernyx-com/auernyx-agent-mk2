@@ -1,5 +1,5 @@
 import type { RouterContext } from "../core/router";
-import { beforeAnyChange, GovernanceRefusalError } from "../core/governanceRefusal";
+import { beforeAnyChange, preflight, GovernanceRefusalError } from "../core/governanceRefusal";
 import { getApproverIdentity, getKintsugiPolicy, ledgerHasRecordHash, makeMfr, makeSnapshotHash, policyHash, recordFailure, recordHumanApprovedPolicyChange, verifyKintsugiIntegrity } from "../core/kintsugi/memory";
 import { listKnownGoodSnapshotsWithPaths, type KnownGoodSnapshotEntry } from "../core/kintsugi/knownGood";
 import { restoreKnownGood } from "../core/knownGood";
@@ -115,7 +115,7 @@ export async function rollbackKnownGood(ctx: RouterContext, input?: unknown): Pr
             }));
         }
 
-        const snap = parsePolicySnapshot(entry.policy_snapshot_path);
+        const snap = await preflight(async () => parsePolicySnapshot(entry.policy_snapshot_path));
         const computed = policyHash(snap.policy);
         if (snap.policy_hash && snap.policy_hash !== computed) {
             throw beforeAnyChange(new GovernanceRefusalError({
