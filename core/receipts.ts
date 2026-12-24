@@ -59,6 +59,43 @@ function ensureParentDir(filePath: string) {
     ensureDir(dir);
 }
 
+const REQUEST_NAME = "request.json";
+
+// Ties a run to the client's request, so a client that never got a reply can
+// find the receipt.
+export function writeRequestRecord(receipt: ReceiptWriter, requestId: string, stepId: string | undefined): void {
+    receipt.writeJson(REQUEST_NAME, { requestId, ...(stepId ? { stepId } : {}) });
+}
+
+export type RequestReceipt = { runId: string; dirPath: string; stepId?: string; status?: string };
+
+// Oldest first. status is unset until the run has written final.json.
+export function findReceiptsByRequestId(repoRoot: string, requestId: string): RequestReceipt[] {
+    const baseDir = path.join(repoRoot, ".auernyx", "receipts");
+    const readJson = (dirPath: string, name: string): any => {
+        try {
+            return JSON.parse(fs.readFileSync(path.join(dirPath, name), "utf8"));
+        } catch {
+            return undefined; // Not there, or still being written.
+        }
+    };
+    let runIds: string[];
+    try {
+        runIds = fs.readdirSync(baseDir).sort();
+    } catch {
+        return [];
+    }
+    const found: RequestReceipt[] = [];
+    for (const runId of runIds) {
+        const dirPath = path.join(baseDir, runId);
+        const request = readJson(dirPath, REQUEST_NAME);
+        if (request?.requestId !== requestId) continue;
+        const final = readJson(dirPath, FINAL_NAME);
+        found.push({ runId, dirPath, stepId: request.stepId, status: final ? String(final.status ?? "no status") : undefined });
+    }
+    return found;
+}
+
 // null only when receiptsEnabled is false. Throws ReceiptUnavailableError when
 // the receipt folder can't be created.
 export function createReceiptWriter(repoRoot: string, options: { receiptsEnabled: boolean }): ReceiptWriter | null {

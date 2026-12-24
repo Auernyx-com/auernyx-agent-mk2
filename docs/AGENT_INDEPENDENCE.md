@@ -23,7 +23,7 @@ Provides guided interaction, analysis, and tooling directly inside VS Code.
 ### Execution Mode
 - **Primary**: Local execution using `runLifecycle()`
 - **Optional**: Delegates to daemon via `tryRunViaDaemon()` if available
-- **Fallback**: Runs locally if daemon is unavailable or times out
+- **Fallback**: Runs locally only if the daemon can't be reached. Once connected, a slow or lost reply never triggers a local run, because the step may already have run
 
 ### How to Run
 ```bash
@@ -72,7 +72,10 @@ npm run cli -- memory
 npm run cli -- baseline pre --reason "pre-check" --apply
 ```
 
-CLI tries daemon first, falls back to local execution.
+CLI tries daemon first, and runs locally only if the daemon can't be reached.
+Once a step has been sent, it waits up to 120 seconds. If no result comes back it
+prints the receipt to check and exits 5 (something ran, or may have). It never
+repeats the step locally.
 
 #### Mode B: Daemon + CLI
 ```bash

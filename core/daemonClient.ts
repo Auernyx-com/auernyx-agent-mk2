@@ -1,14 +1,29 @@
+import * as crypto from "crypto";
 import * as http from "http";
 import { loadConfig } from "./config";
+import { findReceiptsByRequestId } from "./receipts";
 
 export interface DaemonRunResponse {
     ok: boolean;
     capability?: string;
     result?: unknown;
     error?: string;
-    // Set only for a receipt failure: steps may already have run, so callers
-    // must show this (and any result), not just the error code.
+    // Set for a receipt failure or a daemon that stopped answering: steps may
+    // already have run, so callers must show this (and any result), not just
+    // the error code.
     reason?: string;
+}
+
+// Connected, but no answer to a request that runs nothing. Nothing ran.
+export const DAEMON_BUSY = "daemon_busy";
+// A step was sent and its result never came back. It may have run.
+export const OUTCOME_UNKNOWN = "outcome_unknown";
+// The daemon went away between steps: earlier ones ran, the next was not sent.
+export const DAEMON_LOST_PARTWAY = "daemon_lost_partway";
+
+// True when something ran, or may have: running it again could repeat a write.
+export function mayHaveRun(error: string | undefined): boolean {
+    return error === OUTCOME_UNKNOWN || error === DAEMON_LOST_PARTWAY;
 }
 
 // A receipt failure comes back with why it failed and what already ran.
@@ -21,20 +36,53 @@ function receiptFailureDetail(json: any, earlierStepIds: string[] = []): Pick<Da
 
 export interface DaemonClientOptions {
     repoRoot: string;
+    // Wait for a connection. (isDaemonHealthy: also the wait for the reply.)
     timeoutMs?: number;
+    // Waits for a reply once connected.
+    planTimeoutMs?: number;
+    stepTimeoutMs?: number;
+    // Called once if a step is still running after SLOW_STEP_MS.
+    onSlowStep?: () => void;
+}
+
+const CONNECT_TIMEOUT_MS = 1500;
+const PLAN_TIMEOUT_MS = 10_000;
+// The slowest shipped step (a Skjoldr apply) may take 4 calls of 15s each.
+const STEP_TIMEOUT_MS = 120_000;
+const SLOW_STEP_MS = 1500;
+
+// no_connection: nothing was delivered. no_reply: the daemon may have received
+// the request and may still act on it. bad_reply: a full answer, but not JSON.
+class DaemonRequestError extends Error {
+    constructor(readonly kind: "no_connection" | "no_reply" | "bad_reply", detail: string) {
+        super(detail);
+        this.name = "DaemonRequestError";
+    }
 }
 
 function requestJson(
     opts: http.RequestOptions,
-    body?: unknown,
-    timeoutMs: number = 1500
+    body: unknown,
+    connectTimeoutMs: number,
+    replyTimeoutMs: number
 ): Promise<{ status: number; json: unknown }> {
     return new Promise((resolve, reject) => {
+        // Once connected the request may have been delivered, even if this side
+        // never hears back. Only a request that never connected is safe to redo.
+        let connected = false;
+        let timer: NodeJS.Timeout;
+        const fail = (detail: string) => {
+            clearTimeout(timer);
+            reject(new DaemonRequestError(connected ? "no_reply" : "no_connection", detail));
+        };
+
         const payload = body ? Buffer.from(JSON.stringify(body), "utf8") : undefined;
 
         const req = http.request(
             {
                 ...opts,
+                // A fresh connection each time, so "connected" is about this request.
+                agent: false,
                 headers: {
                     "content-type": "application/json; charset=utf-8",
                     ...(payload ? { "content-length": payload.byteLength } : {}),
@@ -44,22 +92,33 @@ function requestJson(
             (res) => {
                 const chunks: Buffer[] = [];
                 res.on("data", (c) => chunks.push(Buffer.isBuffer(c) ? c : Buffer.from(c)));
+                res.on("error", (e) => fail(e.message));
                 res.on("end", () => {
+                    clearTimeout(timer);
                     const raw = Buffer.concat(chunks).toString("utf8").trim();
                     try {
                         resolve({ status: res.statusCode ?? 0, json: raw ? JSON.parse(raw) : {} });
-                    } catch (e) {
-                        reject(e);
+                    } catch {
+                        reject(new DaemonRequestError("bad_reply", "reply was not JSON"));
                     }
                 });
             }
         );
 
-        req.setTimeout(timeoutMs, () => {
-            req.destroy(new Error("timeout"));
+        const startTimer = (ms: number) => setTimeout(() => {
+            fail("timeout");
+            req.destroy();
+        }, ms);
+        timer = startTimer(connectTimeoutMs);
+        req.on("socket", (socket) => {
+            socket.once("connect", () => {
+                connected = true;
+                clearTimeout(timer);
+                timer = startTimer(replyTimeoutMs);
+            });
         });
 
-        req.on("error", reject);
+        req.on("error", (e) => fail(e.message));
         if (payload) req.write(payload);
         req.end();
     });
@@ -82,6 +141,19 @@ function getDaemonSecret(repoRoot: string): string {
     return typeof secret === "string" ? secret : "";
 }
 
+// What the receipts on disk say about a request the daemon never answered.
+function receiptLines(repoRoot: string, requestId: string): string {
+    const found = findReceiptsByRequestId(repoRoot, requestId);
+    if (found.length === 0) {
+        return `No receipt found yet for request ${requestId}. Look for it in request.json under .auernyx/receipts.`;
+    }
+    return found
+        .map((r) => `Receipt for ${r.stepId ?? "run"}: ${r.dirPath} (${r.status ? `finished: ${r.status}` : "not finished: still running, or stopped partway"})`)
+        .join("\n");
+}
+
+// null means the daemon was never reached and nothing was sent to run, so the
+// caller may run the request locally. Anything else must not be re-run.
 export async function tryRunViaDaemon(
     opts: DaemonClientOptions,
     intent: string,
@@ -92,7 +164,7 @@ export async function tryRunViaDaemon(
     const secret = getDaemonSecret(opts.repoRoot);
     const headers = secret.trim().length > 0 ? { "x-auernyx-secret": secret } : undefined;
 
-    const post = async (path: string, body: unknown) =>
+    const post = async (path: string, body: unknown, replyTimeoutMs: number) =>
         requestJson(
             {
                 host,
@@ -102,8 +174,16 @@ export async function tryRunViaDaemon(
                 headers
             },
             body,
-            opts.timeoutMs ?? 1500
+            opts.timeoutMs ?? CONNECT_TIMEOUT_MS,
+            replyTimeoutMs
         );
+    const planTimeoutMs = opts.planTimeoutMs ?? PLAN_TIMEOUT_MS;
+
+    // Shared by every step of this call and saved in each step's receipt.
+    const requestId = crypto.randomUUID();
+    const doneStepIds: string[] = [];
+    let sendingStepId: string | undefined;
+    let slowTimer: NodeJS.Timeout | undefined;
 
     try {
         // Meta intents still go through /run.
@@ -117,7 +197,7 @@ export async function tryRunViaDaemon(
             normalized === "status";
 
         if (isMeta) {
-            const { status, json } = await post("/run", { intent, input, approval });
+            const { status, json } = await post("/run", { intent, input, approval }, planTimeoutMs);
 
             if (typeof json !== "object" || json === null) return null;
             const resp = json as Partial<DaemonRunResponse>;
@@ -139,7 +219,7 @@ export async function tryRunViaDaemon(
         }
 
         // Governed orchestrator loop: /plan -> /step.
-        const planResp = await post("/plan", { intent, input });
+        const planResp = await post("/plan", { intent, input }, planTimeoutMs);
         const planJson = planResp.json as any;
         if (typeof planJson !== "object" || planJson === null) return null;
 
@@ -187,9 +267,10 @@ export async function tryRunViaDaemon(
         // steps is not a gap for anything that exists today.
         let lastStepJson: any = null;
         let lastCapability = capability;
-        const doneStepIds: string[] = [];
+        if (opts.onSlowStep) slowTimer = setTimeout(opts.onSlowStep, SLOW_STEP_MS);
         for (const stepId of stepIds) {
-            const stepResp = await post("/step", { intent, input, stepId, approval });
+            sendingStepId = stepId;
+            const stepResp = await post("/step", { intent, input, stepId, approval, requestId }, opts.stepTimeoutMs ?? STEP_TIMEOUT_MS);
             const stepJson = stepResp.json as any;
             lastStepJson = stepJson;
             lastCapability = typeof stepJson?.capability === "string" ? stepJson.capability : lastCapability;
@@ -211,9 +292,35 @@ export async function tryRunViaDaemon(
             result: lastStepJson?.result,
             error: typeof lastStepJson?.error === "string" ? lastStepJson.error : undefined
         };
-    } catch {
-        // Connection refused / timeout / no daemon.
-        return null;
+    } catch (err) {
+        // Anything else (such as an invalid port) is thrown before a request is
+        // sent, unless a step is already under way.
+        const kind = err instanceof DaemonRequestError ? err.kind : sendingStepId ? "no_reply" : "no_connection";
+        const detail = err instanceof Error ? err.message : String(err);
+        const earlier = doneStepIds.length ? ` Earlier steps already run: ${doneStepIds.join(",")}.` : "";
+
+        if (kind === "no_connection") {
+            if (doneStepIds.length === 0) return null;
+            return {
+                ok: false,
+                error: DAEMON_LOST_PARTWAY,
+                reason: `The daemon went away. ${sendingStepId} was not started.${earlier} Check the receipt before running this again.\n${receiptLines(opts.repoRoot, requestId)}`
+            };
+        }
+
+        if (sendingStepId) {
+            return {
+                ok: false,
+                error: OUTCOME_UNKNOWN,
+                reason: `The daemon did not report a result for ${sendingStepId} (${detail}). It may have run, or may still be running.${earlier} Don't run this again until you check the receipt.\n${receiptLines(opts.repoRoot, requestId)}`
+            };
+        }
+
+        // Not JSON: some other program has this port, so there is no daemon.
+        if (kind === "bad_reply") return null;
+        return { ok: false, error: DAEMON_BUSY, reason: `The daemon is there but did not answer (${detail}). Nothing ran.` };
+    } finally {
+        clearTimeout(slowTimer);
     }
 }
 
@@ -229,6 +336,7 @@ export async function isDaemonHealthy(opts: DaemonClientOptions): Promise<boolea
                 path: "/health"
             },
             undefined,
+            opts.timeoutMs ?? 750,
             opts.timeoutMs ?? 750
         );
 

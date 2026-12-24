@@ -1512,6 +1512,9 @@ export function startDaemon(repoRoot: string) {
                 const stepId = typeof body.stepId === "string" ? body.stepId : "";
                 if (!intent.trim()) return writeJson(res, 400, { ok: false, error: "missing intent" } satisfies DaemonRunResponse);
                 if (!stepId.trim()) return writeJson(res, 400, { ok: false, error: "missing stepId" } satisfies DaemonRunResponse);
+                if (body.requestId !== undefined && !(typeof body.requestId === "string" && /^[A-Za-z0-9-]{1,64}$/.test(body.requestId))) {
+                    return writeJson(res, 400, { ok: false, error: "invalid requestId" } satisfies DaemonRunResponse);
+                }
 
                 const approval = body.approval;
                 const evidence = Array.isArray(body.evidence) ? body.evidence : undefined;
@@ -1530,6 +1533,7 @@ export function startDaemon(repoRoot: string) {
                     executeStepId: stepId,
                     stepApprovals: approvalForStep,
                     evidence,
+                    requestId: body.requestId,
                 });
 
                 if (!lifecycle.ok) {

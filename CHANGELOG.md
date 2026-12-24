@@ -1,5 +1,31 @@
 # Changelog
 
+## 2026-12-24 — A slow step can no longer run twice
+
+Reproduced first: with a daemon running, a firewall apply that took 2.5 seconds
+was applied twice. The CLI gave up on the daemon after 1.5 seconds, took that as
+"no daemon", and ran the same write locally while the daemon was still working:
+two OK receipts, exit 0, no warning.
+
+- `core/daemonClient.ts`: a request runs locally only if the daemon was never
+  reached. After connecting, the client waits 10 seconds for a plan and 120
+  seconds for a step. New results: `daemon_busy` (no answer to a plan, nothing
+  ran), `outcome_unknown` (a step was sent and no usable result came back, so it
+  may have run) and `daemon_lost_partway` (the daemon went away between steps).
+  The same mix-up after a daemon crash or an unreadable reply is fixed too.
+- `core/server.ts`, `core/runLifecycle.ts`, `core/receipts.ts`: the client sends
+  a `requestId` with each step, and it is saved as `request.json` in the receipt
+  before the step starts. After a lost reply the client looks the receipt up and
+  prints its folder and whether the run finished. `/step` answers 400 to a
+  malformed `requestId`; leaving it out still works.
+- `clients/cli/auernyx.ts`: says when the daemon is still working after 1.5
+  seconds. New exit code 5: something ran, or may have, so don't just retry.
+- `clients/vscode/extension.ts`: an unknown outcome is titled "CHECK THE
+  RECEIPT", not "REFUSED".
+- Changed on purpose: read-only requests follow the same rule. If a daemon
+  accepts the connection but never answers, a scan stops with a message instead
+  of running locally; `--local` runs it without the daemon.
+
 ## 2026-12-24 — A run never goes ahead, or reports success, without its receipt
 
 Reproduced first: with `.auernyx/receipts` blocked, scans, previews and writes

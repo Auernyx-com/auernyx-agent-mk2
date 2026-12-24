@@ -4,7 +4,7 @@ import type { Approval, StepApproval } from "./approvals";
 import type { Router, RouterContext } from "./router";
 import { legitimacyGate } from "./legitimacyGate";
 import { planForIntent, type Plan, type PlanStep } from "./planner";
-import { createReceiptWriter, ReceiptUnavailableError, type ReceiptFailure, type ReceiptWriter } from "./receipts";
+import { createReceiptWriter, ReceiptUnavailableError, writeRequestRecord, type ReceiptFailure, type ReceiptWriter } from "./receipts";
 import { loadConfig } from "./config";
 import { evidenceFromExternalRef, evidenceFromFileHash, evidenceFromPastedText, type Evidence } from "./evidence";
 import { ApprovalRequiredError } from "./approvals";
@@ -55,6 +55,8 @@ type RunLifecycleArgs = {
     // Preferred path: per-step approvals.
     stepApprovals?: StepApproval[];
     evidence?: EvidenceInput[];
+    // The client's id for this request, saved in the receipt before any step.
+    requestId?: string;
 };
 
 // What the run had done, kept outside executeRun so a receipt failure can say so.
@@ -224,6 +226,7 @@ async function executeRun(
 
     const intake = { intent: args.intent, input: args.input };
     receipt.writeJson("intake.json", intake);
+    if (args.requestId) writeRequestRecord(receipt, args.requestId, args.executeStepId);
     receipt.ensureEmptyFile("approvals.ndjson");
     receipt.ensureEmptyFile("toolcalls.ndjson");
 

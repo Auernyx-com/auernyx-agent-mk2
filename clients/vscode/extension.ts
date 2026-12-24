@@ -1,6 +1,6 @@
 import * as vscode from "vscode";
 import { createCore } from "../../core/server";
-import { tryRunViaDaemon } from "../../core/daemonClient";
+import { DAEMON_BUSY, mayHaveRun, tryRunViaDaemon } from "../../core/daemonClient";
 import { createHumanApproval } from "../../core/approvals";
 import { capabilityRequiresApproval, CapabilityName } from "../../core/policy";
 import { runLifecycle } from "../../core/runLifecycle";
@@ -114,6 +114,8 @@ function nextValidStateForRefusal(code: string, reason: string): string {
     if (/receipt_(unavailable|incomplete):/.test(reason)) {
         return "Free disk space or fix permissions on .auernyx/receipts. Check which steps already ran before trying again.";
     }
+    if (mayHaveRun(code)) return "Open the receipt and check what ran before trying again.";
+    if (code === DAEMON_BUSY) return "Wait for the daemon to finish, then try again.";
     if (code === "obsidian_judgment") return "Monitor-only: run Scan/Memory; fix provenance or enable write to create genesis.";
     if (code === "approval_required" || code === "step_approval_required") return "Provide explicit approval (human) for the requested capability.";
     if (code === "REFUSE_WRITE_GATE_MISSING") return "Set AUERNYX_WRITE_ENABLED=1 and use an Apply command/flag.";
@@ -129,7 +131,9 @@ async function showRefused(
     receiptDirPath?: string
 ): Promise<void> {
     const { code, reason } = refusalSummary(refusal);
-    channel.appendLine("REFUSED");
+    // "Refused" would read as "nothing happened".
+    const title = mayHaveRun(code) ? "CHECK THE RECEIPT" : "REFUSED";
+    channel.appendLine(title);
     channel.appendLine(`Reason: ${reason}`);
     channel.appendLine(`Next valid state: ${nextValidStateForRefusal(code, reason)}`);
 
@@ -144,7 +148,7 @@ async function showRefused(
     buttons.push("Dismiss");
 
     const picked = await vscode.window.showErrorMessage(
-        "REFUSED",
+        title,
         { modal: true, detail: `${code}\n${reason}\n\nNext valid state: ${nextValidStateForRefusal(code, reason)}` },
         ...buttons
     );
@@ -266,7 +270,10 @@ export async function activate(context: vscode.ExtensionContext) {
             rails.appendLine("Step 2: Check");
 
             // Try daemon first.
-            let daemon = await tryRunViaDaemon({ repoRoot: root }, params.intent, params.daemonInput, params.approval);
+            let daemon = await tryRunViaDaemon({
+                repoRoot: root,
+                onSlowStep: () => rails.appendLine("Daemon is still working. Closing this won't stop the run."),
+            }, params.intent, params.daemonInput, params.approval);
             if (daemon !== null) {
                 if (!daemon.ok && daemon.error === "approval_required") {
                     uiState.status = "REFUSED";
