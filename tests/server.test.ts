@@ -603,10 +603,11 @@ test("an unknown route returns 404", async () => {
 });
 
 // ─── Unexpected failures (500) ──────────────────────────────────────────────
-// Real failure, not a mock: a body of JSON `null` parses fine, then reading
-// `.intent` off it throws a TypeError inside each handler.
+// Real failure, not a mock: the config breaks while the daemon runs, so every
+// run throws. The message holds the config's full path.
 
-const RAW_CRASH = "Cannot read properties of null";
+const RAW_CRASH = "refusing to load config";
+const breakConfig = (repoRoot: string) => fs.writeFileSync(path.join(repoRoot, "config", "auernyx.config.json"), "{");
 
 for (const route of ["/run", "/plan", "/step"]) {
   for (const writeEnabled of [true, false]) {
@@ -617,7 +618,8 @@ for (const route of ["/run", "/plan", "/step"]) {
       const originalError = console.error;
       try {
         console.error = (...args: unknown[]) => void stderr.push(args.join(" "));
-        const r = await httpPostJson(daemon.port, route, null);
+        breakConfig(repoRoot);
+        const r = await httpPostJson(daemon.port, route, { intent: "scan", stepId: "step-1" });
         console.error = originalError;
 
         assert.equal(r.status, 500);
@@ -661,7 +663,8 @@ test("a crash while the ledger is unreadable still gets a 500, and the daemon ke
     fs.mkdirSync(ledgerFile);
 
     console.error = (...args: unknown[]) => void stderr.push(args.join(" "));
-    const r = await httpPostJson(daemon.port, "/plan", null);
+    breakConfig(repoRoot);
+    const r = await httpPostJson(daemon.port, "/plan", { intent: "scan" });
     console.error = originalError;
 
     assert.equal(r.status, 500);

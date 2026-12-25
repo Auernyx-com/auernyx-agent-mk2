@@ -59,6 +59,7 @@ AUERNYX_WRITE_ENABLED=1 node dist/clients/cli/auernyx.js baseline pre --reason "
 **CLI Flags:**
 - `--reason <TEXT>`: Required for non-interactive approval (always provide this)
 - `--apply`: Required to enable mutating operations
+- `--confirm APPLY`: Also needed for high-risk (tier 2) commands and `propose apply`
 - `--no-daemon`: Force local execution (skip daemon), use for testing
 - `--allow-dirty`: **⚠️ SECURITY RISK** - Bypasses working tree cleanliness check. ONLY use in isolated test/sandbox environments with no access to production data. This flag can compromise governance integrity if misused.
 
@@ -96,7 +97,7 @@ AUERNYX_WRITE_ENABLED=1 node dist/clients/cli/auernyx.js baseline pre --reason "
 - **`config/`**: Configuration files
   - `auernyx.config.json`: Daemon config (port, secret, paths)
   - `allowlist.json`: Capability allowlist (enforced by policy layer)
-  - `vscode-policy.json`: VS Code-specific policy overrides
+  - `vscode-policy.json`: VS Code-specific policy overrides (its `not_enforced` list names the settings no code reads)
 
 - **`governance/`**: Governance artifacts and alteration program
   - `alteration-program/intent/`: Intent JSON files (1 per change)

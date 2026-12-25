@@ -28,18 +28,21 @@ export class Ledger {
     private lastHash: string | undefined;
     // Where the last entry this process knows starts in the file.
     private lastStart = 0;
-    private readonly writeEnabled: boolean;
+    private readonly writeEnabled: () => boolean;
     private readonly lockPath: string;
     // First entry of the file this process last used, to know a file someone else started.
     private firstHash: string | undefined;
     private readonly lockWaitMs: number | undefined;
 
-    constructor(private readonly repoRoot: string, options?: { writeEnabled?: boolean; lockWaitMs?: number }) {
-        this.writeEnabled = options?.writeEnabled ?? true;
+    // A function for writeEnabled is asked at every entry: writes can be turned
+    // on while a daemon runs, and from then on its runs must be recorded.
+    constructor(private readonly repoRoot: string, options?: { writeEnabled?: boolean | (() => boolean); lockWaitMs?: number }) {
+        const writeEnabled = options?.writeEnabled ?? true;
+        this.writeEnabled = typeof writeEnabled === "function" ? writeEnabled : () => writeEnabled;
         this.lockWaitMs = options?.lockWaitMs;
 
         const logsDir = path.join(repoRoot, "logs");
-        if (this.writeEnabled && !fs.existsSync(logsDir)) fs.mkdirSync(logsDir, { recursive: true });
+        if (this.writeEnabled() && !fs.existsSync(logsDir)) fs.mkdirSync(logsDir, { recursive: true });
         this.ledgerPath = path.join(logsDir, "ledger.ndjson");
         this.lockPath = path.join(logsDir, "ledger.ndjson.lock");
 
@@ -120,12 +123,9 @@ export class Ledger {
             return { ts, sessionId, event, data, prevHash, hash };
         };
 
-        if (!this.writeEnabled) {
-            return computeEntry(event, data, this.lastHash);
-        }
-
         let problem: string;
         try {
+            if (!this.writeEnabled()) return computeEntry(event, data, this.lastHash);
             fs.mkdirSync(path.dirname(this.ledgerPath), { recursive: true }); // deleted while this ran
             return withFileLock(this.lockPath, () => {
                 const entries: LedgerEntry[] = [];

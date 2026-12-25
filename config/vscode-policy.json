@@ -1,6 +1,17 @@
 {
   "version": "auernyx-vscode-policy@1",
   "mode": "governance-first",
+  "not_enforced": [
+    "mode",
+    "write_gate",
+    "two_step_flow",
+    "protected_paths",
+    "canon_paths",
+    "canon_rules.never_commit_canon",
+    "git_rules.deny_history_rewrites",
+    "refusal_conditions",
+    "receipt"
+  ],
   "write_gate": {
     "required": true,
     "cli_flag": "--apply",

@@ -103,6 +103,11 @@ export function getCapabilityMeta(name: CapabilityName): CapabilityMeta {
     return CAPABILITY_META[name];
 }
 
+// The allowlist is a file, so it can hold any name.
+export function isKnownCapability(name: unknown): name is CapabilityName {
+    return typeof name === "string" && Object.prototype.hasOwnProperty.call(CAPABILITY_META, name);
+}
+
 export function capabilityRequiresApproval(name: CapabilityName): boolean {
     // Human-in-the-loop for all operations (no exceptions).
     // Tiers still exist for classification/risk, but do not bypass approvals.
@@ -116,10 +121,11 @@ export interface AllowlistConfig {
 
 // Mk2 Policy class implements all required methods and allowlist logic
 export class Policy {
-    private allowedSet: Set<CapabilityName>;
+    private readonly allowed: () => CapabilityName[];
 
-    constructor(allowedCapabilities: CapabilityName[]) {
-        this.allowedSet = new Set(allowedCapabilities);
+    // A function is asked at every check, a list is fixed.
+    constructor(allowed: CapabilityName[] | (() => CapabilityName[])) {
+        this.allowed = typeof allowed === "function" ? allowed : () => allowed;
     }
 
     // Refuse with reason and missing evidence
@@ -129,7 +135,7 @@ export class Policy {
 
     // Allowlist check for capabilities
     isAllowed(capability: CapabilityName): boolean {
-        return this.allowedSet.has(capability);
+        return this.allowed().includes(capability);
     }
 }
 
@@ -155,6 +161,7 @@ export function loadAllowlist(repoRoot: string): AllowlistConfig {
 }
 
 export function createPolicy(repoRoot: string): Policy {
-    const allowlist = loadAllowlist(repoRoot);
-    return new Policy(allowlist.allowedCapabilities);
+    // Read at every check: a capability taken off the list stops working at
+    // once, also in a daemon that is already running.
+    return new Policy(() => loadAllowlist(repoRoot).allowedCapabilities);
 }

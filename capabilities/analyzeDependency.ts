@@ -59,15 +59,26 @@ type NpmBulkAdvisory = {
 };
 
 const CACHE_LIMIT = 200;
-const PACKAGE_CACHE = new Map<string, NpmPackument | null>();
-const ADVISORY_CACHE = new Map<string, SecurityAdvisory[]>();
+// A daemon can run for weeks, and new advisories come out every day.
+const CACHE_MAX_AGE_MS = 15 * 60_000;
+type Cache<T> = Map<string, { value: T; savedAt: number }>;
+const PACKAGE_CACHE: Cache<NpmPackument | null> = new Map();
+const ADVISORY_CACHE: Cache<SecurityAdvisory[]> = new Map();
 
-function setBoundedCache<T>(cache: Map<string, T>, key: string, value: T): void {
+// undefined = nothing saved, or too old. A clock set back counts as too old.
+function getCached<T>(cache: Cache<T>, key: string): T | undefined {
+    const entry = cache.get(key);
+    if (!entry) return undefined;
+    const age = Date.now() - entry.savedAt;
+    return age >= 0 && age < CACHE_MAX_AGE_MS ? entry.value : undefined;
+}
+
+function setBoundedCache<T>(cache: Cache<T>, key: string, value: T): void {
     if (!cache.has(key) && cache.size >= CACHE_LIMIT) {
         const first = cache.keys().next().value;
         if (typeof first === "string") cache.delete(first);
     }
-    cache.set(key, value);
+    cache.set(key, { value, savedAt: Date.now() });
 }
 
 function semverParts(v: string): [number, number, number] | null {
@@ -169,7 +180,8 @@ async function fetchJson<T>(url: string, options?: { method?: string; body?: str
 
 async function fetchNpmPackument(packageName: string, targetVersion: string): Promise<NpmPackument | null> {
     const cacheKey = `${packageName}@${targetVersion}`;
-    if (PACKAGE_CACHE.has(cacheKey)) return PACKAGE_CACHE.get(cacheKey) ?? null;
+    const cached = getCached(PACKAGE_CACHE, cacheKey);
+    if (cached !== undefined) return cached;
 
     const safe = encodeURIComponent(packageName);
     try {
@@ -197,7 +209,8 @@ async function fetchNpmPackument(packageName: string, targetVersion: string): Pr
 // "no advisories": callers must fail closed rather than read it as a clean result.
 async function fetchAdvisoriesFor(packageName: string, version: string): Promise<SecurityAdvisory[] | null> {
     const cacheKey = `${packageName}@${version}`;
-    if (ADVISORY_CACHE.has(cacheKey)) return ADVISORY_CACHE.get(cacheKey) ?? [];
+    const cached = getCached(ADVISORY_CACHE, cacheKey);
+    if (cached !== undefined) return cached;
 
     const payload = JSON.stringify({ [packageName]: [version] });
 

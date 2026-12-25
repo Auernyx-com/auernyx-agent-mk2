@@ -141,7 +141,7 @@ function requestJson(
 
 export function getDaemonAddress(repoRoot: string): { host: string; port: number } {
     const cfg = loadConfig(repoRoot);
-    const host = process.env.AUERNYX_HOST ?? cfg.daemon.host;
+    const host = process.env.AUERNYX_HOST?.trim() || cfg.daemon.host;
     const port = process.env.AUERNYX_PORT ? Number(process.env.AUERNYX_PORT) : cfg.daemon.port;
 
     return {

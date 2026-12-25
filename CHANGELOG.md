@@ -1,5 +1,35 @@
 # Changelog
 
+## 2026-12-25 — The daemon no longer trusts or breaks on its caller
+
+**After updating:** restart a running daemon. A script that applies a high-risk command
+or `propose apply` must add `--confirm APPLY`, or it stops with exit 4 before anything
+runs. A daemon with a mistyped number setting, or a `daemon.secret` without quotes,
+won't start until that is fixed; the message names it.
+
+- **Audit ledger:** writes turned on in the config while a daemon runs are now followed by
+  its ledger too. Before, those runs answered OK and were missing from the ledger. Turning
+  writes off, or deleting the config, doesn't stop a running daemon's ledger.
+- **Daemon stays up:** an error on any page answers 500 with a reference instead of
+  stopping the daemon. It is logged at most once a minute per page. A daemon on `::1`
+  can show its front page.
+- **Allowlist:** read at every run, so a capability taken off it stops at once. An unknown
+  name in it is listed as `unknownInAllowlist` instead of breaking the capabilities list.
+- **Evidence files:** only regular files up to 256 MB. A pipe used to hang the daemon.
+- **Settings:** `AUERNYX_RATE_MAX=abc` used to turn the request limit off, and a secret
+  without quotes was ignored. Both now stop the start. Empty counts as not set,
+  also for `AUERNYX_HOST` and `daemon.host`: with a secret set, an empty host used to
+  open the daemon to every network the machine is on.
+- **Typed APPLY in the CLI:** `--apply` no longer fills in the word for high-risk (tier 2)
+  commands and `propose apply`, except `enter-failed-closed`. At a terminal you are asked.
+- **Requests:** a body that isn't a JSON object is a 400 (`body_must_be_a_json_object`).
+- **Kennr and Skadi:** a call that gets no full answer within 110 seconds is given up on,
+  and the reply says the work may still have been done. Saved npm package and advisory
+  answers expire after 15 minutes.
+- **`config/vscode-policy.json`:** a `not_enforced` list names the settings no code reads.
+- **Smaller:** another user's running daemon is no longer taken for a dead one, and
+  `judgment.cleared` is logged only when there was a judgment to clear.
+
 ## 2026-12-25 — A failure no longer reads as OK
 
 **After updating:** a script that runs the CLI can now see exit code 6 where it used to

@@ -1,4 +1,5 @@
 import type { RouterContext } from "../core/router";
+import { postToWorker } from "../core/workerRequest";
 
 const KENNR_WORKER_URL = "https://kennr-worker.justinaiark101.workers.dev";
 
@@ -40,16 +41,7 @@ export async function kennrDesignDiff(ctx: RouterContext, input?: unknown): Prom
 
     let diff: unknown;
     try {
-        const res = await fetch(`${KENNR_WORKER_URL}/api/dna/diff`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ dna_a_id: data.dna_a_id, dna_b_id: data.dna_b_id }),
-        });
-        if (!res.ok) {
-            const detail = await res.text().catch(() => res.statusText);
-            throw new Error(`Kennr worker returned ${res.status}: ${detail}`);
-        }
-        diff = await res.json();
+        diff = await postToWorker("Kennr", `${KENNR_WORKER_URL}/api/dna/diff`, { dna_a_id: data.dna_a_id, dna_b_id: data.dna_b_id });
     } catch (e: unknown) {
         const msg = e instanceof Error ? e.message : String(e);
         ctx.ledger?.append(ctx.sessionId, "kennr.dna.diff.error", { error: msg });

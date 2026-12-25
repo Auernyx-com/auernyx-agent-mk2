@@ -84,7 +84,8 @@ function usageAndExit(): never {
             "  --identity <TEXT>       Approver identity (when required)",
             "  --apply                 Arm mutating operations (required)",
             "  --allow-dirty           Allow apply on dirty working tree",
-            "  --confirm APPLY         (legacy) confirm phrase; implied by --apply",
+            "  --confirm APPLY         The typed word high-risk commands and 'propose apply' need",
+            "                          with --apply; without it you are asked for it",
             "",
             "Execution routing:",
             "  --no-daemon             Force local execution (skip daemon)",
@@ -335,6 +336,23 @@ function exitIfReportedFailure(result: unknown): void {
     process.exitCode = 6;
 }
 
+// --apply is enough for ordinary writes. A high-risk one, or a policy change,
+// needs the word typed: here, or as --confirm APPLY in a script.
+// enter-failed-closed only tightens, so it never has to wait for a word.
+function needsTypedApply(riskClass: unknown, input: unknown): boolean {
+    if (riskClass !== "LOW" && riskClass !== "MEDIUM") return true;
+    const proposal = input as { apply?: unknown; suggestionId?: unknown } | undefined;
+    return proposal?.apply === true && proposal.suggestionId !== "enter-failed-closed";
+}
+
+async function confirmTypedApply(command: string, confirmFlag: "APPLY" | undefined): Promise<void> {
+    if (confirmFlag === "APPLY") return;
+    if (process.stdin.isTTY && (await promptText(`${command} needs a typed confirmation. Type APPLY to go ahead: `)) === "APPLY") return;
+    // eslint-disable-next-line no-console
+    console.error(`${command} needs APPLY typed, in capitals. In a script, add: --confirm APPLY. Nothing ran.`);
+    process.exit(4);
+}
+
 function onSlowStep(): void {
     // eslint-disable-next-line no-console
     console.error("Daemon is still working. Stopping this command won't stop the run.");
@@ -394,6 +412,10 @@ async function main() {
                 ? (approvalFlags.nonInteractive ? approvalFlags.identity : await promptText(`Approver identity required. Type identity (expected: ${cfg.governance.approverIdentity}): `))
                 : null;
             if (effectiveControlled && identityRequiredForControlled && (!identity || identity.trim().length === 0)) process.exit(4);
+
+            if (effectiveControlled && approvalFlags.apply && needsTypedApply(daemonPlan?.riskClass, daemonInput)) {
+                await confirmTypedApply(cap, approvalFlags.confirm);
+            }
 
             const daemonRollbackPointIds: string[] = effectiveControlled && approvalFlags.apply && Array.isArray(daemonPlan?.rollbackPoints)
                 ? (daemonPlan.rollbackPoints as any[]).map((rp: any) => String(rp?.id ?? "")).filter(Boolean)
@@ -501,6 +523,11 @@ async function main() {
         : null;
     if (effectiveControlled && identityRequiredForControlled && (!identity || identity.trim().length === 0)) process.exit(4);
 
+    const plan = planForIntent(core.router, daemonIntent, localInput);
+    if (effectiveControlled && approvalFlags.apply && needsTypedApply(plan.riskClass, localInput)) {
+        await confirmTypedApply(capability, approvalFlags.confirm);
+    }
+
     const approval = createHumanApproval(reason, {
         identity: identity ?? undefined,
         apply: effectiveControlled && approvalFlags.apply ? true : undefined,
@@ -508,7 +535,6 @@ async function main() {
         confirm: effectiveControlled && approvalFlags.apply ? "APPLY" : undefined
     });
 
-    const plan = planForIntent(core.router, daemonIntent, localInput);
     const stepApprovals = plan.steps.map((s) => ({
         ...approval,
         stepId: s.id,

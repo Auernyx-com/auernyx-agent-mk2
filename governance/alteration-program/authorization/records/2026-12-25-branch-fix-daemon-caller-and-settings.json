@@ -1,0 +1,9 @@
+{
+  "governance_record": "2026-12-25-branch-fix-daemon-caller-and-settings",
+  "authorization_logic": "Ghostwolf101 authorized via allowlist for branch fix/daemon-caller-and-settings: fix: the daemon no longer trusts or breaks on its caller (record committed by the author in the PR's first push, tools/open-pr.sh)",
+  "signature": "Ghostwolf101-2026-12-25-fix/daemon-caller-and-settings",
+  "authorizedBy": "Ghostwolf101",
+  "authorizedAt": "2026-12-25",
+  "reason": "fix/daemon-caller-and-settings: fix: the daemon no longer trusts or breaks on its caller",
+  "branch": "fix/daemon-caller-and-settings"
+}

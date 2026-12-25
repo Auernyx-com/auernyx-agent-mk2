@@ -20,6 +20,7 @@ Mutating CLI operations require `AUERNYX_WRITE_ENABLED=1` and `--apply`:
 ```bash
 AUERNYX_WRITE_ENABLED=1 npm run cli -- baseline pre --reason "..." --apply
 ```
+High-risk (tier 2) commands and `propose apply` also need `--confirm APPLY`, except `propose apply enter-failed-closed`.
 
 ## Architecture
 
@@ -42,7 +43,7 @@ Mk2 provides two **independent** agents that share a governance core but do not 
 ### Governance model
 
 - **Policy** (`core/policy.ts`) defines all `CapabilityName` values with `readOnly` and `tier` (0=safe, 1=controlled, 2=high-risk). All capabilities require an approval by policy — no tier bypasses the approval gate.
-- **Allowlist** (`config/allowlist.json`) controls which capabilities are enabled at runtime; `createPolicy(repoRoot)` loads it.
+- **Allowlist** (`config/allowlist.json`) controls which capabilities are enabled at runtime; `createPolicy(repoRoot)` reads it at every check.
 - **Governance lock** (`core/governanceLock.ts`) — `logs/governance.lock.json`; anything but a clear `locked: false` counts as locked, and so does a missing file on a sealed install (sealing creates it), or a missing audit ledger (`logs/ledger.ndjson`); while locked, only `memoryCheck`, `governanceSelfTest`, `governanceUnlock` and `provenanceReseal` run.
 - **Kintsugi FAILED_CLOSED** (`riskTolerance` in `.auernyx/kintsugi/policy/active.policy.json`; an unknown value counts as FAILED_CLOSED, and so does a policy that is damaged, missing, or not the last one in the policy history) — behaves like the governance lock: only those same four capabilities run. `governanceUnlock` with typed APPLY is the only way out, and it drops to `WITHIN_TOLERANCE` only. It is also how lost Kintsugi records are accepted: `{ acceptLoss: <hash of the list it showed> }` with typed APPLY. `proposeFixes` never loosens a fail-closed policy.
 - **Obsidian's Judgment / re-seal** — a config or allowlist edit on a sealed install trips Judgment. `provenanceReseal` previews the diff against the sealed copy, then (typed APPLY, the approver named in the **seal**, audit ledger + self-test checks, the previewed governance hash) appends a chained seal record. It never clears the lock or FAILED_CLOSED. `genesis.json` is never rewritten.

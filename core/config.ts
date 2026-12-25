@@ -37,6 +37,8 @@ export interface DaemonConfig {
     host: string;
     port: number;
     secret?: string;
+    // Set when the file has a secret that can't be used. The daemon then won't start.
+    secretProblem?: string;
     maxBodyBytes?: number;
     rateLimit?: {
         windowMs: number;
@@ -83,7 +85,7 @@ export interface SkjoldrFirewallConfig {
     baselineSnapshotHash?: string;
 }
 
-const DEFAULT_DAEMON: Required<DaemonConfig> = {
+const DEFAULT_DAEMON: Required<Omit<DaemonConfig, "secretProblem">> = {
     host: "127.0.0.1",
     port: 43117,
     secret: "",
@@ -183,9 +185,14 @@ export function loadConfig(repoRoot: string): {
         const writeEnabled = parsed.writeEnabled === true;
         const receiptsEnabled = parsed.receiptsEnabled !== false;
 
-        const host = parsed.daemon?.host ?? DEFAULT_DAEMON.host;
+        // An empty host would mean every network this machine is on.
+        const host = String(parsed.daemon?.host ?? "").trim() || DEFAULT_DAEMON.host;
         const port = Number(parsed.daemon?.port ?? DEFAULT_DAEMON.port);
-        const secret = typeof parsed.daemon?.secret === "string" ? parsed.daemon.secret : DEFAULT_DAEMON.secret;
+        const secretRaw: unknown = parsed.daemon?.secret ?? DEFAULT_DAEMON.secret;
+        const secret = typeof secretRaw === "string" ? secretRaw : DEFAULT_DAEMON.secret;
+        const secretProblem = typeof secretRaw === "string"
+            ? undefined
+            : "daemon.secret in config/auernyx.config.json is not text. Put it in quotes";
         const maxBodyBytes = Number(parsed.daemon?.maxBodyBytes ?? DEFAULT_DAEMON.maxBodyBytes);
 
         const windowMs = Number(parsed.daemon?.rateLimit?.windowMs ?? DEFAULT_DAEMON.rateLimit.windowMs);
@@ -241,6 +248,7 @@ export function loadConfig(repoRoot: string): {
                 host,
                 port: Number.isFinite(port) && port > 0 ? port : DEFAULT_DAEMON.port,
                 secret,
+                ...(secretProblem ? { secretProblem } : {}),
                 maxBodyBytes: Number.isFinite(maxBodyBytes) && maxBodyBytes > 0 ? maxBodyBytes : DEFAULT_DAEMON.maxBodyBytes,
                 rateLimit: {
                     windowMs: Number.isFinite(windowMs) && windowMs > 0 ? windowMs : DEFAULT_DAEMON.rateLimit.windowMs,
