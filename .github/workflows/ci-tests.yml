@@ -47,6 +47,10 @@ jobs:
       - name: Run test suite
         run: npm test
 
+      # The PR approval gate (tools/ci_gate.py) has its own Python tests.
+      - name: Run approval gate tests
+        run: python3 tools/ci_gate_test.py
+
   # Kotlin proof layer. branches/kotlin-consumer/ is the independent second
   # implementation of the locked governance contract. Found 2026-11-10:
   # verify:kotlin was in no workflow (manual only, last run 2026-01-09), and

@@ -1,0 +1,9 @@
+{
+  "governance_record": "2026-12-25-branch-test-safety-check-coverage",
+  "authorization_logic": "Ghostwolf101 authorized via allowlist for branch test/safety-check-coverage: test: cover the safety checks, and clean up after test runs (record committed by the author in the PR's first push, tools/open-pr.sh)",
+  "signature": "Ghostwolf101-2026-12-25-test/safety-check-coverage",
+  "authorizedBy": "Ghostwolf101",
+  "authorizedAt": "2026-12-25",
+  "reason": "test/safety-check-coverage: test: cover the safety checks, and clean up after test runs",
+  "branch": "test/safety-check-coverage"
+}

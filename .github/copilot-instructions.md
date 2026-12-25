@@ -148,7 +148,7 @@ Run the unit test suite with:
 ```bash
 npm test
 ```
-This compiles with `tsconfig.test.json` and runs `node --test dist/tests/*.test.js`. Test source files live under `tests/` (e.g., `tests/analyzeDependency.test.ts`).
+This compiles with `tsconfig.test.json` and runs every `dist/tests/*.test.js` through `tools/run-tests.mjs`, which gives the run its own temp folder and deletes it afterwards. Test source files live under `tests/` (e.g., `tests/analyzeDependency.test.ts`).
 
 Additional validation is done through:
 1. TypeScript type checking (`npm run typecheck`)

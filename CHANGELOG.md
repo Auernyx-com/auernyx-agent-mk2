@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-25 — Tests for the safety checks, and test runs clean up after themselves
+
+No change to how Mk2 behaves.
+
+- Every one of these checks now has a test that fails if the check is removed: the
+  allowlist, the governance lock, the apply flag, typed `APPLY`, step evidence,
+  rollback references, and hiding secrets in `GET /ledger` and `GET /config`.
+- `npm test` runs through `tools/run-tests.mjs`, which gives the run its own temp
+  folder and deletes it at the end, pass or fail. Before, each full run left about
+  17,000 files in the system temp folder. A run that is force-killed can still
+  leave its `mk2-run-…` folder behind.
+- CI runs the approval gate's own tests (`tools/ci_gate_test.py`).
+
 ## 2026-12-25 — The daemon always needs a secret, and writes check the seal itself
 
 **Daemon**

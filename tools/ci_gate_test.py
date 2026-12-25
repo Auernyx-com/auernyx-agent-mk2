@@ -25,12 +25,8 @@ author/committer identity it wants (that metadata is trivially spoofable
 locally) but cannot inject a value into another job's GitHub Actions
 output.
 
-Note: this repo's test suite (npm test) is TypeScript/node:test only --
-ci_gate.py had no test coverage of any kind before this file, and nothing
-in ci-tests.yml currently runs Python tests. This file is runnable
-standalone (`python3 tools/ci_gate_test.py` or `python3 -m unittest
-tools.ci_gate_test` from the repo root) but is NOT yet wired into CI --
-that's a pre-existing gap in this repo, out of scope for this fix.
+Run by ci-tests.yml, next to the TypeScript suite (npm test). By hand:
+`python3 tools/ci_gate_test.py` from the repo root.
 
 Builds an isolated temp git repository (never the real mk2 checkout) and
 monkeypatches ci_gate's module-level GIT_ROOT/ALLOWLIST_PATH to point at
