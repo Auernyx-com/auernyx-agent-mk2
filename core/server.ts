@@ -46,7 +46,7 @@ import { getKintsugiPolicy, policyHash, verifyKintsugiIntegrity } from "./kintsu
 import { runLifecycle } from "./runLifecycle";
 import { ensureGenesisRecord, verifyProvenance, activateJudgment, clearJudgment, appendProvenanceAudit, judgmentInForce, recordSealedCopyIfMissing } from "./provenance";
 import { configuredDaemonSecret, loadOrCreateDaemonSecret } from "./daemonSecret";
-import { checkRequestSource } from "./requestSource";
+import { checkRequestSource, isLoopbackHost } from "./requestSource";
 import { readGovernanceLock } from "./governanceLock";
 import { infractionLogProblem, readOpenInfractions } from "./feneris";
 import { getModuleHealthStatus } from "./moduleRegistry";
@@ -1018,8 +1018,7 @@ async function computeTreeHealth(repoRoot: string): Promise<TreeHealth> {
 // check's stated reasoning (see runInternal in router.ts) and
 // acquireSingleInstanceLock's existing throw-at-startup pattern below.
 export function assertSafeToBind(host: string, secretConfigured: boolean): void {
-    const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "localhost", "[::1]"]);
-    if (LOOPBACK_HOSTS.has(host) || secretConfigured) return;
+    if (isLoopbackHost(host) || secretConfigured) return;
     throw new Error(
         `refusing to start: AUERNYX_HOST is ${JSON.stringify(host)} (not loopback) with no ` +
         `AUERNYX_SECRET/daemon.secret configured -- this would expose every capability, ` +
@@ -1031,6 +1030,16 @@ export function assertSafeToBind(host: string, secretConfigured: boolean): void 
 
 export function startDaemon(repoRoot: string) {
     const instance = acquireSingleInstanceLock(repoRoot);
+    try {
+        return startLockedDaemon(repoRoot, instance);
+    } catch (e) {
+        // A start that fails must not leave its lock for the next one to trip on.
+        instance.release();
+        throw e;
+    }
+}
+
+function startLockedDaemon(repoRoot: string, instance: { release: () => void }) {
     const cfg = loadConfig(repoRoot);
     const host = process.env.AUERNYX_HOST ?? cfg.daemon.host;
     const port = process.env.AUERNYX_PORT ? Number(process.env.AUERNYX_PORT) : cfg.daemon.port;

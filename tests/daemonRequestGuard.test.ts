@@ -4,6 +4,8 @@ import * as fs from "fs";
 import * as path from "path";
 import { httpRequest, makeGitRepoRoot, makeServerRepoRoot, startTestDaemon } from "./helpers/testDaemon";
 import { tryRunViaDaemon } from "../core/daemonClient";
+import { checkRequestSource } from "../core/requestSource";
+import { execFileSync } from "child_process";
 
 process.setMaxListeners(200);
 
@@ -179,4 +181,63 @@ test("a client with the wrong secret is refused with a reason, never run locally
   } finally {
     daemon.close();
   }
+});
+
+test("git never picks the saved secret up, even in a repo that doesn't ignore .auernyx", async () => {
+  const repoRoot = makeGitRepoRoot();
+  fs.writeFileSync(path.join(repoRoot, ".gitignore"), "");
+  fs.mkdirSync(path.join(repoRoot, ".auernyx"), { recursive: true });
+  fs.writeFileSync(path.join(repoRoot, ".auernyx", ".gitignore"), "something-else"); // an existing one is kept
+  (await startTestDaemon(repoRoot)).close();
+  assert.ok(readSecret(repoRoot));
+  execFileSync("git", ["add", "-A"], { cwd: repoRoot });
+  const staged = execFileSync("git", ["diff", "--cached", "--name-only"], { cwd: repoRoot, encoding: "utf8" });
+  assert.doesNotMatch(staged, /daemon\.secret/);
+  assert.match(fs.readFileSync(path.join(repoRoot, ".auernyx", ".gitignore"), "utf8"), /^something-else\n/);
+});
+
+test("a drive that can't keep the secret private stops the first start, says what to do, and leaves no secret", { skip: process.platform === "win32" }, async () => {
+  const repoRoot = makeServerRepoRoot();
+  const realFs = require("fs");
+  const real = realFs.lstatSync;
+  realFs.lstatSync = (p: string, ...rest: unknown[]) => {
+    const st = real(p, ...rest);
+    if (String(p).endsWith("daemon.secret")) st.mode |= 0o777;
+    return st;
+  };
+  try {
+    await assert.rejects(startTestDaemon(repoRoot), /set AUERNYX_SECRET/);
+  } finally {
+    realFs.lstatSync = real;
+  }
+  assert.equal(fs.existsSync(secretFile(repoRoot)), false);
+});
+
+test("an empty AUERNYX_SECRET counts as not set, so the config's secret is used", async () => {
+  const repoRoot = makeServerRepoRoot();
+  fs.writeFileSync(path.join(repoRoot, "config", "auernyx.config.json"), JSON.stringify({ daemon: { secret: "from-config" } }));
+  const daemon = await startTestDaemon(repoRoot, { secret: "" });
+  try {
+    assert.equal((await ping(daemon.port, { "x-auernyx-secret": "from-config" })).status, 200);
+  } finally {
+    daemon.close();
+  }
+});
+
+test("a refused start leaves no lock behind", async () => {
+  const repoRoot = makeServerRepoRoot();
+  fs.mkdirSync(secretFile(repoRoot), { recursive: true });
+  await assert.rejects(startTestDaemon(repoRoot), /daemon\.secret/);
+  fs.rmdirSync(secretFile(repoRoot));
+  (await startTestDaemon(repoRoot)).close(); // was: daemon_already_running
+});
+
+test("listening beyond this machine, any host name works but other websites are still refused", () => {
+  const ask = (bind: string, headers: Record<string, string>) =>
+    checkRequestSource({ method: "POST", headers: { "content-type": "application/json", ...headers } } as any, bind)?.error ?? null;
+  assert.equal(ask("0.0.0.0", { host: "mybox.lan:43117" }), null);
+  assert.equal(ask("0.0.0.0", { host: "mybox.lan", origin: "https://mybox.lan" }), null);
+  assert.equal(ask("0.0.0.0", { host: "mybox.lan", origin: "https://evil.example" }), "forbidden_origin");
+  assert.equal(ask("127.0.0.1", { host: "mybox.lan:43117" }), "forbidden_host");
+  assert.equal(ask("127.0.0.1", { host: "[::1]:43117", origin: "http://[::1]:43117" }), null);
 });

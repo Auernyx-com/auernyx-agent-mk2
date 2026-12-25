@@ -104,7 +104,7 @@ python3 tools/ci_gate.py
 - No external network access by default
 - Every command and every private page needs a secret, sent as `x-auernyx-secret`.
   It is `AUERNYX_SECRET` or `daemon.secret` if you set one. Otherwise the daemon
-  makes one at its first start, saves it in `.auernyx/daemon.secret` (gitignored;
+  makes one at its first start, saves it in `.auernyx/daemon.secret` (kept out of git by its own `.auernyx/.gitignore`;
   only your user can open it on Linux and macOS) and reuses it. The daemon won't
   start without a usable secret. `/`, `/ui`, `/health` and `/obsidian-judgment`
   stay open.

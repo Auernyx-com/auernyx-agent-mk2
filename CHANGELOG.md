@@ -12,9 +12,12 @@
   field once; the browser remembers it. The daemon prints where the file is, never
   what is in it.
 - It won't start if the secret can't be saved, is damaged, or can be opened by
-  other users, and says what to do.
-- It refuses requests from other websites (`forbidden_origin`), under a host name
-  that isn't its own (`forbidden_host`), and commands not sent as JSON
+  other users, and says what to do. A refused start no longer leaves its lock behind.
+- The daemon adds a rule to `.auernyx/.gitignore`, so git never picks the secret up,
+  whichever repo the daemon is started for.
+- An empty `AUERNYX_SECRET` counts as not set, so it no longer hides `daemon.secret`.
+- It refuses requests from other websites (`forbidden_origin`), under a foreign
+  host name (`forbidden_host`, only when it listens on this machine alone), and commands not sent as JSON
   (`json_required`). These go in the ledger, at most one entry per reason a minute.
 - A client with the wrong secret is told where the secret comes from. VS Code
   offers to run a read-only command locally instead, as it does for a daemon that

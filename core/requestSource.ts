@@ -3,26 +3,32 @@ import * as net from "net";
 
 // Stops web pages from commanding the daemon through the user's browser.
 //
-// - Host: must be an IP address, localhost, or the name the daemon was told to
-//   listen on. A web page can point its own domain name at 127.0.0.1, and then
+// - Host: on a daemon that only listens on this machine, must be an IP address or
+//   localhost. One that listens on the network can be reached by any name, and
+//   can't start without a secret the operator chose. A web page can point its own domain name at 127.0.0.1, and then
 //   the browser treats the daemon as part of that site; the name gives it away.
 // - Origin: browsers add it to requests a page sends. Only our own /ui page may.
 //   The CLI and VS Code send none.
 // - Content type: a page can send plain text or a form to any site without the
 //   browser asking first. JSON it can't.
+export function isLoopbackHost(host: string): boolean {
+    return ["127.0.0.1", "::1", "localhost", "[::1]"].includes(host);
+}
+
 export function checkRequestSource(
     req: http.IncomingMessage,
     bindHost: string
 ): { status: number; error: "forbidden_host" | "forbidden_origin" | "json_required" } | null {
     const hostHeader = (req.headers.host ?? "").toLowerCase();
     const name = hostName(hostHeader);
-    const bare = (v: string) => v.toLowerCase().replace(/^\[|\]$/g, "");
-    if (name === null || !(net.isIP(name) || name === "localhost" || name === bare(bindHost))) {
+    const known = name !== null && (net.isIP(name) !== 0 || name === "localhost" || name === bindHost.toLowerCase());
+    if (name === null || (isLoopbackHost(bindHost) && !known)) {
         return { status: 403, error: "forbidden_host" };
     }
 
     const origin = req.headers.origin;
-    if (origin !== undefined && origin.toLowerCase() !== `http://${hostHeader}`) {
+    if (origin !== undefined && !/^https?:\/\//i.test(origin)) return { status: 403, error: "forbidden_origin" };
+    if (origin !== undefined && origin.toLowerCase().replace(/^https?:\/\//, "") !== hostHeader) {
         return { status: 403, error: "forbidden_origin" };
     }
 

@@ -7,7 +7,8 @@ import { httpRequest, makeGitRepoRoot, startTestDaemon } from "./helpers/testDae
 import { runLifecycle } from "../core/runLifecycle";
 import { createRouter } from "../core/router";
 import { createPolicy } from "../core/policy";
-import { activateJudgment, ensureGenesisRecord, verifyProvenance } from "../core/provenance";
+import { activateJudgment, ensureGenesisRecord, isJudgmentActive, judgmentInForce, verifyProvenance } from "../core/provenance";
+import { mondaySystemStatus } from "../capabilities/mondaySystemStatus";
 
 process.setMaxListeners(200);
 
@@ -127,4 +128,22 @@ test("/health and /obsidian-judgment report it even when judgment.json can't be 
   } finally {
     daemon.close();
   }
+});
+
+test("status reports agree with the router on an install that could not be sealed", async () => {
+  const repoRoot = makeGitRepoRoot(["baselinePre", "memoryCheck"]);
+  assert.equal(isJudgmentActive(repoRoot), false, "a fresh, never-run install is not under Judgment");
+  fs.mkdirSync(path.join(repoRoot, ".auernyx"), { recursive: true });
+  fs.writeFileSync(path.join(repoRoot, ".auernyx", "provenance"), "not a folder");
+  assert.equal(isJudgmentActive(repoRoot), true);
+  const status = (await mondaySystemStatus({ repoRoot, sessionId: "t" } as any)) as any;
+  assert.ok(status.alerts.includes("OBSIDIAN_JUDGMENT"));
+});
+
+test("an active marker with its failure missing still refuses writes, and can still be shown", async () => {
+  const repoRoot = sealedRepo();
+  fs.writeFileSync(path.join(repoRoot, ".auernyx", "provenance", "judgment.json"), '{"active":true}');
+  assert.ok(judgmentInForce(repoRoot));
+  const status = (await mondaySystemStatus({ repoRoot, sessionId: "t" } as any)) as any;
+  assert.ok(status.alerts.includes("OBSIDIAN_JUDGMENT"));
 });

@@ -428,7 +428,7 @@ Commands:
 ## Daemon HTTP API
 
 Every request:
-- `Host` must be an IP address, `localhost` or the name in `AUERNYX_HOST`, else `403 forbidden_host`.
+- `Host` must be an IP address or `localhost`, else `403 forbidden_host`. When `AUERNYX_HOST` makes the daemon listen beyond this machine, any name works.
 - `Origin`, when a browser sends one, must be the daemon's own page, else `403 forbidden_origin`.
 - A `POST` must be `content-type: application/json`, else `415 json_required`.
 

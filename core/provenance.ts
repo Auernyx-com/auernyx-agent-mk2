@@ -796,19 +796,26 @@ export function judgmentInForce(repoRoot: string): JudgmentRecord["failure"] | n
     const live = verifyProvenance(repoRoot);
     if (!live.ok) return { code: live.code, reason: live.reason, details: live.details };
     const marker = readJudgment(repoRoot);
-    return marker?.active ? marker.failure : null;
+    return marker?.active ? markerFailure(marker) : null;
 }
 
-// For showing the state outside a run. An install that has never been sealed
-// isn't under Judgment until a run says so; the router refuses its writes
+// A hand-edited or damaged marker can be active and name no failure.
+function markerFailure(marker: JudgmentRecord): JudgmentRecord["failure"] {
+    return marker.failure ?? { code: "genesis_parse_error", reason: "judgment.json is active but does not say why" };
+}
+
+// For showing the state outside a run. An install where nothing
+// has run yet isn't under Judgment; the router refuses its writes
 // either way (judgmentInForce). activated_at is null when no marker says when.
 export type ActiveJudgment = Omit<JudgmentRecord, "activated_at"> & { activated_at: string | null };
 
 export function activeJudgment(repoRoot: string): ActiveJudgment | null {
     const marker = readJudgment(repoRoot);
-    if (marker?.active) return marker;
+    if (marker?.active) return { active: true, activated_at: marker.activated_at ?? null, failure: markerFailure(marker) };
     const live = verifyProvenance(repoRoot);
-    if (live.ok || live.code === "genesis_missing") return null;
+    if (live.ok) return null;
+    // Nothing has run here yet. Once something has, a missing genesis counts.
+    if (live.code === "genesis_missing" && !fs.existsSync(provenanceDir(repoRoot))) return null;
     return { active: true, activated_at: null, failure: { code: live.code, reason: live.reason, details: live.details } };
 }
 

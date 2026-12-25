@@ -14,8 +14,11 @@ export function daemonSecretPath(repoRoot: string): string {
 const SAVED_SECRET = /^[A-Za-z0-9_-]{43}$/; // 32 random bytes, base64url
 
 export function configuredDaemonSecret(repoRoot: string): string | null {
-    const secret = process.env.AUERNYX_SECRET ?? (loadConfig(repoRoot).daemon.secret ?? "");
-    return secret.trim().length > 0 ? secret : null;
+    // An empty AUERNYX_SECRET counts as not set; it must not hide the config's.
+    for (const secret of [process.env.AUERNYX_SECRET, loadConfig(repoRoot).daemon.secret]) {
+        if (secret && secret.trim().length > 0) return secret;
+    }
+    return null;
 }
 
 function unusable(file: string, why: string): Error {
@@ -50,12 +53,37 @@ function readSavedSecret(file: string): string | null {
     return text;
 }
 
+// --root can point at a repo that doesn't ignore .auernyx/, and the secret must
+// never be committed there. The rule also hides this .gitignore itself.
+function keepOutOfGit(repoRoot: string) {
+    const file = path.join(repoRoot, ".auernyx", ".gitignore");
+    let text = "";
+    try {
+        text = fs.readFileSync(file, "utf8");
+    } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
+    }
+    if (text.split(/\r?\n/).includes("/daemon.secret*")) return;
+    if (text === "") text = "/.gitignore\n";
+    fs.writeFileSync(file, text + (text.endsWith("\n") ? "" : "\n") + "/daemon.secret*\n", "utf8");
+}
+
 // For the daemon. Throws rather than ever running without a secret.
 export function loadOrCreateDaemonSecret(repoRoot: string): { secret: string; savedAt: string | null } {
     const configured = configuredDaemonSecret(repoRoot);
     if (configured !== null) return { secret: configured, savedAt: null };
 
     const file = daemonSecretPath(repoRoot);
+    const cantSave = (e: unknown) => new Error(
+        `refusing to start: the daemon secret can't be kept safely in ${file} (${(e as Error).message}). ` +
+        `Fix that, or set AUERNYX_SECRET.`
+    );
+    try {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        keepOutOfGit(repoRoot);
+    } catch (e) {
+        throw cantSave(e);
+    }
     const saved = readSavedSecret(file);
     if (saved !== null) return { secret: saved, savedAt: file };
 
@@ -63,7 +91,6 @@ export function loadOrCreateDaemonSecret(repoRoot: string): { secret: string; sa
     // Written in full under another name first, so a crash can't leave half a file.
     const tmp = `${file}.${process.pid}.tmp`;
     try {
-        fs.mkdirSync(path.dirname(file), { recursive: true });
         fs.rmSync(tmp, { force: true });
         fs.writeFileSync(tmp, secret + "\n", { encoding: "utf8", mode: 0o600, flag: "wx" });
         fs.renameSync(tmp, file);
@@ -73,9 +100,17 @@ export function loadOrCreateDaemonSecret(repoRoot: string): { secret: string; sa
         } catch {
             // The error below already stops the daemon and names the folder.
         }
+        throw cantSave(e);
+    }
+    // Some drives (NTFS, exFAT) ignore file permissions. Clients would refuse
+    // the file, so find out now instead of answering 401 to everything.
+    try {
+        readSavedSecret(file);
+    } catch {
+        fs.rmSync(file, { force: true });
         throw new Error(
-            `refusing to start: the daemon secret can't be saved to ${file} (${(e as Error).message}). ` +
-            `Fix that, or set AUERNYX_SECRET.`
+            `refusing to start: this drive can't keep ${file} private to your user. ` +
+            `Deleting the file won't help; set AUERNYX_SECRET instead.`
         );
     }
     return { secret, savedAt: file };
