@@ -21,7 +21,7 @@ export interface LedgerEntry {
 
 // Only a lock held by another writer is worth waiting for. Windows reports a
 // lock file that is still being deleted as EPERM or EBUSY.
-function isLockHeld(err: unknown): boolean {
+export function isLockHeld(err: unknown): boolean {
     const code = (err as NodeJS.ErrnoException | undefined)?.code;
     return code === "EEXIST" || (process.platform === "win32" && (code === "EPERM" || code === "EBUSY"));
 }
@@ -136,9 +136,17 @@ export class Ledger {
         let problem = "could not acquire lock within timeout";
         try {
             const locked = this.withLock(() => {
-                const prevHash = this.getTailHashFromFile() ?? this.lastHash;
+                let prevHash = this.getTailHashFromFile() ?? this.lastHash;
+                let lines = "";
+                if (this.lastHash && !fs.existsSync(this.ledgerPath)) {
+                    // Deleted while this process ran. The new file starts its own
+                    // chain, and its first entry says which one was lost.
+                    const start = { ts, sessionId, event: "ledger.restarted", data: { lostLedgerLastHash: this.lastHash }, prevHash: undefined };
+                    prevHash = sha256Hex(stableStringify(start));
+                    lines = JSON.stringify({ ...start, hash: prevHash }) + "\n";
+                }
                 const entry = computeEntry(prevHash);
-                this.appendLine(JSON.stringify(entry) + "\n");
+                this.appendLine(lines + JSON.stringify(entry) + "\n");
                 this.lastHash = entry.hash;
                 return entry;
             });

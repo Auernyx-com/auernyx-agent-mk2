@@ -1,5 +1,5 @@
 import type { RouterContext } from "../core/router";
-import { beforeAnyChange, preflight, GovernanceRefusalError } from "../core/governanceRefusal";
+import { beforeAnyChange, policyChangeRefused, preflight, GovernanceRefusalError } from "../core/governanceRefusal";
 import { getApproverIdentity, getKintsugiPolicy, ledgerHasRecordHash, makeMfr, makeSnapshotHash, policyHash, recordFailure, recordHumanApprovedPolicyChange, verifyKintsugiIntegrity } from "../core/kintsugi/memory";
 import { listKnownGoodSnapshotsWithPaths, type KnownGoodSnapshotEntry } from "../core/kintsugi/knownGood";
 import { restoreKnownGood } from "../core/knownGood";
@@ -157,14 +157,15 @@ export async function rollbackKnownGood(ctx: RouterContext, input?: unknown): Pr
 
         const before = getKintsugiPolicy(ctx.repoRoot);
         const after = snap.policy;
-        await recordHumanApprovedPolicyChange(ctx.repoRoot, {
+        // Same policy: the rollback record below is enough, there is no change to record.
+        if (policyHash(before) !== policyHash(after)) await recordHumanApprovedPolicyChange(ctx.repoRoot, {
             suggestionId: `rollback:${kgsId}`,
             reason: `Rollback to Known Good Snapshot (${kgsId})`,
             before,
             after,
             riskLevel,
             blastRadius: ["kintsugi-policy"],
-        });
+        }).catch(policyChangeRefused);
 
         await recordFailure(ctx.repoRoot, {
             ...makeMfr({

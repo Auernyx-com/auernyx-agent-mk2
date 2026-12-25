@@ -73,6 +73,7 @@ Important: `.auernyx/kintsugi/` is a protected path. Governed mutations must ref
   - `.auernyx/kintsugi/policy/history/*.policy.json` (append-only)
   - `.auernyx/kintsugi/policy/active.policy.json` (atomic replace)
 - Notes:
+  - `enter-failed-closed` sets `FAILED_CLOSED` (tightening, no typed APPLY). Never edit `active.policy.json` by hand: a policy that isn't in the history counts as `FAILED_CLOSED`.
   - “Loosening” policy changes are treated as CONTROLLED and require typed APPLY (`approval.confirm=APPLY`).
   - Fail closed: when `riskTolerance` is `FAILED_CLOSED` (or any value outside the three canonical states), every loosening change is refused with `RISK_EXCEEDS_THRESHOLD`, even with typed APPLY, and the preview withholds those suggestions (listed under `withheld`). Tightening changes still apply. Leaving `FAILED_CLOSED` is a separate recovery step, never `proposeFixes`.
 
@@ -85,6 +86,7 @@ Important: `.auernyx/kintsugi/` is a protected path. Governed mutations must ref
 
 ### 9) governanceUnlock
 - Purpose: Clear governance lock only if integrity checks pass. Also the one way out of Kintsugi `FAILED_CLOSED`.
+- Repairs the active Kintsugi policy when it is damaged, missing, or not the last recorded one (typed APPLY): the last recorded policy goes back at `WITHIN_TOLERANCE`.
 - Writes:
   - `logs/governance.lock.json`
   - Kintsugi evidence records from the re-run self-test checks (tripwire MRR, Ghost MFR)

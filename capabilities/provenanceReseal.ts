@@ -133,19 +133,17 @@ export async function provenanceReseal(ctx: RouterContext, input?: unknown): Pro
         );
     }
 
-    const integrity = verifyLedgerIntegrity(ctx.repoRoot);
-    if (!integrity.ok || integrity.truncated) {
-        const reason = integrity.ok ? "AUDIT_LEDGER_UNVERIFIED_PREFIX" : "AUDIT_INVARIANT_VIOLATION";
+    const integrity = verifyLedgerIntegrity(ctx.repoRoot, { maxEntries: Infinity });
+    if (!integrity.ok) {
+        const reason = "AUDIT_INVARIANT_VIOLATION";
         return refuse(
             reason,
-            integrity.truncated
-                ? "Ledger has grown beyond what can be fully verified from genesis in one check (see warnings): archive/rotate older ledger entries first"
-                : "Ledger integrity must validate (hash chain)",
+            "Ledger integrity must validate (hash chain)",
             { warnings: integrity.warnings }
         );
     }
 
-    const checks = await runSelfTestChecks(ctx);
+    const checks = await runSelfTestChecks(ctx, { ignoreActivePolicy: true });
     if (!checks.ok) {
         return refuse(
             "PRECONDITIONS_NOT_MET",

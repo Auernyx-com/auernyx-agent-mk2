@@ -26,7 +26,6 @@
     "never_commit_canon": true
   },
   "git_rules": {
-    "require_repo_root_detection": false,
     "capture_status_porcelain_pre": true,
     "capture_status_porcelain_post": true,
     "deny_history_rewrites": true

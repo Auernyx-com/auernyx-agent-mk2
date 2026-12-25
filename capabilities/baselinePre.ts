@@ -1,4 +1,5 @@
 import type { RouterContext } from "../core/router";
+import { policyChangeRefused } from "../core/governanceRefusal";
 import { recordKnownGood } from "../core/knownGood";
 import * as fs from "fs";
 import * as path from "path";
@@ -23,12 +24,7 @@ export async function baselinePre(ctx: RouterContext, input?: unknown): Promise<
     const reason = typeof (input as any)?.reason === "string" ? (input as any).reason : "baselinePre";
     const createdBy = typeof (input as any)?.createdBy === "string" ? (input as any).createdBy : "human";
 
-    const entry = recordKnownGood(ctx.repoRoot, {
-        createdBy,
-        reason,
-        ledgerHeadHash: readLedgerTailHash(ctx.repoRoot),
-    });
-
+    // First, because it can be refused: a refusal then leaves no half baseline.
     const policy = getKintsugiPolicy(ctx.repoRoot);
     const approvedBy = createdBy === "human" ? getApproverIdentity(ctx.repoRoot) : createdBy;
     const snap = await snapshotPolicyAndActivate(ctx.repoRoot, policy, {
@@ -37,6 +33,12 @@ export async function baselinePre(ctx: RouterContext, input?: unknown): Promise<
         approvedBy,
         riskLevel: "CONTROLLED",
         blastRadius: ["kintsugi-policy"],
+    }, policy).catch(policyChangeRefused);
+
+    const entry = recordKnownGood(ctx.repoRoot, {
+        createdBy,
+        reason,
+        ledgerHeadHash: readLedgerTailHash(ctx.repoRoot),
     });
 
     const kintsugiEntry = await recordKnownGoodSnapshot(ctx.repoRoot, {

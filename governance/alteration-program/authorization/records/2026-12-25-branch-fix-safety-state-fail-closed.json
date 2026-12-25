@@ -1,0 +1,9 @@
+{
+  "governance_record": "2026-12-25-branch-fix-safety-state-fail-closed",
+  "authorization_logic": "Ghostwolf101 authorized via allowlist for branch fix/safety-state-fail-closed: fix: damaged, deleted or edited safety files read as closed (record committed by the author in the PR's first push, tools/open-pr.sh)",
+  "signature": "Ghostwolf101-2026-12-25-fix/safety-state-fail-closed",
+  "authorizedBy": "Ghostwolf101",
+  "authorizedAt": "2026-12-25",
+  "reason": "fix/safety-state-fail-closed: fix: damaged, deleted or edited safety files read as closed",
+  "branch": "fix/safety-state-fail-closed"
+}

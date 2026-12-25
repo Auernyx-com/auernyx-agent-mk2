@@ -1,5 +1,5 @@
 import type { RouterContext } from "../core/router";
-import { beforeAnyChange, GovernanceRefusalError } from "../core/governanceRefusal";
+import { beforeAnyChange, policyChangeRefused, GovernanceRefusalError } from "../core/governanceRefusal";
 import { getKintsugiPolicy, isRiskToleranceFailClosed, policyHash, recordHumanApprovedPolicyChange, verifyKintsugiIntegrity } from "../core/kintsugi/memory";
 
 type Suggestion = {
@@ -49,6 +49,15 @@ export async function proposeFixes(ctx: RouterContext, input?: unknown): Promise
             label: "Elevate riskTolerance to CONTROLLED",
             detail: "Authorizes Tier 2 operations. Deliberate, receipted, requires typed APPLY.",
             patch: { riskTolerance: "CONTROLLED" },
+        });
+    }
+
+    if (!isFailClosed(policy.riskTolerance)) {
+        suggestions.push({
+            id: "enter-failed-closed",
+            label: "Set riskTolerance to FAILED_CLOSED",
+            detail: "Refuses everything except the recovery commands (tightening). The way out is governanceUnlock with typed APPLY.",
+            patch: { riskTolerance: "FAILED_CLOSED" },
         });
     }
 
@@ -138,7 +147,7 @@ export async function proposeFixes(ctx: RouterContext, input?: unknown): Promise
             after,
             riskLevel,
             blastRadius: ["kintsugi-policy"],
-        });
+        }).catch(policyChangeRefused);
 
         ctx.ledger?.append(ctx.sessionId, "proposeFixes.applied", { applied: picked.id, patch: picked.patch, riskLevel });
 

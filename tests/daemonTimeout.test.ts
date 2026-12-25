@@ -10,6 +10,7 @@ import { getKintsugiPolicy } from "../core/kintsugi/memory";
 import { findReceiptsByRequestId } from "../core/receipts";
 import { runVsCode } from "./helpers/fakeVsCode";
 import { httpPostJson, makeServerRepoRoot, startTestDaemon, validApproval } from "./helpers/testDaemon";
+import { seedPolicy } from "./helpers/kintsugiPolicy";
 
 // The client used to treat every failure as "no daemon", so a step slower than
 // 1.5s was run again locally while the daemon was still running it. Reproduced
@@ -38,9 +39,7 @@ setTimeout(() => process.stdout.write('{"ok":true}'), isApply ? ${delayMs} : 0);
     addons: { skjoldrFirewall: { enabled: true, command: tool, json: true, timeoutMs: 15000 } },
   }));
   fs.writeFileSync(path.join(repoRoot, ".gitignore"), ".canon/\nvar/canon/\n.auernyx/\nlogs/\n");
-  const policyDir = path.join(repoRoot, ".auernyx", "kintsugi", "policy");
-  fs.mkdirSync(policyDir, { recursive: true });
-  fs.writeFileSync(path.join(policyDir, "active.policy.json"), JSON.stringify({ ...getKintsugiPolicy(repoRoot), riskTolerance: "CONTROLLED" }));
+  seedPolicy(repoRoot, { riskTolerance: "CONTROLLED" });
   const git = (...args: string[]) => execFileSync("git", args, { cwd: repoRoot });
   git("init", "-q");
   git("config", "user.email", "test@example.com");

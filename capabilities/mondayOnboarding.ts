@@ -11,7 +11,7 @@ import * as fs from "fs";
 import * as path from "path";
 import * as crypto from "crypto";
 import { loadMondayPersona } from "../core/monday";
-import { getModuleOnboardingQuestions } from "../core/moduleRegistry";
+import { getModuleOnboardingQuestions, moduleRegistryProblem } from "../core/moduleRegistry";
 import type { RouterContext } from "../core/router";
 import type { CapabilityName } from "../core/policy";
 
@@ -416,6 +416,8 @@ export async function mondayOnboarding(ctx: RouterContext, input?: unknown): Pro
 
         const scope = onboardingInput.scope as OnboardingScope;
         const questions = selectQuestions(scope, ctx.repoRoot);
+        // The questions of any attached module are then missing from the list.
+        const registryProblem = moduleRegistryProblem(ctx.repoRoot);
 
         const session: OnboardingSession = {
             session_id: onboardingInput.session_id ?? generateSessionId(),
@@ -432,6 +434,7 @@ export async function mondayOnboarding(ctx: RouterContext, input?: unknown): Pro
 
         const intro = [
             `${persona.member}: Scope received — "${scope.deployment_name}", ${scope.vertical}, ${scope.environment}.`,
+            ...(registryProblem ? [``, `WARNING: ${registryProblem} Questions for those modules are missing. Fix the file and start again.`] : []),
             ``,
             `${questions.length} question${questions.length !== 1 ? "s" : ""} for this deployment:`,
             ``,
@@ -446,6 +449,7 @@ export async function mondayOnboarding(ctx: RouterContext, input?: unknown): Pro
             session_id: session.session_id,
             status: "awaiting_answers",
             question_count: questions.length,
+            ...(registryProblem ? { module_registry_problem: registryProblem } : {}),
             questions,
             human_readable: intro,
             instructions: `Resubmit with: { phase: 3, session_id: "${session.session_id}", answers: { ${questions.map(q => `${q.id}: true|false`).join(", ")} } }`

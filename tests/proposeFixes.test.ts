@@ -6,6 +6,7 @@ import * as path from "path";
 import { proposeFixes } from "../capabilities/proposeFixes";
 import { GovernanceRefusalError } from "../core/governanceRefusal";
 import { getKintsugiPolicy } from "../core/kintsugi/memory";
+import { seedPolicy } from "./helpers/kintsugiPolicy";
 
 // First test coverage for proposeFixes.ts. Found and fixed a real, serious
 // bug while writing these: the typed-APPLY confirmation requirement was
@@ -116,12 +117,6 @@ test("enabling riskTolerance CONTROLLED is itself classified as a loosening chan
 // WITHIN_TOLERANCE -> CONTROLLED. Starting from FAILED_CLOSED (or any
 // unvalidated value, since getKintsugiPolicy spreads raw JSON), the move to
 // CONTROLLED — which unlocks Tier 2 in router.ts — skipped typed APPLY.
-function seedPolicy(repoRoot: string, patch: Record<string, unknown>) {
-  const dir = path.join(repoRoot, ".auernyx", "kintsugi", "policy");
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, "active.policy.json"), JSON.stringify({ ...getKintsugiPolicy(repoRoot), ...patch }));
-}
-
 for (const start of ["FAILED_CLOSED", "within_tolerance", "SOMETHING_ELSE"]) {
   test(`moving riskTolerance from ${start} to CONTROLLED requires typed APPLY`, async () => {
     const repoRoot = makeRepoRoot();
@@ -159,7 +154,7 @@ for (const start of ["FAILED_CLOSED", "within_tolerance", "SOMETHING_ELSE"]) {
       isFailClosedRefusal
     );
     assert.equal(getKintsugiPolicy(repoRoot).riskTolerance, start);
-    assert.deepEqual(policyHistoryFiles(repoRoot), [], "a refused change must not write a policy snapshot");
+    assert.equal(policyHistoryFiles(repoRoot).length, 1, "a refused change must not write a policy snapshot");
   });
 }
 

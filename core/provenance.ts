@@ -2,6 +2,9 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { sha256Hex, stableStringify } from "./crypto";
+import { createGovernanceLockIfMissing } from "./governanceLock";
+import { initializePolicyIfNew } from "./kintsugi/memory";
+import { sealTraces } from "./sealState";
 import { buildSealedCopy, parseSealedCopy, SEALED_FILE_REFS, type SealedCopy, type SealedFileRaw } from "./sealedCopy";
 
 export type ProvenanceFailureCode =
@@ -142,15 +145,8 @@ function ensureDir(p: string) {
 export function priorSealEvidence(repoRoot: string): string[] {
     const evidence: string[] = [];
 
-    const audit = readFileIfExists(auditPath(repoRoot)) ?? "";
-    const sealedBefore = audit.includes("genesis.created") && audit.split("\n").some((line) => {
-        try {
-            return JSON.parse(line)?.kind === "genesis.created";
-        } catch {
-            return false;
-        }
-    });
-    if (sealedBefore) evidence.push("provenance_audit:genesis.created");
+    const traces = sealTraces(repoRoot);
+    if (traces.genesisLogged) evidence.push("provenance_audit:genesis.created");
 
     try {
         const records = path.join(repoRoot, ".auernyx", "kintsugi", "ledger", "records");
@@ -159,25 +155,12 @@ export function priorSealEvidence(repoRoot: string): string[] {
         evidence.push("kintsugi_ledger_records_unreadable");
     }
 
-    try {
-        const ledger = path.join(repoRoot, "logs", "ledger.ndjson");
-        if (fs.existsSync(ledger) && fs.statSync(ledger).size > 0) evidence.push("audit_ledger_entries");
-    } catch {
-        evidence.push("audit_ledger_unreadable");
-    }
+    if (traces.auditLedger) evidence.push(traces.auditLedger);
 
     // Re-seal records and sealed copies are only ever written on a sealed
     // install (2026-11-27).
-    try {
-        if (seqFilesIn(sealsDir(repoRoot)).length > 0) evidence.push("seal_records");
-    } catch {
-        evidence.push("seal_records_unreadable");
-    }
-    try {
-        if (seqFilesIn(sealedCopiesDir(repoRoot)).length > 0) evidence.push("sealed_copies");
-    } catch {
-        evidence.push("sealed_copies_unreadable");
-    }
+    if (traces.sealRecords) evidence.push(traces.sealRecords);
+    if (traces.sealedCopies) evidence.push(traces.sealedCopies);
 
     return evidence;
 }
@@ -480,6 +463,17 @@ export function ensureGenesisRecord(repoRoot: string, options?: { writeEnabled?:
             ...base,
             record_hash: computeGenesisRecordHash(base),
         };
+
+        // Before genesis: once sealed, a missing lock or policy file means closed.
+        // One that can't be written doesn't stop the sealing: it then reads as
+        // closed, and governanceUnlock repairs it.
+        for (const create of [createGovernanceLockIfMissing, initializePolicyIfNew]) {
+            try {
+                create(repoRoot);
+            } catch (e) {
+                appendProvenanceAudit(repoRoot, { kind: "seal.state_file_failed", data: { step: create.name, error: e instanceof Error ? e.message : String(e) } });
+            }
+        }
 
         fs.writeFileSync(p, JSON.stringify(record, null, 2) + "\n", { encoding: "utf8", flag: "wx" });
         appendProvenanceAudit(repoRoot, { kind: "genesis.created", data: { project_id: projectId } });

@@ -6,7 +6,8 @@ This is the **“is it actually broken or am I tired”** regression guard.
 
 The script [tools/smoke-topdown.ps1](../tools/smoke-topdown.ps1) runs these steps:
 
-1. Kill stale daemon + locks
+0. Stop with a failure if the repo is governance-locked. The lock is never removed: run `governanceUnlock` first
+1. Kill stale daemon + its locks
 2. Start daemon **read-only**
 3. Verify HTTP negotiation (HTML by default, JSON when requested)
 4. Run CLI **read-only** checks

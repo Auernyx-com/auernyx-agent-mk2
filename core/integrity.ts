@@ -56,9 +56,10 @@ function readLinesSafe(filePath: string): string[] {
         .filter((l) => l.length > 0);
 }
 
+// maxEntries: Infinity checks the whole ledger, for decisions that depend on it.
 export function verifyLedgerIntegrity(repoRoot: string, options?: { maxEntries?: number }): LedgerIntegrityResult {
     const ledgerPath = path.join(repoRoot, "logs", "ledger.ndjson");
-    const maxEntries = Math.max(1, Math.min(options?.maxEntries ?? 10_000, 200_000));
+    const maxEntries = Math.max(1, options?.maxEntries === Infinity ? Infinity : Math.min(options?.maxEntries ?? 10_000, 200_000));
 
     const warnings: string[] = [];
     const lines = readLinesSafe(ledgerPath);
@@ -91,8 +92,11 @@ export function verifyLedgerIntegrity(repoRoot: string, options?: { maxEntries?:
         }
 
         if (checked === 1) {
-            // For the first entry in our slice, we can’t validate linkage unless it’s the first ever.
-            // We only enforce linkage for subsequent entries.
+            // Only the first entry ever has nothing before it.
+            if (!truncated && entryPrevHash !== undefined && entryPrevHash !== null) {
+                warnings.push("The start of the ledger is missing: its first entry points to an earlier one.");
+                return { ok: false, warnings, checkedEntries: checked, truncated };
+            }
         } else {
             if (entryPrevHash !== prevHash) {
                 warnings.push("Ledger chain prevHash mismatch.");

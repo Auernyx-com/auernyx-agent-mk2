@@ -7,6 +7,7 @@ import { governanceSelfTest } from "../capabilities/governanceSelfTest";
 import { governanceUnlock } from "../capabilities/governanceUnlock";
 import { readGovernanceLock, writeGovernanceLock } from "../core/governanceLock";
 import { getKintsugiPolicy } from "../core/kintsugi/memory";
+import { seedPolicy } from "./helpers/kintsugiPolicy";
 
 // 2026-11-27 Kintsugi fail-closed plan, step 2. governanceUnlock cleared the
 // lock on one check only: the main audit ledger's hash chain
@@ -146,9 +147,7 @@ test("a critical Ghost deviation with a working guard locks with the Ghost reaso
 const confirmed = { approvedBy: "human", at: new Date().toISOString(), reason: "test", confirm: "APPLY" };
 
 function seedRiskTolerance(repoRoot: string, riskTolerance: unknown) {
-  const dir = path.join(repoRoot, ".auernyx", "kintsugi", "policy");
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, "active.policy.json"), JSON.stringify({ ...getKintsugiPolicy(repoRoot), riskTolerance }));
+  seedPolicy(repoRoot, { riskTolerance });
 }
 
 function policyHistoryFiles(repoRoot: string): string[] {
@@ -171,7 +170,7 @@ test("FAILED_CLOSED: unlock without typed APPLY refuses (HIL_REQUIRED) and write
   assert.equal(result.ok, false);
   assert.equal(result.error, "HIL_REQUIRED");
   assert.equal(getKintsugiPolicy(repoRoot).riskTolerance, "FAILED_CLOSED");
-  assert.deepEqual(policyHistoryFiles(repoRoot), []);
+  assert.equal(policyHistoryFiles(repoRoot).length, 1, "only the seeded one");
   assert.deepEqual(kintsugiRecords(repoRoot), [], "refused before any check ran: no evidence records either");
 });
 
@@ -185,7 +184,7 @@ test("FAILED_CLOSED: unlock with typed APPLY and every check passing drops to WI
   assert.equal(result.ok, true);
   assert.deepEqual(result.riskTolerance, { from: "FAILED_CLOSED", to: "WITHIN_TOLERANCE" });
   assert.equal(getKintsugiPolicy(repoRoot).riskTolerance, "WITHIN_TOLERANCE");
-  assert.equal(policyHistoryFiles(repoRoot).length, 1, "a policy snapshot is written for the change");
+  assert.equal(policyHistoryFiles(repoRoot).length, 2, "a policy snapshot is written for the change");
   assert.ok(kintsugiRecords(repoRoot).some((r) => r.normalized_error_code === "POLICY_CHANGE"));
   assert.ok(events.some((e) => e.event === "governance.unlock.failed_closed_exit"));
 });

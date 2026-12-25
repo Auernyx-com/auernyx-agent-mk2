@@ -930,14 +930,16 @@ async function executeRun(
             }
 
             // Additional preconditions for APPLY (beyond router checks):
-            // - git reachable
+            // - git answers: without it nobody can see what is uncommitted, so allowDirty doesn't help
             // - dirty tree allowed only if explicitly requested
             // - canon paths must be gitignored
             if (isMutatingStep && applyArmed) {
-                if (vscodePolicy.git_rules.require_repo_root_detection && !gitPre.ok) {
+                // Asked here too when the policy keeps git status out of the receipt.
+                const tree = vscodePolicy.git_rules.capture_status_porcelain_pre ? gitPre : gitStatusPorcelain(args.ctx.repoRoot);
+                if (!tree.ok) {
                     throw new Error("preflight_git_unavailable");
                 }
-                if (isDirtyPorcelain(gitPre.ok ? gitPre.porcelain : "") && !allowDirty) {
+                if (isDirtyPorcelain(tree.porcelain) && !allowDirty) {
                     throw new Error("preflight_git_dirty");
                 }
                 if (vscodePolicy.canon_rules.must_be_gitignored && !canon.ok) {

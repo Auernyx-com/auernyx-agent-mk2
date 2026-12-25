@@ -3,11 +3,11 @@ import test from "node:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { loadConfig } from "../core/config";
+import { ignoredConfigSettings, loadConfig } from "../core/config";
 
 // First direct unit coverage for config.ts — loadConfig underlies almost
 // every governance decision in the router (writeEnabled, approverIdentity,
-// riskTolerance, protectedPaths), but had no tests of its own defaulting/
+// protectedPaths), but had no tests of its own defaulting/
 // sanitization logic in isolation.
 
 function makeRepoRoot(): string {
@@ -27,7 +27,6 @@ test("returns sane defaults when no config file exists", () => {
   const cfg = loadConfig(makeRepoRoot());
   assert.equal(cfg.daemon.port, 43117);
   assert.equal(cfg.governance.approverIdentity, "");
-  assert.equal(cfg.governance.riskTolerance, "WITHIN_TOLERANCE");
   assert.deepEqual(cfg.paths.scanAllowedRoots, []);
   assert.equal(cfg.addons.skjoldrFirewall.enabled, false);
 });
@@ -77,41 +76,28 @@ test("once a corrupted config file is fixed, loadConfig reads the fixed values (
 test("a real config file's values are read through correctly", () => {
   const repoRoot = makeRepoRoot();
   writeConfig(repoRoot, {
-    governance: { approverIdentity: "Justin Hughes", riskTolerance: "controlled" },
+    governance: { approverIdentity: "Justin Hughes" },
     daemon: { port: 9999 },
     addons: { skjoldrFirewall: { enabled: true, command: "python3" } },
   });
 
   const cfg = loadConfig(repoRoot);
   assert.equal(cfg.governance.approverIdentity, "Justin Hughes");
-  assert.equal(cfg.governance.riskTolerance, "CONTROLLED"); // normalized to uppercase
   assert.equal(cfg.daemon.port, 9999);
   assert.equal(cfg.addons.skjoldrFirewall.enabled, true);
   assert.equal(cfg.addons.skjoldrFirewall.command, "python3");
 });
 
-// Item 10 (2026-11-27 /code-review high): the normalizer only recognized
-// CONTROLLED, so FAILED_CLOSED (the strictest state) and any unknown value
-// both became WITHIN_TOLERANCE (the loosest). Fail closed instead.
-test("riskTolerance FAILED_CLOSED is kept, not normalized down to WITHIN_TOLERANCE", () => {
+// Removed 2026-12-25: it enforced nothing. Risk tolerance lives in the Kintsugi policy.
+test("a riskTolerance left in the config does nothing and is reported", () => {
   const repoRoot = makeRepoRoot();
-  writeConfig(repoRoot, { governance: { riskTolerance: "failed_closed" } });
-  assert.equal(loadConfig(repoRoot).governance.riskTolerance, "FAILED_CLOSED");
-});
+  assert.deepEqual(ignoredConfigSettings(repoRoot), []);
+  writeConfig(repoRoot, { governance: { approverIdentity: "Test" } });
+  assert.deepEqual(ignoredConfigSettings(repoRoot), []);
 
-test("an invalid riskTolerance value falls back to FAILED_CLOSED (strictest), not WITHIN_TOLERANCE", () => {
-  const repoRoot = makeRepoRoot();
-  writeConfig(repoRoot, { governance: { riskTolerance: "NONSENSE" } });
-  assert.equal(loadConfig(repoRoot).governance.riskTolerance, "FAILED_CLOSED");
-});
-
-test("a missing riskTolerance still defaults to WITHIN_TOLERANCE, and WITHIN_TOLERANCE/CONTROLLED pass through", () => {
-  const a = makeRepoRoot();
-  writeConfig(a, { governance: {} });
-  assert.equal(loadConfig(a).governance.riskTolerance, "WITHIN_TOLERANCE");
-  const b = makeRepoRoot();
-  writeConfig(b, { governance: { riskTolerance: "within_tolerance" } });
-  assert.equal(loadConfig(b).governance.riskTolerance, "WITHIN_TOLERANCE");
+  writeConfig(repoRoot, { governance: { riskTolerance: "FAILED_CLOSED" } });
+  assert.equal("riskTolerance" in loadConfig(repoRoot).governance, false);
+  assert.match(ignoredConfigSettings(repoRoot)[0], /governance\.riskTolerance .* does nothing/);
 });
 
 test("a non-positive or non-numeric port falls back to the default rather than being used as-is", () => {
