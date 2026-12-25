@@ -18,6 +18,8 @@ import { readOpenInfractions, runSentinelScan } from "../core/feneris";
 import { gitStatusPorcelain } from "../core/git";
 import { governanceLockPath, readGovernanceLock, writeGovernanceLock } from "../core/governanceLock";
 import { getKintsugiPolicy, recordRefusal, snapshotPolicyAndActivate, verifyKintsugiIntegrity } from "../core/kintsugi/memory";
+import { isBeforeAnyChange } from "../core/governanceRefusal";
+import { listKnownGood } from "../core/knownGood";
 import { Ledger } from "../core/ledger";
 import { createPolicy } from "../core/policy";
 import { ensureGenesisRecord } from "../core/provenance";
@@ -238,7 +240,7 @@ test("a rollback to the same policy leaves the records intact", async () => {
   assert.deepEqual((await verifyKintsugiIntegrity(root)).warnings, []);
 });
 
-test("unlock puts a tampered policy in the infraction log before repairing it", async () => {
+test("unlock puts a tampered policy in the infraction log when it repairs it", async () => {
   const root = sealedRepo();
   breakPolicy["edited by hand"](root);
   await governanceUnlock(ctx(root));
@@ -313,6 +315,24 @@ test("a change based on an old policy can't undo FAILED_CLOSED", async () => {
   assert.equal(getKintsugiPolicy(root).riskTolerance, "FAILED_CLOSED");
 });
 
+test("a baseline refused because the policy changed meanwhile leaves nothing behind and says so", async (t) => {
+  const root = sealedRepo();
+  const write = fs.writeFileSync;
+  let raced = false;
+  t.mock.method(require("fs"), "writeFileSync", (p: any, data: any, o: any) => {
+    if (!raced && String(p).endsWith(".policy.lock")) {
+      raced = true; // another process gets in just before our lock
+      seedPolicy(root, { rollbackMaxDepth: 99 });
+    }
+    return write(p, data, o);
+  });
+  const err = await baselinePre(ctx(root)).then(() => undefined, (e) => e);
+  t.mock.restoreAll();
+  assert.match(err?.message, /kintsugi_policy_changed/);
+  assert.equal(isBeforeAnyChange(err), true);
+  assert.deepEqual(listKnownGood(root), []);
+});
+
 test("logs/ deleted while a daemon runs: the ledger restarts, says so, and unlock keeps working", async () => {
   const root = sealedRepo();
   const ledger = new Ledger(root, { writeEnabled: true });
@@ -349,8 +369,10 @@ function findFile(dir: string, name: string): string {
 test("a policy lock left by a crash is taken over", async () => {
   const root = sealedRepo();
   const lock = path.join(path.dirname(activePolicyPath(root)), ".policy.lock");
-  fs.writeFileSync(lock, "");
-  fs.utimesSync(lock, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
+  for (const p of [lock, `${lock}.takeover`]) {
+    fs.writeFileSync(p, "");
+    fs.utimesSync(p, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
+  }
   await approvedChange(root, "enable-riskTolerance-controlled");
   assert.equal(getKintsugiPolicy(root).riskTolerance, "CONTROLLED");
 });

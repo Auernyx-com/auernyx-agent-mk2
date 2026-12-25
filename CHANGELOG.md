@@ -17,7 +17,7 @@ unlock with `--allow-dirty`.
   history. Damaged, deleted, edited by hand, or an older one put back is
   `FAILED_CLOSED`, and it is never quietly recreated. Sealing creates the policy.
   If the newest history file itself is damaged, the refusal names it and says what to do.
-  Feneris has an infraction for each case, and unlock logs it before the repair.
+  Feneris has an infraction for each case, and unlock logs it with the repair.
 - **`governanceUnlock`** repairs such a policy with typed `APPLY`: the last recorded
   one goes back, at `WITHIN_TOLERANCE`. Every other check must still pass.
   `provenanceReseal` works with a broken policy too, and leaves `FAILED_CLOSED` on.

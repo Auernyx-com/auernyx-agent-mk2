@@ -1,5 +1,5 @@
 import type { RouterContext } from "../core/router";
-import { beforeAnyChange, preflight, GovernanceRefusalError } from "../core/governanceRefusal";
+import { beforeAnyChange, policyChangeRefused, preflight, GovernanceRefusalError } from "../core/governanceRefusal";
 import { getApproverIdentity, getKintsugiPolicy, ledgerHasRecordHash, makeMfr, makeSnapshotHash, policyHash, recordFailure, recordHumanApprovedPolicyChange, verifyKintsugiIntegrity } from "../core/kintsugi/memory";
 import { listKnownGoodSnapshotsWithPaths, type KnownGoodSnapshotEntry } from "../core/kintsugi/knownGood";
 import { restoreKnownGood } from "../core/knownGood";
@@ -165,7 +165,7 @@ export async function rollbackKnownGood(ctx: RouterContext, input?: unknown): Pr
             after,
             riskLevel,
             blastRadius: ["kintsugi-policy"],
-        });
+        }).catch(policyChangeRefused);
 
         await recordFailure(ctx.repoRoot, {
             ...makeMfr({

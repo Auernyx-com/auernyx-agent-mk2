@@ -95,3 +95,10 @@ export function isPathProtected(repoRoot: string, candidatePath: string, protect
     }
     return false;
 }
+
+// For a capability whose first write is the policy change: refused because another
+// process changed the policy or holds its lock, so nothing was written.
+export function policyChangeRefused(err: unknown): never {
+    const refused = err instanceof Error && /^kintsugi_policy_(changed|lock_timeout)/.test(err.message);
+    throw refused ? beforeAnyChange(err) : err;
+}

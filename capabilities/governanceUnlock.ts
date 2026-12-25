@@ -88,10 +88,8 @@ export async function governanceUnlock(ctx: RouterContext, _input?: unknown): Pr
     // Policy first: if the Kintsugi write fails, the lock is left untouched.
     if (replacePolicy) {
         // The Feneris scan is refused in FAILED_CLOSED and would find nothing after
-        // the repair, so what was wrong goes in the infraction log here.
+        // the repair, so what was wrong is read here and logged once repaired.
         const infraction = policyProblem ? checkKintsugiPolicy(ctx.repoRoot, checks.timestamp, policyProblem) : null;
-        if (infraction) appendInfraction(ctx.repoRoot, infraction);
-
         const recorded = policyProblem ? await lastRecordedPolicy(ctx.repoRoot) : policy;
         const after = { ...recorded, riskTolerance: "WITHIN_TOLERANCE" as const };
         // A change record must show a change, so when the policy in force already
@@ -107,6 +105,7 @@ export async function governanceUnlock(ctx: RouterContext, _input?: unknown): Pr
             riskLevel: "ELEVATED",
             blastRadius: ["kintsugi-policy"],
         });
+        if (infraction) appendInfraction(ctx.repoRoot, infraction);
         ctx.ledger?.append(ctx.sessionId, "governance.unlock.failed_closed_exit", {
             from: policy.riskTolerance,
             to: "WITHIN_TOLERANCE",

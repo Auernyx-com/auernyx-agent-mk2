@@ -1,5 +1,5 @@
 import type { RouterContext } from "../core/router";
-import { beforeAnyChange, GovernanceRefusalError } from "../core/governanceRefusal";
+import { beforeAnyChange, policyChangeRefused, GovernanceRefusalError } from "../core/governanceRefusal";
 import { getKintsugiPolicy, isRiskToleranceFailClosed, policyHash, recordHumanApprovedPolicyChange, verifyKintsugiIntegrity } from "../core/kintsugi/memory";
 
 type Suggestion = {
@@ -147,7 +147,7 @@ export async function proposeFixes(ctx: RouterContext, input?: unknown): Promise
             after,
             riskLevel,
             blastRadius: ["kintsugi-policy"],
-        });
+        }).catch(policyChangeRefused);
 
         ctx.ledger?.append(ctx.sessionId, "proposeFixes.applied", { applied: picked.id, patch: picked.patch, riskLevel });
 

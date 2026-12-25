@@ -755,6 +755,7 @@ function withPolicyLock<T>(repoRoot: string, fn: () => T): T {
                 removeQuietly(takeover);
                 continue;
             }
+            if (isStale(takeover)) removeQuietly(takeover); // a crash during a takeover
         }
         if (Date.now() > deadline) {
             throw new Error(`kintsugi_policy_lock_timeout: another process is changing the policy. If none is running, delete ${lockPath}*`);
