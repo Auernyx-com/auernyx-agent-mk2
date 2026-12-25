@@ -121,6 +121,14 @@ function WaitForDaemonReady([string]$healthUrl) {
       break
     }
     catch {
+      # Invoke-WebRequest throws on a 503, but /health answers 503 when the
+      # daemon is running and needs attention. That is up, not failed.
+      # No answer at all leaves Response empty, so the status is 0.
+      if ([int]$_.Exception.Response.StatusCode -eq 503) {
+        Log "[WARN] Daemon is running but reports a problem in this repo (503): $($_.ErrorDetails.Message)"
+        $ready = $true
+        break
+      }
       Start-Sleep -Milliseconds 250
     }
   }
