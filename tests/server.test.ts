@@ -10,6 +10,7 @@ import {
   httpPostJson,
   validApproval,
 } from "./helpers/testDaemon";
+import { infractionStorePath } from "../core/feneris";
 
 // startDaemon() registers its own process-level exit/SIGINT/SIGTERM cleanup
 // listeners with no companion API to remove them — reasonable for its real
@@ -132,6 +133,40 @@ test("/health reports 200/WITHIN_TOLERANCE across the board once genesis is seal
       branch: "WITHIN_TOLERANCE",
       leaf: "WITHIN_TOLERANCE",
     });
+  } finally {
+    daemon.close();
+  }
+});
+
+test("/health reports a damaged infraction log as OUT_OF_TOLERANCE, with the reason in /health/detail only", async () => {
+  const repoRoot = makeServerRepoRoot();
+  const daemon = await startTestDaemon(repoRoot, { writeEnabled: true });
+  try {
+    const log = infractionStorePath(repoRoot);
+    fs.mkdirSync(path.dirname(log), { recursive: true });
+    fs.writeFileSync(log, '{"infraction_id":"inf-1","status":"open","severity":"critical"}\n{"infraction_id":"inf');
+
+    const r = await httpRequest(daemon.port, "GET", "/health");
+    assert.equal(r.status, 503);
+    assert.deepEqual(r.json, {
+      ok: false,
+      tree: {
+        root: "WITHIN_TOLERANCE",
+        trunk: "WITHIN_TOLERANCE",
+        branch: "OUT_OF_TOLERANCE",
+        leaf: "OUT_OF_TOLERANCE",
+      },
+    });
+
+    const detail = await httpRequest(daemon.port, "GET", "/health/detail");
+    assert.equal(detail.status, 503);
+    const { branch, leaf } = (detail.json as any).tree;
+    assert.match(branch.infraction_log_problem, /damaged at line 2/);
+    assert.equal(branch.critical_error_infractions, null);
+    assert.equal(leaf.warn_info_infractions, null);
+
+    // The daemon is unhealthy, not gone: it still answers.
+    assert.equal((await httpPostJson(daemon.port, "/run", { intent: "ping" })).status, 200);
   } finally {
     daemon.close();
   }

@@ -429,7 +429,19 @@ Commands:
 
 ### GET /health
 Returns:
-- `{ "ok": true }`
+- `200` with `"ok": true` when all four levels are `WITHIN_TOLERANCE`, otherwise `503` with `"ok": false`
+- `{ "ok": <bool>, "tree": { "root": "...", "trunk": "...", "branch": "...", "leaf": "..." } }`, each `WITHIN_TOLERANCE` or `OUT_OF_TOLERANCE`
+
+Notes:
+- A `503` with this body means the daemon is running but needs attention, not that it is missing.
+- A damaged infraction log puts `branch` and `leaf` `OUT_OF_TOLERANCE`.
+
+### GET /health/detail
+Returns:
+- The same status codes and levels, with the reasons for each level. With a damaged infraction log, the infraction counts are `null` (unknown) and `branch.infraction_log_problem` says what is wrong.
+
+Headers:
+- `x-auernyx-secret: <shared secret>` (required if a daemon secret is configured)
 
 ### GET /ledger
 Purpose:

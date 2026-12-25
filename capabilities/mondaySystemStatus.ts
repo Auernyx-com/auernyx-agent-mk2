@@ -9,6 +9,7 @@ import {
     formatJudgmentForHuman,
     getTrulyOpenInfractions
 } from "../core/monday";
+import { infractionLogProblem } from "../core/feneris";
 import { readGovernanceLock } from "../core/governanceLock";
 import { readJudgment } from "../core/provenance";
 
@@ -20,10 +21,14 @@ export async function mondaySystemStatus(ctx: RouterContext, _input?: unknown): 
     // own comment for why this isn't just readOpenInfractions directly.
     const openInfractions = getTrulyOpenInfractions(ctx.repoRoot);
 
+    // A damaged log reads as empty; never report that as "System is clear".
+    const logProblem = infractionLogProblem(ctx.repoRoot);
+
     const alerts: string[] = [];
     if (judgment?.active) alerts.push("OBSIDIAN_JUDGMENT");
     if (lock.locked) alerts.push("GOVERNANCE_LOCK");
-    if (openInfractions.length > 0) alerts.push(`OPEN_INFRACTIONS(${openInfractions.length})`);
+    if (logProblem) alerts.push("INFRACTION_LOG_UNREADABLE");
+    else if (openInfractions.length > 0) alerts.push(`OPEN_INFRACTIONS(${openInfractions.length})`);
 
     const sections: Record<string, unknown> = {
         monday: persona.member,
@@ -39,10 +44,10 @@ export async function mondaySystemStatus(ctx: RouterContext, _input?: unknown): 
         ? { active: true, reason: lock.reason ?? "(no reason recorded)", human_readable: formatGovernanceLockForHuman(lock, ctx.repoRoot) }
         : { active: false };
 
-    sections["open_infractions"] = {
-        count: openInfractions.length,
-        ids: openInfractions.map(i => i.infraction_id)
-    };
+    // count is null, not 0: with a damaged log the real number is unknown.
+    sections["open_infractions"] = logProblem
+        ? { count: null, ids: [], problem: `${logProblem} Infractions may be open.` }
+        : { count: openInfractions.length, ids: openInfractions.map(i => i.infraction_id) };
 
     sections["message"] = alerts.length === 0
         ? `${persona.member}: System is clear. No active judgment, no active lock, no open infractions.`
