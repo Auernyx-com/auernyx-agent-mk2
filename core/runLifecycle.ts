@@ -62,6 +62,9 @@ type RunLifecycleArgs = {
     evidence?: EvidenceInput[];
     // The client's id for this request, saved in the receipt before any step.
     requestId?: string;
+    // Only the plan is wanted (/plan): nothing runs, so nothing goes in the ledger
+    // unless the plan itself is refused.
+    planOnly?: boolean;
 };
 
 // What the run had done, kept outside executeRun so a receipt failure can say so.
@@ -81,10 +84,9 @@ const RECEIPT_STOP = "receipt_stop";
 // goes into the audit ledger.
 export async function runLifecycle(args: RunLifecycleArgs): Promise<RunLifecycleResult> {
     const result = await runWithReceipt(args);
-    // Asking for the plan with no approvals (/plan) runs nothing, so it is not a run;
-    // a broken receipt already has its own entry.
-    const planOnly = !args.approval && args.stepApprovals?.length === 0 && !args.executeStepId && (result.ok || Boolean(result.missingStepIds));
-    if (planOnly || result.receiptFailure) return result;
+    const planGiven = args.planOnly && (result.ok || Boolean(result.missingStepIds));
+    // A broken receipt already has its own entry.
+    if (planGiven || result.receiptFailure) return result;
     return recordInLedger(args, result.ok ? "lifecycle.run" : "lifecycle.refused", {
         intent: args.intent,
         capability: result.capability,

@@ -1522,6 +1522,7 @@ function startLockedDaemon(repoRoot: string, instance: { release: () => void }) 
                     input: body.input,
                     // No approvals: force plan-only response.
                     stepApprovals: [],
+                    planOnly: true,
                     evidence: Array.isArray(body.evidence) ? (body.evidence as any) : undefined,
                 });
 

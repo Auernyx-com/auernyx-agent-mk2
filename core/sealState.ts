@@ -26,7 +26,19 @@ export function hasBeenSealed(repoRoot: string): boolean {
 // Sealing starts the audit ledger, so a sealed install without one (or with an
 // empty one) has lost it.
 export function auditLedgerLost(repoRoot: string): boolean {
-    return auditLedgerTrace(path.join(repoRoot, "logs", "ledger.ndjson")) === undefined && hasBeenSealed(repoRoot);
+    return !auditLedgerHasEntries(repoRoot) && hasBeenSealed(repoRoot);
+}
+
+// Blank lines are not entries. A file that can't be read counts as having some:
+// it is there, and its own check reports it.
+export function auditLedgerHasEntries(repoRoot: string): boolean {
+    const p = path.join(repoRoot, "logs", "ledger.ndjson");
+    try {
+        const { size } = fs.statSync(p);
+        return size > 0 && (size > 4096 || fs.readFileSync(p, "utf8").trim() !== "");
+    } catch (e) {
+        return !isAbsent(e);
+    }
 }
 
 function genesisWasLogged(auditPath: string): boolean {

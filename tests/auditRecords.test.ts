@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import * as fs from "fs";
 import * as path from "path";
-import { spawnSync } from "child_process";
+import { execFile, spawnSync } from "child_process";
+import { promisify } from "util";
 import { baselinePost } from "../capabilities/baselinePost";
 import { governanceSelfTest } from "../capabilities/governanceSelfTest";
 import { governanceUnlock } from "../capabilities/governanceUnlock";
@@ -14,6 +15,7 @@ import { governanceLockPath, readGovernanceLock } from "../core/governanceLock";
 import { verifyLedgerIntegrity } from "../core/integrity";
 import { getKintsugiPolicy, recordRefusal, verifyKintsugiIntegrity } from "../core/kintsugi/memory";
 import { Ledger } from "../core/ledger";
+import { withFileLock } from "../core/fileLock";
 import { dispositionLogProblem, getTrulyOpenInfractions, recordHilDisposition } from "../core/monday";
 import { appendProvenanceAudit, ensureGenesisRecord } from "../core/provenance";
 import { runLifecycle } from "../core/runLifecycle";
@@ -80,7 +82,7 @@ test("a deleted ledger on a sealed install: locked, said so, and unlock records 
 });
 
 test("unlock works as the very first command after the ledger was deleted or emptied", async () => {
-  for (const lose of [(p: string) => fs.rmSync(p), (p: string) => fs.writeFileSync(p, "")]) {
+  for (const lose of [(p: string) => fs.rmSync(p), (p: string) => fs.writeFileSync(p, ""), (p: string) => fs.writeFileSync(p, "\n")]) {
     const root = sealedRepo();
     lose(ledgerFile(root));
     assert.equal(readGovernanceLock(root).locked, true);
@@ -133,16 +135,19 @@ test("/step and /run both put runs and refusals in the ledger, once each; /plan 
   const root = makeGitRepoRoot(["baselinePre", "memoryCheck"]);
   const daemon = await startTestDaemon(root, { writeEnabled: true });
   try {
+    const bare = await httpPostJson(daemon.port, "/run", { intent: "memory", stepApprovals: [] });
+    assert.equal(bare.status, 422);
+    assert.deepEqual(events(root).splice(0), ["lifecycle.refused"], "an empty approval list on /run is still a refusal");
     const plan = ((await httpPostJson(daemon.port, "/plan", { intent: "baseline pre" })).json as any).result.plan;
-    assert.deepEqual(events(root), []);
+    assert.deepEqual(events(root), ["lifecycle.refused"]);
     const approval = { ...validApproval, identity: "Test Approver", confirm: "APPLY", apply: true };
     const stepId = plan.steps[0].id;
     const refused = await httpPostJson(daemon.port, "/step", { intent: "baseline pre", stepId, approval: { ...approval, identity: "Someone" } });
     assert.equal(refused.status, 422);
-    assert.deepEqual(events(root), ["lifecycle.refused"]);
+    assert.deepEqual(events(root), ["lifecycle.refused", "lifecycle.refused"]);
     const ran = await httpPostJson(daemon.port, "/run", { intent: "memory", approval });
     assert.equal(ran.status, 200, JSON.stringify(ran.json));
-    assert.deepEqual(events(root), ["lifecycle.refused", "lifecycle.run"]);
+    assert.deepEqual(events(root), ["lifecycle.refused", "lifecycle.refused", "lifecycle.run"]);
     const step = await httpPostJson(daemon.port, "/step", { intent: "memory", stepId: "step-1", approval, requestId: "r-1" });
     assert.equal(step.status, 200, JSON.stringify(step.json));
     const last = readLines(ledgerFile(root)).pop();
@@ -463,4 +468,124 @@ test("a provenance entry that can't be written is reported by the memory check a
   } finally {
     daemon.close();
   }
+});
+
+// ─── Found in review ────────────────────────────────────────────────────────
+
+test("a stale lock that can't be deleted ends in a timeout, not an endless loop", () => {
+  const lock = path.join(sealedRepo(), "x.lock");
+  fs.mkdirSync(path.join(lock, "in-the-way"), { recursive: true }); // rm without recursive fails on it
+  fs.utimesSync(lock, new Date(0), new Date(0));
+  assert.throws(() => withFileLock(lock, () => "ran", { waitMs: 100, timeoutMessage: "gave up" }), /gave up/);
+});
+
+test("a second loss locks again, also when the ledger was restarted before", async () => {
+  const root = sealedRepo();
+  fs.rmSync(ledgerFile(root));
+  assert.equal((await unlock(root)).ok, true);
+  const daemon = new Ledger(root);
+  daemon.append("d", "one");
+  const lines = fs.readFileSync(ledgerFile(root), "utf8").trim().split("\n");
+  fs.writeFileSync(ledgerFile(root), lines[0] + "\n"); // still starts with ledger.restarted
+  daemon.append("d", "two");
+  assert.equal(readGovernanceLock(root).locked, true);
+});
+
+test("a chain tip lost again after an accepted loss is noticed again", async () => {
+  const root = sealedRepo();
+  for (let i = 0; i < 3; i++) await refusal(root);
+  fs.rmSync(tipFile(root));
+  assert.equal((await unlock(root, (await unlock(root)).confirm)).ok, true);
+  await refusal(root);
+  fs.rmSync(newest(root));
+  fs.rmSync(tipFile(root));
+  assert.equal((await verifyKintsugiIntegrity(root)).ok, false);
+});
+
+test("all records and the tip deleted are noticed, also without any policy change", async () => {
+  const root = sealedRepo();
+  await refusal(root);
+  fs.rmSync(path.dirname(recordsDir(root)), { recursive: true });
+  assert.match((await verifyKintsugiIntegrity(root)).warnings.join(), /All Kintsugi records are missing/);
+  assert.equal((await unlock(root, (await unlock(root)).confirm)).ok, true);
+  assert.equal((await verifyKintsugiIntegrity(root)).ok, true);
+});
+
+test("a failed write doesn't erase the sign that the chain tip was missing", async (t) => {
+  const root = sealedRepo();
+  for (let i = 0; i < 3; i++) await refusal(root);
+  fs.rmSync(newest(root));
+  fs.rmSync(tipFile(root));
+  const write = fs.writeFileSync;
+  t.mock.method(require("fs"), "writeFileSync", (p: any, d: any, o: any) => {
+    if (String(p).includes(`records${path.sep}2`)) throw new Error("ENOSPC");
+    write(p, d, o);
+  });
+  await assert.rejects(() => refusal(root), /ENOSPC/);
+  t.mock.restoreAll();
+  assert.equal((await verifyKintsugiIntegrity(root)).ok, false);
+});
+
+test("a loss accepted while the policy could not be reset still needs the reset", async (t) => {
+  const root = sealedRepo();
+  await raiseTolerance(root);
+  await refusal(root);
+  fs.rmSync(newest(root));
+  const { confirm } = await unlock(root);
+  const rename = fs.renameSync;
+  t.mock.method(require("fs"), "renameSync", (a: any, b: any) => {
+    if (String(b).endsWith("active.policy.json")) throw new Error("EPERM");
+    rename(a, b);
+  });
+  await assert.rejects(() => unlock(root, confirm), /EPERM/);
+  t.mock.restoreAll();
+  assert.equal((await verifyKintsugiIntegrity(root)).ok, false);
+  assert.equal((await unlock(root, undefined, { approval: { ...typed, confirm: undefined } })).error, "HIL_REQUIRED");
+  assert.equal((await unlock(root)).ok, true);
+  assert.equal(getKintsugiPolicy(root).riskTolerance, "WITHIN_TOLERANCE");
+  assert.equal((await verifyKintsugiIntegrity(root)).ok, true);
+});
+
+test("an old provenance log with a broken first line doesn't stop the check", async () => {
+  const root = sealedRepo();
+  fs.writeFileSync(provenanceLog(root), '{"ts":"2026\n{"ts":"x","kind":"genesis.created"}\n');
+  appendProvenanceAudit(root, { kind: "new" });
+  assert.equal((await logState(root)).ok, true);
+});
+
+test("incomplete receipts found one at a time still add up to an error", () => {
+  const root = sealedRepo();
+  const severities = [1, 2, 3].map((i) => {
+    fs.mkdirSync(path.join(root, ".auernyx", "receipts", `${1000 + i}-aaaaaaaaaaaa`), { recursive: true });
+    return runSentinelScan(root, "s", { writeEnabled: true }).infractions.find((x) => x.rule_id === "FENERIS.RECEIPT.INCOMPLETE")?.severity;
+  });
+  assert.deepEqual(severities, ["warn", "warn", "error"]);
+});
+
+test("a decision whose rationale is not text is refused, not saved as a damaged line", async () => {
+  const root = sealedRepo();
+  appendInfraction(root, infraction("A"));
+  const r = (await mondayInfractionReview(ctx(root), { dispositions: [{ infraction_id: "A", decision: "closed", rationale: 42 }] })) as any;
+  assert.equal(r.dispositions_written, 0);
+  assert.equal(dispositionLogProblem(root), undefined);
+});
+
+test("two processes at once: a first start never locks itself, and a check never sees a loss", async () => {
+  const dist = path.join(__dirname, "..");
+  const node = (code: string, root: string) => promisify(execFile)(process.execPath, ["-e", code, root]);
+  for (let i = 0; i < 5; i++) {
+    const root = makeServerRepoRoot();
+    await Promise.all([1, 2, 3].map(() => node(`require(${JSON.stringify(dist)} + "/core/server.js").createCore(process.argv[1])`, root)));
+    assert.equal(readGovernanceLock(root).locked, false, readGovernanceLock(root).reason);
+  }
+  const root = sealedRepo();
+  const writing = node(`const m = require(${JSON.stringify(dist)} + "/core/kintsugi/memory.js"); (async () => { for (let i = 0; i < 150; i++)
+    await m.recordRefusal(process.argv[1], { system: "t", requested_action: "a", refusal_reason: "HIL_REQUIRED", policy_refs: [], risk_level: "LOW", what_would_be_required: "x" }); })()`, root);
+  let done = false;
+  void writing.finally(() => (done = true));
+  while (!done) {
+    assert.deepEqual((await verifyKintsugiIntegrity(root)).warnings, []);
+    await new Promise((r) => setImmediate(r));
+  }
+  await writing;
 });

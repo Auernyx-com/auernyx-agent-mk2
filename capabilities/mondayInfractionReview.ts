@@ -104,6 +104,10 @@ export async function mondayInfractionReview(ctx: RouterContext, input?: unknown
             invalid.push(`${d.infraction_id}: invalid decision "${d.decision}"`);
             continue;
         }
+        if (d.rationale !== undefined && typeof d.rationale !== "string") {
+            invalid.push(`${d.infraction_id}: rationale must be text`);
+            continue;
+        }
         if (!openIds.has(d.infraction_id)) {
             invalid.push(`${d.infraction_id}: not found in open infractions`);
             continue;

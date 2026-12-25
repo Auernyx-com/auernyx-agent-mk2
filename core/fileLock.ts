@@ -21,10 +21,9 @@ export function withFileLock<T>(lockPath: string, fn: () => T, options: { waitMs
             if (createLock(takeover, token)) {
                 if (isStale(lockPath)) removeQuietly(lockPath);
                 removeQuietly(takeover);
-                continue;
-            }
-            if (isStale(takeover)) removeQuietly(takeover); // a crash during a takeover
+            } else if (isStale(takeover)) removeQuietly(takeover); // a crash during a takeover
         }
+        // Also after a takeover: a lock that can't be deleted must not spin forever.
         if (Date.now() > deadline) throw new LockTimeoutError(options.timeoutMessage);
         sleepSync(15);
     }

@@ -3,7 +3,7 @@ import * as path from "path";
 import { sha256Hex, stableStringify } from "./crypto";
 import { LockTimeoutError, withFileLock } from "./fileLock";
 import { tripGovernanceLock } from "./governanceLock";
-import { auditLedgerLost, hasBeenSealed } from "./sealState";
+import { auditLedgerHasEntries, auditLedgerLost, hasBeenSealed } from "./sealState";
 
 export interface LedgerEntry {
     ts: string;
@@ -30,6 +30,8 @@ export class Ledger {
     private lastStart = 0;
     private readonly writeEnabled: boolean;
     private readonly lockPath: string;
+    // First entry of the file this process last used, to know a file someone else started.
+    private firstHash: string | undefined;
     private readonly lockWaitMs: number | undefined;
 
     constructor(private readonly repoRoot: string, options?: { writeEnabled?: boolean; lockWaitMs?: number }) {
@@ -44,6 +46,7 @@ export class Ledger {
         const tail = this.readTail();
         this.lastHash = tail?.hash;
         this.lastStart = tail?.start ?? 0;
+        this.firstHash = this.readFirst()?.hash;
     }
 
     private readTail(): { hash: string; start: number } | undefined {
@@ -76,12 +79,19 @@ export class Ledger {
         return fs.readFileSync(this.ledgerPath, "utf8").includes(mark);
     }
 
-    private lossAlreadyRecorded(): boolean {
+    private readFirst(): Partial<LedgerEntry> | undefined {
         try {
-            return JSON.parse(fs.readFileSync(this.ledgerPath, "utf8").split("\n")[0]).event === "ledger.restarted";
+            return JSON.parse(fs.readFileSync(this.ledgerPath, "utf8").trimStart().split("\n")[0]) ?? undefined;
         } catch {
-            return false;
+            return undefined;
         }
+    }
+
+    // Did another process start this file and say so? A restart this process had
+    // already seen is an older loss, not this one.
+    private lossAlreadyRecorded(): boolean {
+        const first = this.readFirst();
+        return first?.event === "ledger.restarted" && first.hash !== this.firstHash;
     }
 
     // Call with the lock held. A full disk can cut the line short; a partial
@@ -122,7 +132,7 @@ export class Ledger {
                 const add = (event: string, data: unknown) =>
                     entries.push(computeEntry(event, data, entries.length ? entries[entries.length - 1].hash : prevHash));
 
-                const missing = !fs.existsSync(this.ledgerPath) || fs.statSync(this.ledgerPath).size === 0;
+                const missing = !auditLedgerHasEntries(this.repoRoot);
                 const lost = missing ? this.lastHash !== undefined || hasBeenSealed(this.repoRoot) : !this.lastEntryStillThere();
                 const prevHash = missing ? undefined : this.readTail()?.hash ?? this.lastHash;
                 // "ledger.created" is sealing itself, which starts the file.
@@ -138,6 +148,8 @@ export class Ledger {
                 this.appendLines(entries.map((e) => JSON.stringify(e) + "\n").join(""));
                 const entry = entries[entries.length - 1];
                 this.lastHash = entry.hash;
+                if (missing) this.firstHash = entries[0].hash;
+                else if (lost || !this.firstHash) this.firstHash = this.readFirst()?.hash;
                 return entry;
             }, { waitMs: this.lockWaitMs, timeoutMessage: "could not acquire lock within timeout" });
         } catch (err) {
@@ -160,8 +172,7 @@ export class Ledger {
 
 // Sealing calls this, so that a missing ledger on a sealed install is a lost one.
 export function createLedgerIfMissing(repoRoot: string): void {
-    const p = path.join(repoRoot, "logs", "ledger.ndjson");
-    if (fs.existsSync(p) && fs.statSync(p).size > 0) return;
+    if (auditLedgerHasEntries(repoRoot)) return;
     if (new Ledger(repoRoot).append("seal", "ledger.created").persisted === false) throw new Error("the audit ledger could not be created");
 }
 

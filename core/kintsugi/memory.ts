@@ -422,14 +422,29 @@ export async function verifyKintsugiIntegrity(
 const problemsHash = (problems: string[]) => sha256Hex(stableStringify([...problems].sort()));
 
 // problems: what is wrong and nobody has accepted. notes: said, but not wrong.
-function findRecordProblems(repoRoot: string): { problems: string[]; notes: string[]; records: KintsugiLedgerRecord[] } {
+function findRecordProblems(repoRoot: string): ReturnType<typeof readRecordProblems> {
+    // Another process may be saving a record or a policy change right now, which can
+    // look like a loss. A real one reads the same twice.
+    let found = readRecordProblems(repoRoot);
+    for (let i = 0; i < 10 && found.problems.length; i++) {
+        sleepSync(20);
+        const again = readRecordProblems(repoRoot);
+        const same = problemsHash(again.problems) === problemsHash(found.problems);
+        found = again;
+        if (same) break;
+    }
+    return found;
+}
+
+function readRecordProblems(repoRoot: string): { problems: string[]; notes: string[]; records: KintsugiLedgerRecord[] } {
     const { records, problems: unreadable } = readRecords(repoRoot);
     const chain = validateLedgerChain(records);
-    const found = [...unreadable, ...chainTipProblems(repoRoot, records), ...chain.warnings, ...validatePolicySnapshots(repoRoot, records)];
+    const found = [...unreadable, ...tipWasMissing(records), ...chain.warnings, ...validatePolicySnapshots(repoRoot, records)];
 
     const losses = acceptedLosses(records);
     const accepted = new Set(losses.flatMap((r) => r.accepted_problems ?? []));
-    const problems = found.filter((p) => !accepted.has(p));
+    // Accepting writes a new tip, so what is wrong with the tip now is always new.
+    const problems = [...chainTipProblems(repoRoot, records), ...found.filter((p) => !accepted.has(p))];
     return {
         problems,
         notes: [
@@ -491,11 +506,19 @@ function recordIntact(rec: KintsugiLedgerRecord): boolean {
     return rec.record_hash === sha256Hex(stableStringify({ ...rec, record_hash: undefined }));
 }
 
-function chainTipProblems(repoRoot: string, records: KintsugiLedgerRecord[]): string[] {
-    const tip = readChainTip(path.join(repoRoot, LEDGER_RECORDS_DIR));
-    const out = records
+function tipWasMissing(records: KintsugiLedgerRecord[]): string[] {
+    return records
         .filter((r) => r.chain_tip_was_missing)
         .map((r) => `The chain tip was missing when record ${ledgerRecordId(r)} was written, so records before it may be lost`);
+}
+
+// Outside the ledger folder: says there were records, should that folder be emptied.
+const recordsStartedPath = (repoRoot: string) => path.join(repoRoot, KINTSUGI_DIR, "records-started");
+
+function chainTipProblems(repoRoot: string, records: KintsugiLedgerRecord[]): string[] {
+    const tip = readChainTip(path.join(repoRoot, LEDGER_RECORDS_DIR));
+    const out: string[] = [];
+    if (tip.state === "missing" && !records.length && fs.existsSync(recordsStartedPath(repoRoot))) out.push("All Kintsugi records are missing");
     if (tip.state === "damaged") out.push("The Kintsugi chain tip file is damaged");
     // One record without a tip can be a crash on the very first write.
     if (tip.state === "missing" && records.length > 1) out.push("The Kintsugi chain tip file is missing");
@@ -678,7 +701,11 @@ function writeRecord(base: string, record: KintsugiLedgerRecord, prevHash: strin
     if (fs.existsSync(filePath)) throw new Error(`Ledger collision: ${fileName}`);
 
     const tipPath = chainTipPath(base);
-    if (prevHash) writeWhole(tipPath, JSON.stringify({ lastRecordHash: prevHash, pending: recordHash }) + "\n");
+    const tip = readChainTip(base);
+    const tipBefore = fs.existsSync(tipPath) ? fs.readFileSync(tipPath, "utf8") : undefined;
+    // Not over a missing or damaged tip: that is the only sign of a loss until this
+    // record, which says so, is saved.
+    if (prevHash && tip.state === "ok") writeWhole(tipPath, JSON.stringify({ lastRecordHash: prevHash, pending: recordHash }) + "\n");
     writeWhole(filePath, stableStringify(withChain) + "\n");
     try {
         writeWhole(tipPath, JSON.stringify({ lastRecordHash: recordHash }) + "\n");
@@ -686,9 +713,15 @@ function writeRecord(base: string, record: KintsugiLedgerRecord, prevHash: strin
     } catch (e) {
         // The caller is told it failed, so it must not count.
         fs.rmSync(filePath, { force: true });
-        if (prevHash) writeWhole(tipPath, JSON.stringify({ lastRecordHash: prevHash }) + "\n");
+        if (tipBefore !== undefined) writeWhole(tipPath, tipBefore);
         else fs.rmSync(tipPath, { force: true });
         throw e;
+    }
+    const started = path.join(base, "..", "..", "records-started");
+    try {
+        if (!fs.existsSync(started)) fs.writeFileSync(started, `${withChain.timestamp}\n`);
+    } catch {
+        // The record is saved; the next one tries again.
     }
     return withChain;
 }
@@ -1102,6 +1135,12 @@ function lastPolicyChange(records: KintsugiLedgerRecord[]): KintsugiRecord | und
 function findActivePolicyProblem(repoRoot: string, records: KintsugiLedgerRecord[]): string | undefined {
     const reading = readKintsugiPolicy(repoRoot);
     if (reading.problem) return reading.problem.detail;
+    // Accepting a loss and resetting the policy are two writes. Until the second one
+    // is on record too, a looser policy must not stay in force.
+    const restart = newestAcceptedLoss(records);
+    if (restart && !segmentFrom(records, restart).some(isPolicyChange)) {
+        return "Lost Kintsugi records were accepted, but the policy was not put back to WITHIN_TOLERANCE yet";
+    }
     const approved = lastPolicyChange(records)?.policy_after_hash;
     if (!approved || reading.activeHash === approved || policyHash(reading.policy) === approved) return undefined;
     return "The active Kintsugi policy does not match the last approved policy change";

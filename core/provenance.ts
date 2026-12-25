@@ -493,16 +493,29 @@ export function checkProvenanceAudit(repoRoot: string): { problem?: string; note
         if (!entry?.hash || entry.hash !== auditEntryHash(entry) || entry.prevHash !== prev || entry.coversOldLines !== covers) return damaged(i);
         prev = entry.hash;
     }
+    if (firstChained > 0) return {}; // the first line is an old one, already covered
     const first = JSON.parse(lines[0]) as AuditEntry;
     return first.kind === "audit.restarted" ? { note: `The provenance audit log was lost and started again at ${first.ts}.` } : {};
 }
 
+// Sealing writes several files. Between the first and the last, a second process
+// would take the missing ones for deleted, so it waits.
 export function ensureGenesisRecord(repoRoot: string, options?: { writeEnabled?: boolean }): { created: boolean } {
     const writeEnabled = options?.writeEnabled ?? (process.env.AUERNYX_WRITE_ENABLED === "1");
-    const p = genesisPath(repoRoot);
+    const lock = path.join(provenanceDir(repoRoot), "sealing.lock");
+    if (!writeEnabled || (fs.existsSync(genesisPath(repoRoot)) && !fs.existsSync(lock))) return { created: false };
+    try {
+        ensureDir(path.dirname(lock));
+        return withFileLock(lock, () => sealIfNew(repoRoot), { timeoutMessage: "another process is still sealing this install" });
+    } catch (e) {
+        appendProvenanceAudit(repoRoot, { kind: "genesis.create_failed", data: { error: e instanceof Error ? e.message : String(e) } });
+        return { created: false };
+    }
+}
 
+function sealIfNew(repoRoot: string): { created: boolean } {
+    const p = genesisPath(repoRoot);
     if (fs.existsSync(p)) return { created: false };
-    if (!writeEnabled) return { created: false };
 
     // Already sealed once: a missing genesis is a deletion, not a fresh start.
     // Never re-seal silently; Judgment stays active (verifyProvenance reports
