@@ -4,6 +4,7 @@ import * as path from "path";
 import { createHash, randomUUID } from "crypto";
 import { REASONS_VERSION, type RefusalReasonCode } from "./reasons";
 import { loadConfig } from "../config";
+import { isLockHeld } from "../ledger";
 import { hasBeenSealed } from "../sealState";
 
 export type FailureType = "logic" | "data" | "execution" | "governance";
@@ -183,7 +184,8 @@ function readPolicyOnce(repoRoot: string): PolicyReading {
         return closed({
             code: "not_recorded",
             detail: `The newest Kintsugi policy snapshot is damaged (${POLICY_HISTORY_DIR}/${history.damagedFile}). ` +
-                "governanceUnlock can't pass until it is restored from a backup, or moved out of the history folder and kept as evidence",
+                "Restore it from a backup. Without one, move it out of the history folder and keep it as evidence: " +
+                "governanceUnlock then works, unless the file came from an approved policy change",
         }, active);
     }
     if (!history.newest || policyHash(history.newest) !== policyHash(active as KintsugiPolicy)) {
@@ -321,6 +323,8 @@ export async function recordHumanApprovedPolicyChange(
         reason: string;
         before: KintsugiPolicy;
         after: KintsugiPolicy;
+        // The policy being replaced, when the record names another one as before.
+        inForce?: KintsugiPolicy;
         riskLevel: "CONTROLLED" | "ELEVATED" | "CRITICAL";
         blastRadius: string[];
     }
@@ -338,7 +342,7 @@ export async function recordHumanApprovedPolicyChange(
         approvedBy,
         riskLevel: params.riskLevel,
         blastRadius: params.blastRadius,
-    });
+    }, params.inForce ?? params.before);
 
     await recordFailure(repoRoot, {
         ...makeMfr({
@@ -467,10 +471,11 @@ export async function snapshotPolicyAndActivate(
         approvedBy: string;
         riskLevel: "CONTROLLED" | "ELEVATED" | "CRITICAL";
         blastRadius: string[];
-    }
+    },
+    replaces: KintsugiPolicy = getKintsugiPolicy(repoRoot)
 ): Promise<{ snapshotPath: string; hash: string }> {
     await ensurePolicyInitialized(repoRoot);
-    return writePolicySnapshotAndActivate(repoRoot, policy, meta);
+    return writePolicySnapshotAndActivate(repoRoot, policy, meta, replaces);
 }
 
 // Read-prev-then-write-new must be atomic, or two calls racing (e.g. a
@@ -720,7 +725,7 @@ export function initializePolicyIfNew(repoRoot: string): void {
         approvedBy: "policy:kintsugi",
         riskLevel: "CONTROLLED",
         blastRadius: ["kintsugi-policy"],
-    });
+    }, DEFAULT_POLICY);
 }
 
 // The newest file name marks the active policy, so names must keep rising even
@@ -737,25 +742,65 @@ function nextSnapshotTime(repoRoot: string): Date {
 // older than 10 seconds was left by a crash and is taken over.
 function withPolicyLock<T>(repoRoot: string, fn: () => T): T {
     const lockPath = path.join(repoRoot, POLICY_DIR, ".policy.lock");
+    const token = randomUUID();
     fs.mkdirSync(path.dirname(lockPath), { recursive: true });
     const deadline = Date.now() + 15_000;
-    for (;;) {
-        try {
-            fs.closeSync(fs.openSync(lockPath, "wx"));
-            break;
-        } catch (e) {
-            const code = (e as NodeJS.ErrnoException).code;
-            if (code !== "EEXIST" && code !== "EPERM") throw e; // EPERM: Windows, while it is being deleted
-            const heldSince = fs.statSync(lockPath, { throwIfNoEntry: false })?.mtimeMs;
-            if (heldSince !== undefined && Math.abs(Date.now() - heldSince) > 10_000) fs.rmSync(lockPath, { force: true });
-            else if (Date.now() > deadline) throw new Error("kintsugi_policy_lock_timeout: another process is changing the policy");
-            else sleepSync(15);
+    while (!createLock(lockPath, token)) {
+        if (isStale(lockPath)) {
+            // Only whoever holds the takeover file may remove a stale lock, and it
+            // looks again first: the lock may be someone's fresh one by now.
+            const takeover = `${lockPath}.takeover`;
+            if (createLock(takeover, token)) {
+                if (isStale(lockPath)) removeQuietly(lockPath);
+                removeQuietly(takeover);
+                continue;
+            }
         }
+        if (Date.now() > deadline) {
+            throw new Error(`kintsugi_policy_lock_timeout: another process is changing the policy. If none is running, delete ${lockPath}*`);
+        }
+        sleepSync(15);
     }
     try {
         return fn();
     } finally {
-        fs.rmSync(lockPath, { force: true });
+        // Never fails a change that is already in place; a leftover goes stale.
+        if (readQuietly(lockPath) === token) removeQuietly(lockPath);
+    }
+}
+
+// False if someone else has it. Any other error is thrown at once.
+function createLock(p: string, token: string): boolean {
+    try {
+        fs.writeFileSync(p, token, { flag: "wx" });
+        return true;
+    } catch (e) {
+        if (isLockHeld(e)) return false;
+        throw e;
+    }
+}
+
+function isStale(p: string): boolean {
+    try {
+        return Math.abs(Date.now() - fs.statSync(p).mtimeMs) > 10_000;
+    } catch {
+        return false;
+    }
+}
+
+function readQuietly(p: string): string | undefined {
+    try {
+        return fs.readFileSync(p, "utf8");
+    } catch {
+        return undefined;
+    }
+}
+
+function removeQuietly(p: string): void {
+    try {
+        fs.rmSync(p, { force: true });
+    } catch {
+        // ignore
     }
 }
 
@@ -763,8 +808,20 @@ function sleepSync(ms: number): void {
     Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 }
 
-function writePolicySnapshotAndActivate(...args: Parameters<typeof writePolicyFiles>): ReturnType<typeof writePolicyFiles> {
-    return withPolicyLock(args[0], () => writePolicyFiles(...args));
+// replaces: the policy the caller started from. If another process changed it in
+// the meantime, writing would silently undo that change (FAILED_CLOSED included).
+function writePolicySnapshotAndActivate(
+    repoRoot: string,
+    policy: KintsugiPolicy,
+    meta: Parameters<typeof writePolicyFiles>[2],
+    replaces: KintsugiPolicy
+): ReturnType<typeof writePolicyFiles> {
+    return withPolicyLock(repoRoot, () => {
+        if (policyHash(getKintsugiPolicy(repoRoot)) !== policyHash(replaces)) {
+            throw new Error("kintsugi_policy_changed: another process changed the policy meanwhile; nothing was changed here, try again");
+        }
+        return writePolicyFiles(repoRoot, policy, meta);
+    });
 }
 
 function writePolicyFiles(

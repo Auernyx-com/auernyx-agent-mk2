@@ -37,7 +37,7 @@ export async function baselinePre(ctx: RouterContext, input?: unknown): Promise<
         approvedBy,
         riskLevel: "CONTROLLED",
         blastRadius: ["kintsugi-policy"],
-    });
+    }, policy);
 
     const kintsugiEntry = await recordKnownGoodSnapshot(ctx.repoRoot, {
         policySnapshotPath: snap.snapshotPath,

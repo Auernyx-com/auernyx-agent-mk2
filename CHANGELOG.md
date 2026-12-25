@@ -33,6 +33,11 @@ unlock with `--allow-dirty`.
   says why.
 - **Module registry:** a damaged one is reported by `/health`, onboarding and the
   Tier 2 review instead of reading as "no modules".
+- **Two processes at once:** policy changes wait for each other, and one based on a
+  policy that has changed since is refused (`kintsugi_policy_changed`): try again.
+- **Audit ledger deleted while the daemon runs:** the new one starts its own chain
+  with a `ledger.restarted` entry naming the last hash of the lost one.
+- **Infraction decisions:** `/health` reports a damaged decision log.
 - **Config:** `governance.riskTolerance` is removed; it never did anything. `memory`
   says so if a config still has it. `proposeFixes` has a new `enter-failed-closed`.
 - **`tools/smoke-topdown.ps1`** stops with a failure on a locked repo. It used to

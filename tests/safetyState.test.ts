@@ -17,7 +17,8 @@ import { proposeFixes } from "../capabilities/proposeFixes";
 import { readOpenInfractions, runSentinelScan } from "../core/feneris";
 import { gitStatusPorcelain } from "../core/git";
 import { governanceLockPath, readGovernanceLock, writeGovernanceLock } from "../core/governanceLock";
-import { getKintsugiPolicy, recordRefusal, verifyKintsugiIntegrity } from "../core/kintsugi/memory";
+import { getKintsugiPolicy, recordRefusal, snapshotPolicyAndActivate, verifyKintsugiIntegrity } from "../core/kintsugi/memory";
+import { Ledger } from "../core/ledger";
 import { createPolicy } from "../core/policy";
 import { ensureGenesisRecord } from "../core/provenance";
 import { createRouter } from "../core/router";
@@ -284,16 +285,66 @@ test("a policy change whose active file can't be replaced leaves the old policy 
   assert.equal(fs.readdirSync(historyDir(root)).length, 1);
 });
 
-test("policy changes from several processes at once leave the policy readable", async () => {
+test("policy changes from several processes at once: none is undone, a stale lock included", async () => {
   const root = sealedRepo();
+  const lock = path.join(path.dirname(activePolicyPath(root)), ".policy.lock");
+  fs.writeFileSync(lock, "crashed");
+  fs.utimesSync(lock, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
   const memory = path.join(__dirname, "..", "core", "kintsugi", "memory.js");
-  const code = `const m = require(${JSON.stringify(memory)}); (async () => { for (let i = 0; i < 15; i++)
-    await m.snapshotPolicyAndActivate(process.argv[1], { ...m.getKintsugiPolicy(process.argv[1]), riskTolerance: "WITHIN_TOLERANCE", rollbackMaxDepth: Number(process.argv[2]) * 100 + i },
-      { suggestionId: "t", reason: "t", approvedBy: "t", riskLevel: "CONTROLLED", blastRadius: [] }); })();`;
-  await Promise.all([1, 2, 3, 4].map((n) => promisify(execFile)(process.execPath, ["-e", code, root, String(n)])));
-  assert.equal(fs.readdirSync(historyDir(root)).length, 61);
+  // Each adds 1 to the same setting 15 times, trying again when told it changed.
+  const code = `const m = require(${JSON.stringify(memory)}); (async () => { for (let done = 0; done < 15;) {
+    const p = m.getKintsugiPolicy(process.argv[1]);
+    try { await m.snapshotPolicyAndActivate(process.argv[1], { ...p, rollbackMaxDepth: p.rollbackMaxDepth + 1 },
+      { suggestionId: "t", reason: "t", approvedBy: "t", riskLevel: "CONTROLLED", blastRadius: [] }, p); done++; }
+    catch (e) { if (!/kintsugi_policy_changed/.test(e.message)) throw e; } } })();`;
+  const before = getKintsugiPolicy(root).rollbackMaxDepth;
+  await Promise.all([1, 2, 3, 4].map(() => promisify(execFile)(process.execPath, ["-e", code, root])));
+  assert.equal(getKintsugiPolicy(root).rollbackMaxDepth, before + 60);
   assert.equal(await runCap(root, "scanRepo"), "ran");
+  assert.deepEqual(fs.readdirSync(path.dirname(lock)).sort(), ["active.policy.json", "history"]);
 });
+
+test("a change based on an old policy can't undo FAILED_CLOSED", async () => {
+  const root = sealedRepo();
+  const old = getKintsugiPolicy(root);
+  await approvedChange(root, "enter-failed-closed");
+  const meta = { suggestionId: "t", reason: "t", approvedBy: "t", riskLevel: "CONTROLLED" as const, blastRadius: [] };
+  await assert.rejects(() => snapshotPolicyAndActivate(root, old, meta, old), /kintsugi_policy_changed/);
+  assert.equal(getKintsugiPolicy(root).riskTolerance, "FAILED_CLOSED");
+});
+
+test("logs/ deleted while a daemon runs: the ledger restarts, says so, and unlock keeps working", async () => {
+  const root = sealedRepo();
+  const ledger = new Ledger(root, { writeEnabled: true });
+  ledger.append("s", "before");
+  fs.rmSync(path.join(root, "logs"), { recursive: true });
+  for (let i = 0; i < 2; i++) {
+    assert.equal(((await governanceUnlock({ ...ctx(root), ledger })) as any).ok, true);
+    ledger.append("s", "after");
+    writeGovernanceLock(root, { locked: true, reason: "again" });
+  }
+  assert.match(fs.readFileSync(path.join(root, "logs", "ledger.ndjson"), "utf8").split("\n")[0], /ledger\.restarted.*lostLedgerLastHash/);
+});
+
+test("a damaged decision log is reported by /health and never stops the daemon", async () => {
+  const root = sealedRepo();
+  breakPolicy["edited by hand"](root);
+  await governanceUnlock(ctx(root));
+  const [{ infraction_id }] = readOpenInfractions(root);
+  await mondayInfractionReview(ctx(root), { dispositions: [{ infraction_id, decision: "closed", rationale: "test" }] });
+  const log = findFile(root, "dispositions.ndjson");
+  fs.appendFileSync(log, 'null\n{"half');
+  await withHealth(root, async (health) => {
+    const { branch } = (await health()).tree;
+    assert.equal(branch.tolerance, "OUT_OF_TOLERANCE");
+    assert.match(branch.decision_log_problem, /damaged at line 2, 3/);
+    assert.equal(branch.critical_error_infractions, 0, "the intact decision still counts");
+  });
+});
+
+function findFile(dir: string, name: string): string {
+  return path.join(dir, (fs.readdirSync(dir, { recursive: true }) as string[]).find((f) => path.basename(f) === name)!);
+}
 
 test("a policy lock left by a crash is taken over", async () => {
   const root = sealedRepo();
@@ -317,7 +368,7 @@ test("a damaged newest snapshot: the refusal names the file, and moving it out l
   await baselinePre(ctx(root));
   const newest = fs.readdirSync(historyDir(root)).sort().pop()!;
   fs.writeFileSync(path.join(historyDir(root), newest), "garbage");
-  await assert.rejects(() => runCap(root, "scanRepo"), new RegExp(`snapshot is damaged .*${newest}.*moved out`));
+  await assert.rejects(() => runCap(root, "scanRepo"), new RegExp(`snapshot is damaged .*${newest}.*move it out`));
   assert.equal(((await governanceUnlock(ctx(root))) as any).ok, false);
   fs.renameSync(path.join(historyDir(root), newest), path.join(root, "evidence.json"));
   assert.equal(((await governanceUnlock(ctx(root))) as any).ok ?? true, true);

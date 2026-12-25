@@ -211,17 +211,38 @@ export function recordHilDisposition(
     return record;
 }
 
+// Damaged lines are left out, so their infractions stay open.
 export function readDispositions(repoRoot: string): HilDispositionRecord[] {
+    return loadDispositions(repoRoot).records;
+}
+
+// What is wrong with the decision log, or undefined if it reads fine.
+export function dispositionLogProblem(repoRoot: string): string | undefined {
+    return loadDispositions(repoRoot).problem;
+}
+
+function loadDispositions(repoRoot: string): { records: HilDispositionRecord[]; problem?: string } {
     const p = dispositionStorePath(repoRoot);
-    if (!fs.existsSync(p)) return [];
+    if (!fs.existsSync(p)) return { records: [] };
+    let lines: string[];
     try {
-        return fs.readFileSync(p, "utf8")
-            .split("\n")
-            .filter(Boolean)
-            .map(line => JSON.parse(line) as HilDispositionRecord);
-    } catch {
-        return [];
+        lines = fs.readFileSync(p, "utf8").split("\n");
+    } catch (e) {
+        return { records: [], problem: `The infraction decision log could not be read (${e instanceof Error ? e.message : String(e)}).` };
     }
+    const records: HilDispositionRecord[] = [];
+    const damaged: number[] = [];
+    lines.forEach((line, i) => {
+        if (!line) return;
+        try {
+            const entry = JSON.parse(line);
+            if (typeof entry?.infraction_id === "string") return void records.push(entry);
+        } catch {
+            // counted below
+        }
+        damaged.push(i + 1);
+    });
+    return { records, ...(damaged.length ? { problem: `The infraction decision log is damaged at line ${damaged.join(", ")} (${p}). Decisions on those lines don't count.` } : {}) };
 }
 
 // ─── Reconciled open infractions ──────────────────────────────────────────────

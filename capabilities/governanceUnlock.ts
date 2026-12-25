@@ -102,6 +102,7 @@ export async function governanceUnlock(ctx: RouterContext, _input?: unknown): Pr
             reason: (policyProblem ? `${policyProblem}. Last recorded policy put back at WITHIN_TOLERANCE` : "Leave FAILED_CLOSED") +
                 ": typed APPLY given, audit ledger and every self-test check passed (governanceUnlock)",
             before,
+            inForce: policy,
             after,
             riskLevel: "ELEVATED",
             blastRadius: ["kintsugi-policy"],

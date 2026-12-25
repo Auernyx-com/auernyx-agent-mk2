@@ -49,7 +49,7 @@ import { configuredDaemonSecret, loadOrCreateDaemonSecret } from "./daemonSecret
 import { checkRequestSource } from "./requestSource";
 import { readGovernanceLock } from "./governanceLock";
 import { infractionLogProblem } from "./feneris";
-import { getTrulyOpenInfractions } from "./monday";
+import { dispositionLogProblem, getTrulyOpenInfractions } from "./monday";
 import { getModuleHealthStatus, moduleRegistryProblem } from "./moduleRegistry";
 
 export function daemonLockPathForRepo(repoRoot: string): string {
@@ -967,7 +967,7 @@ interface TreeHealth {
     detail: {
         root: { judgment_active: boolean };
         trunk: { locked: boolean; reason?: string; risk_tolerance: unknown; policy_problem?: string };
-        branch: { critical_error_infractions: number | null; infraction_log_problem?: string; kintsugi_ok: boolean; modules: ModuleHealthEntry[]; module_registry_problem?: string };
+        branch: { critical_error_infractions: number | null; infraction_log_problem?: string; decision_log_problem?: string; kintsugi_ok: boolean; modules: ModuleHealthEntry[]; module_registry_problem?: string };
         leaf: { warn_info_infractions: number | null };
     };
 }
@@ -978,6 +978,7 @@ async function computeTreeHealth(repoRoot: string): Promise<TreeHealth> {
     const openInfractions = getTrulyOpenInfractions(repoRoot); // reviewed ones no longer count
     // A damaged log reads as empty. Both counts are then unknown (null), not 0.
     const logProblem = infractionLogProblem(repoRoot);
+    const decisionProblem = dispositionLogProblem(repoRoot);
     const kintsugi = await verifyKintsugiIntegrity(repoRoot, { initializePolicy: false });
 
     // FAILED_CLOSED refuses the same commands as the lock, so the trunk shows both.
@@ -1000,12 +1001,12 @@ async function computeTreeHealth(repoRoot: string): Promise<TreeHealth> {
     return {
         root:   judgment                  ? "OUT_OF_TOLERANCE" : "WITHIN_TOLERANCE",
         trunk:  closed                    ? "OUT_OF_TOLERANCE" : "WITHIN_TOLERANCE",
-        branch: (logProblem || registryProblem || criticalErrorCount > 0 || !kintsugi.ok || unreachableCount > 0) ? "OUT_OF_TOLERANCE" : "WITHIN_TOLERANCE",
+        branch: (logProblem || decisionProblem || registryProblem || criticalErrorCount > 0 || !kintsugi.ok || unreachableCount > 0) ? "OUT_OF_TOLERANCE" : "WITHIN_TOLERANCE",
         leaf:   (logProblem || warnInfoCount > 0) ? "OUT_OF_TOLERANCE" : "WITHIN_TOLERANCE",
         detail: {
             root:   { judgment_active: judgment !== null },
             trunk:  { locked: lock.locked, ...(lock.reason ? { reason: lock.reason } : {}), risk_tolerance: policy.riskTolerance ?? null, ...(policyProblem ? { policy_problem: policyProblem.detail } : {}) },
-            branch: { critical_error_infractions: logProblem ? null : criticalErrorCount, ...(logProblem ? { infraction_log_problem: logProblem } : {}), kintsugi_ok: kintsugi.ok, modules: moduleHealth, ...(registryProblem ? { module_registry_problem: registryProblem } : {}) },
+            branch: { critical_error_infractions: logProblem ? null : criticalErrorCount, ...(logProblem ? { infraction_log_problem: logProblem } : {}), ...(decisionProblem ? { decision_log_problem: decisionProblem } : {}), kintsugi_ok: kintsugi.ok, modules: moduleHealth, ...(registryProblem ? { module_registry_problem: registryProblem } : {}) },
             leaf:   { warn_info_infractions: logProblem ? null : warnInfoCount }
         }
     };
