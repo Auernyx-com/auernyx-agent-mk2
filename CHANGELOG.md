@@ -11,7 +11,8 @@ the approver identity or the rollback acknowledgement.
   all read-only is approved automatically, as in the CLI, with that reason in the
   receipt. Any other plan is shown first (command, repo, steps, risk, how to undo
   it), then needs a typed reason and, for Apply commands, the approver identity.
-  Changed on purpose: a local scan no longer asks.
+  Changed on purpose: a local scan no longer asks. `feneris` still does: it is
+  marked read-only but can add to the infraction log.
 - A daemon started for another repo used to run the command there while VS Code
   reported success. Now nothing runs and both repos are named. If the daemon
   stops or changes while the person is approving, nothing runs. In these cases
@@ -22,6 +23,7 @@ the approver identity or the rollback acknowledgement.
 - High-risk plans need APPLY typed in full; their audit record says it was.
 - Apply refuses a write whose details VS Code can't pass on (which snapshot,
   which suggestion) and points to the CLI. It would have ignored the details.
+  `search doc` is refused the same way, preview included.
   Apply works for `baseline pre`, `governance self-test`, `governance unlock` and
   `skjoldr export baseline`.
 - "CHECK THE RECEIPT" and daemon refusals have an Open Receipt button, and a

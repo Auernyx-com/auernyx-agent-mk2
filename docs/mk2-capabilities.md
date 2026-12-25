@@ -414,7 +414,7 @@ The VS Code extension acts as a thin wrapper:
 - It attempts to call the daemon first.
 - If the daemon isn’t running, it falls back to local execution. A daemon that is reached but slow never triggers a local run.
 - If the daemon was started for another repo, nothing runs. A read-only command offers "Run locally".
-- Read-only plans are approved automatically. Any other plan is shown first (command, repo, steps, risk, how to undo it), then needs a reason and, for Apply commands, the approver identity.
+- Read-only plans are approved automatically, except `feneris`, which can add to the infraction log. Any other plan is shown first (command, repo, steps, risk, how to undo it), then needs a reason and, for Apply commands, the approver identity.
 
 Commands:
 - `Ask Auernyx`
@@ -514,14 +514,14 @@ If a capability is not allowlisted, the router will refuse to run it.
 
 Mk2 enforces a strict rule:
 
-- No capability executes without an approval, and nothing that can write executes unless a human explicitly approves it.
+- No capability executes without an approval, and no mutating capability (`readOnly: false`) executes unless a human explicitly approves it.
 
 How this is enforced:
 
 - The core router refuses to run mutating capabilities without an `approval` object.
 - The daemon returns `approval_required` if approval is missing.
 - The CLI and VS Code clients prompt the user for approval (and a required reason) and then re-run with the approval attached.
-- Exception in both clients: a read-only command is not prompted for. The client attaches an approval whose reason is `read-only auto-approved`, so the receipt shows nobody was asked.
+- Exception in both clients: a read-only command is not prompted for (VS Code still asks for `feneris`, which can add to the infraction log; the CLI does not). The client attaches an approval whose reason is `read-only auto-approved`, so the receipt shows nobody was asked.
 
 Notes:
 

@@ -12,7 +12,7 @@ import { makeGitRepoRoot, startTestDaemon, TestDaemon } from "./helpers/testDaem
 
 process.setMaxListeners(200);
 
-const CAPS = ["scanRepo", "baselinePre", "governanceUnlock", "rollbackKnownGood", "skjoldrFirewallRestoreBaseline", "searchDocPreview", "searchDocApply"];
+const CAPS = ["scanRepo", "baselinePre", "fenerisPrep", "governanceUnlock", "rollbackKnownGood", "skjoldrFirewallRestoreBaseline", "searchDocPreview", "searchDocApply"];
 const APPLY = "auernyx.askApply";
 const ASK = "auernyx.ask";
 const TYPED = ["baseline pre", "a reason", "Test Approver"];
@@ -125,11 +125,14 @@ for (const via of ["daemon", "local"] as const) {
     }
   });
 
-  test(`${via}: a plan that starts read-only but then writes still asks`, async () => {
-    const root = makeRepo();
-    const r = await vscode(root, daemonFor(root), { user: { command: ASK, inputs: ["search doc apply"], onApprove: () => undefined } });
-    assert.match(r.approvals[0], /step-1: searchDocPreview \(READ_ONLY\)\nstep-2: searchDocApply \(CONTROLLED_WRITE\)/);
-    assert.equal(ran(root).length, 0);
+  test(`${via}: Feneris prep still asks, because it can write to the infraction log`, async () => {
+    for (const [command, onApprove, count] of [["auernyx.fenerisPrep", () => undefined, 0], ["auernyx.fenerisPrepApply", undefined, 1]] as const) {
+      const root = makeRepo();
+      const r = await vscode(root, daemonFor(root), { user: { command, inputs: ["a reason"], onApprove } });
+      assert.match(r.approvals[0], /may add entries to the Feneris infraction log/);
+      assert.equal(ran(root).length, count);
+      assert.deepEqual(r.infos, count ? ["Auernyx: Ran fenerisPrep."] : []);
+    }
   });
 
   test(`${via}: a step that ran but reported a failure is not shown as a success`, async () => {
@@ -157,10 +160,15 @@ for (const via of ["daemon", "local"] as const) {
     assert.ok(r.dialogs[0].includes(outputs[0].error));
   });
 
-  test(`${via}: Apply refuses a write whose details VS Code can't pass on, before asking`, async () => {
-    for (const intent of ["rollback restore KGS-1", "skjoldr restore baseline --snapshot x.json", "search doc apply"]) {
+  test(`${via}: a command whose details VS Code can't pass on is refused before asking`, async () => {
+    for (const [command, intent] of [
+      [APPLY, "rollback restore KGS-1"],
+      [APPLY, "skjoldr restore baseline --snapshot x.json"],
+      [APPLY, "search doc apply"],
+      [ASK, "search doc preview"],
+    ]) {
       const root = makeRepo();
-      const r = await vscode(root, daemonFor(root), { user: { command: APPLY, inputs: [intent, ...TYPED.slice(1)] } });
+      const r = await vscode(root, daemonFor(root), { user: { command, inputs: [intent, ...TYPED.slice(1)] } });
       assert.match(r.dialogs[0], /needs_cli[\s\S]*Nothing ran/);
       assert.deepEqual(r.approvals, []);
       assert.equal(ran(root).length, 0);

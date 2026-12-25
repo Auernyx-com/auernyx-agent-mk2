@@ -96,8 +96,10 @@ const WRITES_WITHOUT_DETAILS: ReadonlySet<CapabilityName> = new Set<CapabilityNa
 ]);
 const NEEDS_CLI = "needs_cli";
 
-function needsCli(plan: Plan): boolean {
-    return plan.steps.some((s) => s.type !== "READ_ONLY" && !WRITES_WITHOUT_DETAILS.has(s.tool.name));
+function needsCli(plan: Plan, apply: boolean): boolean {
+    return plan.steps.some((s) =>
+        s.tool.name === "searchDocPreview" // can't even preview without a document
+        || (apply && s.type !== "READ_ONLY" && !WRITES_WITHOUT_DETAILS.has(s.tool.name)));
 }
 
 // A step can finish and still report failure in its own output.
@@ -131,11 +133,16 @@ async function getPlanApproval(
     plan: Plan,
     options: { repoRoot: string; via: "daemon" | "local"; apply: boolean }
 ): Promise<PlanApproval | null> {
-    if (isReadOnlyPlan(plan)) return createHumanApproval("read-only auto-approved");
+    const readOnly = isReadOnlyPlan(plan);
+    // Read-only in the policy, but it logs what it finds when writes are enabled.
+    const logsFindings = plan.steps.some((s) => s.tool.name === "fenerisPrep");
+    if (readOnly && !logsFindings) return createHumanApproval("read-only auto-approved");
 
-    const { apply } = options;
+    const apply = options.apply && !readOnly;
     const detail = [
-        apply ? "This will make changes." : "Preview only: nothing will be changed.",
+        apply ? "This will make changes."
+            : logsFindings ? "This may add entries to the Feneris infraction log."
+            : "Preview only: nothing will be changed.",
         "",
         `Command: ${plan.intent}`,
         `Repo: ${options.repoRoot}`,
@@ -148,7 +155,7 @@ async function getPlanApproval(
 
     // A modal box adds its own Cancel button.
     const pick = await vscode.window.showWarningMessage(
-        apply ? "Approve these changes?" : "Approve this preview?",
+        apply ? "Approve these changes?" : readOnly ? "Approve this command?" : "Approve this preview?",
         { modal: true, detail },
         "Approve"
     );
@@ -156,7 +163,7 @@ async function getPlanApproval(
 
     const reason = await vscode.window.showInputBox({
         prompt: `Reason for approving ${plan.steps.map((s) => s.tool.name).join(", ")}`,
-        placeHolder: apply ? "Why are you allowing this change?" : "Why are you running this preview?",
+        placeHolder: apply ? "Why are you allowing this change?" : "Why are you running this?",
         ignoreFocusOut: true,
         validateInput: (v) => (v.trim().length > 0 ? null : "Reason is required")
     });
@@ -429,7 +436,7 @@ export async function activate(context: vscode.ExtensionContext) {
                         reason: `The daemon works on ${daemonRepoRoot ?? "an unknown repo"}, but VS Code has ${root} open. Nothing ran.`
                     };
                 } else {
-                    if (apply && needsCli(daemonPlan)) return await refuseNeedsCli();
+                    if (needsCli(daemonPlan, apply)) return await refuseNeedsCli();
                     const approval = await getPlanApproval(daemonPlan, { repoRoot: root, via: "daemon", apply });
                     if (!approval) return await notApproved();
                     daemon = await tryRunViaDaemon(
@@ -485,7 +492,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 return;
             }
 
-            if (apply && needsCli(localPlan)) return await refuseNeedsCli();
+            if (needsCli(localPlan, apply)) return await refuseNeedsCli();
             const approval = await getPlanApproval(localPlan, { repoRoot: root, via: "local", apply });
             if (!approval) return await notApproved();
 
