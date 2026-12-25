@@ -52,6 +52,15 @@ export async function proposeFixes(ctx: RouterContext, input?: unknown): Promise
         });
     }
 
+    if (!isFailClosed(policy.riskTolerance)) {
+        suggestions.push({
+            id: "enter-failed-closed",
+            label: "Set riskTolerance to FAILED_CLOSED",
+            detail: "Refuses everything except the recovery commands (tightening). The way out is governanceUnlock with typed APPLY.",
+            patch: { riskTolerance: "FAILED_CLOSED" },
+        });
+    }
+
     if (policy.confirmArtifactWrites) {
         suggestions.push({
             id: "disable-confirmArtifactWrites",

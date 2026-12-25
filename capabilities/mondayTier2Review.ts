@@ -8,7 +8,7 @@ import type { CapabilityName } from "../core/policy";
 import { getCapabilityMeta } from "../core/policy";
 import { loadMondayPersona } from "../core/monday";
 import { getKintsugiPolicy, isRiskToleranceFailClosed } from "../core/kintsugi/memory";
-import { getModuleTier2Descriptors, type ModuleTier2Descriptor } from "../core/moduleRegistry";
+import { getModuleTier2Descriptors, moduleRegistryProblem, type ModuleTier2Descriptor } from "../core/moduleRegistry";
 
 // Core descriptors are hardcoded and cannot be overridden by registry entries.
 // This prevents a malicious or misconfigured registry from lying to humans about
@@ -51,12 +51,17 @@ export async function mondayTier2Review(ctx: RouterContext, input?: unknown): Pr
         ...CORE_TIER2_DESCRIPTORS
     };
 
+    // With a damaged registry, a module's own description of what it does is missing.
+    const registryProblem = moduleRegistryProblem(ctx.repoRoot);
+    const registryNote = registryProblem ? { module_registry_problem: registryProblem } : {};
+
     if (!capabilityName) {
         return {
             monday: persona.member,
             status: "capability_required",
             message: `${persona.member}: Provide the capability name you want reviewed. Submit with { "capability": "<name>" }.`,
-            tier2_capabilities: Object.keys(allDescriptors)
+            tier2_capabilities: Object.keys(allDescriptors),
+            ...registryNote
         };
     }
 
@@ -96,6 +101,8 @@ export async function mondayTier2Review(ctx: RouterContext, input?: unknown): Pr
         descriptor?.consequence ?? "Review the capability documentation before proceeding.",
     ];
 
+    if (registryProblem) lines.push(``, `WARNING — ${registryProblem}`);
+
     if (!isControlled) {
         // Names the value actually found (it used to hard-code
         // WITHIN_TOLERANCE). A fail-closed policy can't be raised by
@@ -131,6 +138,7 @@ export async function mondayTier2Review(ctx: RouterContext, input?: unknown): Pr
         tier: meta.tier,
         irreversible: descriptor?.irreversible ?? null,
         risk_tolerance: kintsugiPolicy.riskTolerance,
+        ...registryNote,
         human_readable: lines.join("\n")
     };
 }

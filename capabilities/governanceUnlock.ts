@@ -2,7 +2,7 @@ import type { RouterContext } from "../core/router";
 import { verifyLedgerIntegrity } from "../core/integrity";
 import { readGovernanceLock, writeGovernanceLock } from "../core/governanceLock";
 import { runSelfTestChecks } from "../core/selfTestChecks";
-import { getKintsugiPolicy, isRiskToleranceFailClosed, recordHumanApprovedPolicyChange } from "../core/kintsugi/memory";
+import { isRiskToleranceFailClosed, lastRecordedPolicy, policyHash, readKintsugiPolicy, recordHumanApprovedPolicyChange, verifyKintsugiIntegrity } from "../core/kintsugi/memory";
 
 export async function governanceUnlock(ctx: RouterContext, _input?: unknown): Promise<unknown> {
     const current = readGovernanceLock(ctx.repoRoot);
@@ -11,16 +11,23 @@ export async function governanceUnlock(ctx: RouterContext, _input?: unknown): Pr
     // (Justin's decision, 2026-11-27), including an unknown riskTolerance
     // value, which counts as FAILED_CLOSED. Leaving it drops only to
     // WITHIN_TOLERANCE, never to CONTROLLED.
-    const policy = getKintsugiPolicy(ctx.repoRoot);
+    const { policy, problem } = readKintsugiPolicy(ctx.repoRoot);
     const failClosed = isRiskToleranceFailClosed(policy.riskTolerance);
 
-    if (!current.locked && !failClosed) return { ok: true, alreadyUnlocked: true };
+    // An active policy that is damaged, missing, or not the last approved one
+    // would fail the self-test checks below for good, so unlock also repairs it:
+    // the last recorded policy goes back, at WITHIN_TOLERANCE.
+    const policyProblem = problem?.detail
+        ?? (await verifyKintsugiIntegrity(ctx.repoRoot, { initializePolicy: false })).activePolicyProblem;
+    const replacePolicy = failClosed || policyProblem !== undefined;
+
+    if (!current.locked && !replacePolicy) return { ok: true, alreadyUnlocked: true };
 
     // Leaving FAILED_CLOSED loosens the Kintsugi policy, so it needs typed
     // APPLY like every other loosening change, on top of the router's
     // approval + approver identity. Checked first: without it nothing is
     // verified or written, and a lock held at the same time stays held too.
-    if (failClosed && ctx.approval?.confirm !== "APPLY") {
+    if (replacePolicy && ctx.approval?.confirm !== "APPLY") {
         ctx.ledger?.append(ctx.sessionId, "governance.unlock.refused", {
             reason: "HIL_REQUIRED",
             riskTolerance: policy.riskTolerance,
@@ -28,7 +35,10 @@ export async function governanceUnlock(ctx: RouterContext, _input?: unknown): Pr
         return {
             ok: false,
             error: "HIL_REQUIRED",
-            whatWouldBeRequired: "Leaving Kintsugi FAILED_CLOSED needs typed APPLY (approval.confirm=APPLY)",
+            whatWouldBeRequired: failClosed
+                ? "Leaving Kintsugi FAILED_CLOSED needs typed APPLY (approval.confirm=APPLY)"
+                : "Putting the last recorded Kintsugi policy back needs typed APPLY (approval.confirm=APPLY)",
+            ...(policyProblem ? { policyProblem } : {}),
             riskTolerance: policy.riskTolerance,
         };
     }
@@ -66,7 +76,7 @@ export async function governanceUnlock(ctx: RouterContext, _input?: unknown): Pr
     // Ghost deviation) live in the audit ledger, so unlock cleared every one
     // of them while the cause was still there. Re-run the self-test's own
     // checks and stay locked if any still fails.
-    const checks = await runSelfTestChecks(ctx);
+    const checks = await runSelfTestChecks(ctx, { replacingActivePolicy: replacePolicy });
     if (!checks.ok) {
         ctx.ledger?.append(ctx.sessionId, "governance.unlock.refused", {
             reason: "PRECONDITIONS_NOT_MET",
@@ -84,15 +94,20 @@ export async function governanceUnlock(ctx: RouterContext, _input?: unknown): Pr
         };
     }
 
-    const result: { ok: true; unlockedFrom?: string; riskTolerance?: { from: unknown; to: "WITHIN_TOLERANCE" } } = { ok: true };
+    const result: { ok: true; unlockedFrom?: string; riskTolerance?: { from: unknown; to: "WITHIN_TOLERANCE" }; policyRepaired?: string } = { ok: true };
 
     // Policy first: if the Kintsugi write fails, the lock is left untouched.
-    if (failClosed) {
-        const after = { ...policy, riskTolerance: "WITHIN_TOLERANCE" as const };
+    if (replacePolicy) {
+        const recorded = policyProblem ? await lastRecordedPolicy(ctx.repoRoot) : policy;
+        const after = { ...recorded, riskTolerance: "WITHIN_TOLERANCE" as const };
+        // A change record must show a change, so when the policy in force already
+        // equals the result, it says what the last recorded one was instead.
+        const before = policyHash(policy) === policyHash(after) ? recorded : policy;
         await recordHumanApprovedPolicyChange(ctx.repoRoot, {
             suggestionId: "governance-unlock:failed-closed-exit",
-            reason: "Leave FAILED_CLOSED: typed APPLY given, audit ledger and every self-test check passed (governanceUnlock)",
-            before: policy,
+            reason: (policyProblem ? `${policyProblem}. Last recorded policy put back at WITHIN_TOLERANCE` : "Leave FAILED_CLOSED") +
+                ": typed APPLY given, audit ledger and every self-test check passed (governanceUnlock)",
+            before,
             after,
             riskLevel: "ELEVATED",
             blastRadius: ["kintsugi-policy"],
@@ -100,8 +115,10 @@ export async function governanceUnlock(ctx: RouterContext, _input?: unknown): Pr
         ctx.ledger?.append(ctx.sessionId, "governance.unlock.failed_closed_exit", {
             from: policy.riskTolerance,
             to: "WITHIN_TOLERANCE",
+            ...(policyProblem ? { policyProblem } : {}),
         });
         result.riskTolerance = { from: policy.riskTolerance, to: "WITHIN_TOLERANCE" };
+        if (policyProblem) result.policyRepaired = policyProblem;
     }
 
     if (current.locked) {

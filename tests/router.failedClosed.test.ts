@@ -6,6 +6,7 @@ import * as path from "path";
 import { createRouter } from "../core/router";
 import { ensureGenesisRecord } from "../core/provenance";
 import { createPolicy } from "../core/policy";
+import { seedPolicy } from "./helpers/kintsugiPolicy";
 
 // 2026-11-27 Kintsugi fail-closed plan, step 3. The router's only use of
 // riskTolerance was the Tier 2 gate (`!== "CONTROLLED"`), so FAILED_CLOSED
@@ -27,11 +28,7 @@ function makeTempRepoRoot(riskTolerance?: unknown): string {
   );
   // A run seals the install before the router is asked; do the same here.
   assert.equal(ensureGenesisRecord(dir, { writeEnabled: true }).created, true);
-  if (riskTolerance !== undefined) {
-    const policyDir = path.join(dir, ".auernyx", "kintsugi", "policy");
-    fs.mkdirSync(policyDir, { recursive: true });
-    fs.writeFileSync(path.join(policyDir, "active.policy.json"), JSON.stringify({ riskTolerance }));
-  }
+  if (riskTolerance !== undefined) seedPolicy(dir, { riskTolerance });
   return dir;
 }
 

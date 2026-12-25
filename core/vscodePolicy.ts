@@ -24,7 +24,6 @@ export type VsCodePolicy = {
         never_commit_canon: boolean;
     };
     git_rules: {
-        require_repo_root_detection: boolean;
         capture_status_porcelain_pre: boolean;
         capture_status_porcelain_post: boolean;
         deny_history_rewrites: boolean;
@@ -57,7 +56,6 @@ export const DEFAULT_VSCODE_POLICY: VsCodePolicy = {
     canon_paths: [".canon/**", "var/canon/**"],
     canon_rules: { must_be_gitignored: true, never_commit_canon: true },
     git_rules: {
-        require_repo_root_detection: true,
         capture_status_porcelain_pre: true,
         capture_status_porcelain_post: true,
         deny_history_rewrites: true

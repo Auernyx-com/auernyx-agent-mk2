@@ -11,6 +11,7 @@ import {
   validApproval,
 } from "./helpers/testDaemon";
 import { infractionStorePath } from "../core/feneris";
+import { seedPolicy } from "./helpers/kintsugiPolicy";
 
 // startDaemon() registers its own process-level exit/SIGINT/SIGTERM cleanup
 // listeners with no companion API to remove them — reasonable for its real
@@ -334,10 +335,7 @@ test("/config hides a secret that sits in the policy it shows", async () => {
   const repoRoot = makeServerRepoRoot();
   const daemon = await startTestDaemon(repoRoot, { writeEnabled: true });
   try {
-    const policyFile = path.join(repoRoot, ".auernyx", "kintsugi", "policy", "active.policy.json");
-    fs.mkdirSync(path.dirname(policyFile), { recursive: true });
-    const policy = fs.existsSync(policyFile) ? JSON.parse(fs.readFileSync(policyFile, "utf8")) : {};
-    fs.writeFileSync(policyFile, JSON.stringify({ ...policy, webhookSecret: "hide-me" }));
+    seedPolicy(repoRoot, { webhookSecret: "hide-me" });
     const r = await httpRequest(daemon.port, "GET", "/config");
     assert.equal(r.status, 200);
     assert.ok(!r.bodyText.includes("hide-me"), "the secret value may not be in the answer");

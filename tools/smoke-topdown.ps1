@@ -85,14 +85,21 @@ function GetDaemonLockPath([string]$root) {
   return Join-Path $env:TEMP ("auernyx-mk2-daemon-$short.lock")
 }
 
-# Same reading as core/governanceLock.ts: no file is unlocked, a damaged one is locked.
+# Same reading as core/governanceLock.ts: locked unless the file says false. No file
+# is locked on a sealed install, unlocked otherwise.
 function IsGovernanceLocked([string]$root) {
   $path = Join-Path (Join-Path $root 'logs') 'governance.lock.json'
-  if (-not (Test-Path -LiteralPath $path)) { return $false }
+  if (-not (Test-Path -LiteralPath $path)) {
+    $seal = Join-Path (Join-Path $root '.auernyx') 'provenance'
+    foreach ($name in @('genesis.json', 'seals', 'sealed')) {
+      if (Test-Path -LiteralPath (Join-Path $seal $name)) { return $true }
+    }
+    return $false
+  }
   try {
     $lock = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
-    if ($null -eq $lock) { return $true }
-    return [bool]$lock.locked
+    if ($null -eq $lock -or $lock.locked -isnot [bool]) { return $true }
+    return $lock.locked
   }
   catch {
     return $true
@@ -239,6 +246,13 @@ $script:failedThisStep = $false
 $script:skipped = 0
 $script:approverIdentity = ''
 
+# Never test over an active lock, and never remove it: only governanceUnlock may.
+if (IsGovernanceLocked $repoRoot) {
+  Fail 'This repo is governance-locked, so nothing was tested and the lock was left alone. Run governanceUnlock first.'
+  Log "[SMOKE] FAIL (see $logPath)"
+  exit 2
+}
+
 try {
   RequireCommand 'node'
 
@@ -249,12 +263,6 @@ try {
       & npm run compile | Out-Null
       if ($LASTEXITCODE -ne 0) { throw "exit $LASTEXITCODE" }
     }
-  }
-
-  # Read this first: step 1 removes the governance lock file.
-  $wasLocked = IsGovernanceLocked $repoRoot
-  if ($wasLocked) {
-    Log '[WARN] This repo was governance-locked. Step 1 removes the lock file, so the apply step will be refused.'
   }
 
   # 1) Kill stale daemon + locks
@@ -276,7 +284,6 @@ try {
     KillDaemonOnPort 43117
 
     RemoveIfExists (Join-Path $repoRoot 'logs\\ledger.ndjson.lock')
-    RemoveIfExists (Join-Path $repoRoot 'logs\\governance.lock.json')
   }
 
   # 2) Start daemon read-only
@@ -315,17 +322,11 @@ try {
   }
 
   # The identity is a human approval: it is typed each run, never read from the config.
-  if (-not $wasLocked) {
-    TryStep 'Ask for approver identity' {
-      $script:approverIdentity = ([string](Read-Host 'Approver identity for baseline pre --apply (Enter to skip that step)')).Trim()
-    }
+  TryStep 'Ask for approver identity' {
+    $script:approverIdentity = ([string](Read-Host 'Approver identity for baseline pre --apply (Enter to skip that step)')).Trim()
   }
 
-  if ($wasLocked) {
-    Fail 'Run baseline pre with apply :: refused, this repo was governance-locked when the run started'
-    $script:failedThisStep = $false
-  }
-  elseif ($script:approverIdentity) {
+  if ($script:approverIdentity) {
     TryStep 'Run baseline pre with apply' {
       # Single quotes: RunCli's Invoke-Expression expands the variable, so the
       # typed text is passed as one argument and never parsed as code.

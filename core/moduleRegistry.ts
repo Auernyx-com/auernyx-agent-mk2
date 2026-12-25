@@ -56,14 +56,34 @@ export function moduleRegistryPath(repoRoot: string): string {
     return path.join(repoRoot, "config", "module-registry.json");
 }
 
-export function readModuleRegistry(repoRoot: string): ModuleRegistry {
+function loadRegistry(repoRoot: string): { registry: ModuleRegistry; problem?: string } {
     const p = moduleRegistryPath(repoRoot);
+    const damaged = (why: string) => ({
+        registry: EMPTY_REGISTRY,
+        problem: `The module registry is damaged: ${why} (${p}). The attached modules are unknown.`,
+    });
+    if (!fs.existsSync(p)) return { registry: EMPTY_REGISTRY };
+    let parsed: any;
     try {
-        if (!fs.existsSync(p)) return EMPTY_REGISTRY;
-        return JSON.parse(fs.readFileSync(p, "utf8")) as ModuleRegistry;
-    } catch {
-        return EMPTY_REGISTRY;
+        parsed = JSON.parse(fs.readFileSync(p, "utf8"));
+    } catch (e) {
+        return damaged(e instanceof Error ? e.message : String(e));
     }
+    if (!Array.isArray(parsed?.modules)) return damaged("it has no list of modules");
+    const bad = parsed.modules.findIndex((m: unknown) => !m || typeof m !== "object" || Array.isArray(m));
+    if (bad >= 0) return damaged(`entry ${bad + 1} in its list is not a module`);
+    return { registry: parsed as ModuleRegistry };
+}
+
+// A damaged registry reads as empty here, which looks the same as "no modules".
+// Whoever shows the result must also show moduleRegistryProblem.
+export function readModuleRegistry(repoRoot: string): ModuleRegistry {
+    return loadRegistry(repoRoot).registry;
+}
+
+// What is wrong with the registry, or undefined if it reads fine. No file means no modules.
+export function moduleRegistryProblem(repoRoot: string): string | undefined {
+    return loadRegistry(repoRoot).problem;
 }
 
 // ─── Consumers ────────────────────────────────────────────────────────────────

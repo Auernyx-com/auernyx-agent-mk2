@@ -8,6 +8,7 @@ import { appendInfraction, infractionStorePath } from "../core/feneris";
 import { getKintsugiPolicy } from "../core/kintsugi/memory";
 import { runVsCode } from "./helpers/fakeVsCode";
 import { httpRequest, makeGitRepoRoot, startTestDaemon, TestDaemon } from "./helpers/testDaemon";
+import { seedPolicy } from "./helpers/kintsugiPolicy";
 
 // With a daemon running, every normal VS Code command ended as REFUSED
 // (step_approval_required): the extension never sent an approval. Without one,
@@ -22,9 +23,7 @@ const TYPED = ["baseline pre", "a reason", "Test Approver"];
 
 function makeRepo(): string {
   const root = makeGitRepoRoot(CAPS);
-  const dir = path.join(root, ".auernyx", "kintsugi", "policy");
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, "active.policy.json"), JSON.stringify({ ...getKintsugiPolicy(root), riskTolerance: "CONTROLLED" }));
+  seedPolicy(root, { riskTolerance: "CONTROLLED" });
   return root;
 }
 

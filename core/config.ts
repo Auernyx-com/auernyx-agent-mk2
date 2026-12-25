@@ -59,19 +59,6 @@ export interface AuernyxConfig {
     };
 }
 
-export type RiskTolerance = "WITHIN_TOLERANCE" | "CONTROLLED" | "FAILED_CLOSED";
-
-// Missing = the default. Any of the three canonical states (case-insensitive)
-// passes through. Anything else is unknown, so it fails closed to the
-// STRICTEST state, never the loosest (it used to collapse FAILED_CLOSED and
-// garbage alike to WITHIN_TOLERANCE).
-function normalizeRiskTolerance(raw: unknown): RiskTolerance {
-    if (raw === undefined || raw === null) return DEFAULT_GOVERNANCE.riskTolerance;
-    const v = String(raw).trim().toUpperCase();
-    if (v === "WITHIN_TOLERANCE" || v === "CONTROLLED" || v === "FAILED_CLOSED") return v;
-    return "FAILED_CLOSED";
-}
-
 export interface RollbackPolicyConfig {
     allowRollback: boolean;
     rollbackWindowDays: number;
@@ -81,7 +68,6 @@ export interface RollbackPolicyConfig {
 
 export interface GovernanceConfig {
     approverIdentity: string;
-    riskTolerance: RiskTolerance;
     protectedPaths: string[];
     rollback: RollbackPolicyConfig;
 }
@@ -122,7 +108,6 @@ const DEFAULT_SKJOLDR: SkjoldrFirewallConfig = {
 const DEFAULT_GOVERNANCE: GovernanceConfig = {
     // Empty => no identity check enforced.
     approverIdentity: "",
-    riskTolerance: "WITHIN_TOLERANCE",
     // Paths are relative to repo root. Used by the guarded filesystem helpers.
     // These must stay in sync with the hard-coded PROTECTED_CONTAINS in kintsugi/protectedPaths.ts
     // so that both witnesses independently protect the same critical systems.
@@ -214,7 +199,6 @@ export function loadConfig(repoRoot: string): {
         const governance: GovernanceConfig = {
             approverIdentity:
                 typeof (govRaw as any)?.approverIdentity === "string" ? String((govRaw as any).approverIdentity) : DEFAULT_GOVERNANCE.approverIdentity,
-            riskTolerance: normalizeRiskTolerance((govRaw as any)?.riskTolerance),
             protectedPaths: Array.isArray((govRaw as any)?.protectedPaths)
                 ? (govRaw as any).protectedPaths.filter((p: any) => typeof p === "string" && p.trim().length > 0)
                 : DEFAULT_GOVERNANCE.protectedPaths,
@@ -298,4 +282,18 @@ export function loadConfig(repoRoot: string): {
         setCachedConfig(filePath, result, stat.mtimeMs);
         return applyEnvOverrides(result);
     }
+}
+
+// Settings an older config may still have that do nothing, so nobody relies on them.
+export function ignoredConfigSettings(repoRoot: string): string[] {
+    try {
+        const raw = JSON.parse(fs.readFileSync(path.join(repoRoot, "config", "auernyx.config.json"), "utf8"));
+        if (raw?.governance?.riskTolerance === undefined) return [];
+    } catch {
+        return [];
+    }
+    return [
+        "governance.riskTolerance in config/auernyx.config.json does nothing. Risk tolerance is set in the Kintsugi policy: " +
+        "use proposeFixes (enter-failed-closed, enable-riskTolerance-controlled).",
+    ];
 }

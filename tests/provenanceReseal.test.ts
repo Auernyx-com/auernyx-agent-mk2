@@ -25,6 +25,7 @@ import { getKintsugiPolicy, readFailures } from "../core/kintsugi/memory";
 import { mondayTier2Review } from "../capabilities/mondayTier2Review";
 import { runLifecycle } from "../core/runLifecycle";
 import { runSentinelScan } from "../core/feneris";
+import { seedPolicy } from "./helpers/kintsugiPolicy";
 
 // 2026-11-27 (Justin's decisions): an authorized re-seal. On a sealed install,
 // any change to config/auernyx.config.json or config/allowlist.json trips
@@ -582,9 +583,7 @@ test("provenanceReseal runs while the governance lock is on, and leaves the lock
 
 test("provenanceReseal runs in Kintsugi FAILED_CLOSED and leaves FAILED_CLOSED in place", async () => {
   const repoRoot = sealedRepo();
-  const policyDir = path.join(repoRoot, ".auernyx", "kintsugi", "policy");
-  fs.mkdirSync(policyDir, { recursive: true });
-  fs.writeFileSync(path.join(policyDir, "active.policy.json"), JSON.stringify({ ...getKintsugiPolicy(repoRoot), riskTolerance: "FAILED_CLOSED" }));
+  seedPolicy(repoRoot, { riskTolerance: "FAILED_CLOSED" });
   editConfig(repoRoot, (c) => (c.daemon.port = 43118));
   judge(repoRoot);
 

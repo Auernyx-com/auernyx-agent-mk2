@@ -4,6 +4,7 @@ import * as path from "path";
 import { createHash, randomUUID } from "crypto";
 import { REASONS_VERSION, type RefusalReasonCode } from "./reasons";
 import { loadConfig } from "../config";
+import { hasBeenSealed } from "../sealState";
 
 export type FailureType = "logic" | "data" | "execution" | "governance";
 export type RecoveryAction = "none" | "retry" | "override" | "rollback" | "compensate";
@@ -116,15 +117,116 @@ export function isRiskToleranceFailClosed(riskTolerance: unknown): boolean {
     return riskTolerance !== "WITHIN_TOLERANCE" && riskTolerance !== "CONTROLLED";
 }
 
-export function getKintsugiPolicy(repoRoot: string): KintsugiPolicy {
+export type PolicyProblem = { code: "unreadable" | "missing" | "not_recorded"; detail: string };
+
+export type PolicyReading = {
+    // What to enforce. With a problem: the last recorded policy, closed.
+    policy: KintsugiPolicy;
+    problem?: PolicyProblem;
+    // riskTolerance exactly as the file has it, for reporting.
+    foundRiskTolerance?: unknown;
+    // The file itself was read. Unset when it is missing or damaged.
+    activeHash?: string;
+};
+
+// The active policy counts only if it is what was last activated: every
+// activation writes the same policy to the history first. Anything else (damaged,
+// deleted, edited by hand, an older one put back) is FAILED_CLOSED until
+// governanceUnlock restores the last recorded policy.
+export function readKintsugiPolicy(repoRoot: string): PolicyReading {
+    const history = readPolicyHistory(repoRoot);
+    const closed = (problem: PolicyProblem, found?: Record<string, unknown>): PolicyReading => ({
+        policy: {
+            ...(history.lastGood ?? DEFAULT_POLICY),
+            // Already closed: keep the value found, so it can be reported as it is.
+            riskTolerance: found && isRiskToleranceFailClosed(found.riskTolerance)
+                ? (found.riskTolerance as KintsugiPolicy["riskTolerance"])
+                : "FAILED_CLOSED",
+        },
+        problem,
+        ...(found ? { foundRiskTolerance: found.riskTolerance, activeHash: policyHash(found as KintsugiPolicy) } : {}),
+    });
+
+    let raw: string;
     try {
-        const activePath = path.join(repoRoot, ACTIVE_POLICY_FILE);
-        if (!fs.existsSync(activePath)) return { ...DEFAULT_POLICY };
-        const parsed = JSON.parse(fs.readFileSync(activePath, { encoding: "utf8" })) as Partial<KintsugiPolicy>;
-        return { ...DEFAULT_POLICY, ...parsed };
-    } catch {
-        return { ...DEFAULT_POLICY };
+        raw = fs.readFileSync(path.join(repoRoot, ACTIVE_POLICY_FILE), { encoding: "utf8" });
+    } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "ENOENT") {
+            return closed({ code: "unreadable", detail: `The active Kintsugi policy could not be read (${e instanceof Error ? e.message : String(e)})` });
+        }
+        if (!policyMustExist(repoRoot)) return { policy: { ...DEFAULT_POLICY } };
+        return closed({ code: "missing", detail: "The active Kintsugi policy file is missing, but this install had one" });
     }
+
+    let found: unknown;
+    try {
+        found = JSON.parse(raw);
+    } catch {
+        // damaged, handled below
+    }
+    if (!found || typeof found !== "object" || Array.isArray(found)) {
+        return closed({ code: "unreadable", detail: "The active Kintsugi policy file is damaged" });
+    }
+
+    const active = found as Record<string, unknown>;
+    if (!history.newest || policyHash(history.newest) !== policyHash(active as KintsugiPolicy)) {
+        return closed({ code: "not_recorded", detail: "The active Kintsugi policy is not the last one recorded in the policy history" }, active);
+    }
+    return {
+        policy: { ...DEFAULT_POLICY, ...(active as Partial<KintsugiPolicy>) },
+        foundRiskTolerance: active.riskTolerance,
+        activeHash: policyHash(active as KintsugiPolicy),
+    };
+}
+
+export function getKintsugiPolicy(repoRoot: string): KintsugiPolicy {
+    return readKintsugiPolicy(repoRoot).policy;
+}
+
+function policyHistoryFiles(repoRoot: string): string[] {
+    try {
+        return fs.readdirSync(path.join(repoRoot, POLICY_HISTORY_DIR)).filter((f) => f.endsWith(".policy.json")).sort();
+    } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
+        throw e;
+    }
+}
+
+function readPolicySnapshot(repoRoot: string, file: string): KintsugiPolicy | undefined {
+    try {
+        const { policy, policy_hash } = JSON.parse(fs.readFileSync(path.join(repoRoot, POLICY_HISTORY_DIR, file), { encoding: "utf8" }));
+        const valid = policy && typeof policy === "object" && !Array.isArray(policy) && policyHash(policy) === policy_hash;
+        return valid ? (policy as KintsugiPolicy) : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+// newest: undefined if the newest snapshot is damaged. lastGood: the newest one that isn't.
+function readPolicyHistory(repoRoot: string): { newest?: KintsugiPolicy; lastGood?: KintsugiPolicy } {
+    let files: string[];
+    try {
+        files = policyHistoryFiles(repoRoot);
+    } catch {
+        return {};
+    }
+    const newest = files.length ? readPolicySnapshot(repoRoot, files[files.length - 1]) : undefined;
+    let lastGood = newest;
+    for (let i = files.length - 2; !lastGood && i >= 0; i--) lastGood = readPolicySnapshot(repoRoot, files[i]);
+    return { newest, lastGood };
+}
+
+// Sealing creates the policy, and nothing is written to Kintsugi before it
+// exists, so after either of those a missing file is not a fresh install.
+function policyMustExist(repoRoot: string): boolean {
+    if (hasBeenSealed(repoRoot)) return true;
+    return [POLICY_HISTORY_DIR, LEDGER_RECORDS_DIR].some((dir) => {
+        try {
+            return fs.readdirSync(path.join(repoRoot, dir)).some((f) => f.endsWith(".json"));
+        } catch (e) {
+            return (e as NodeJS.ErrnoException).code !== "ENOENT";
+        }
+    });
 }
 
 export function policyHash(policy: KintsugiPolicy): string {
@@ -210,7 +312,7 @@ export async function recordHumanApprovedPolicyChange(
     const afterHash = policyHash(params.after);
     const changeSet = diffPolicy(params.before, params.after);
 
-    await writePolicySnapshotAndActivate(repoRoot, params.after, {
+    writePolicySnapshotAndActivate(repoRoot, params.after, {
         suggestionId: params.suggestionId,
         reason: params.reason,
         approvedBy,
@@ -246,10 +348,18 @@ export async function recordHumanApprovedPolicyChange(
     });
 }
 
+export type KintsugiIntegrity = {
+    ok: boolean;
+    warnings: string[];
+    // Only the active policy file is wrong: governanceUnlock can repair that.
+    activePolicyProblem?: string;
+    okExceptActivePolicy: boolean;
+};
+
 export async function verifyKintsugiIntegrity(
     repoRoot: string,
     options?: { initializePolicy?: boolean }
-): Promise<{ ok: boolean; warnings: string[] }> {
+): Promise<KintsugiIntegrity> {
     const envWriteEnabled = process.env.AUERNYX_WRITE_ENABLED === "1";
     const initializePolicy = options?.initializePolicy ?? envWriteEnabled;
     if (initializePolicy) {
@@ -259,9 +369,13 @@ export async function verifyKintsugiIntegrity(
     const records = await readFailures(repoRoot);
     const ledgerValidation = await validateLedgerChain(records);
     const policyValidation = await validatePolicySnapshots(repoRoot, records);
+    const activePolicyProblem = findActivePolicyProblem(repoRoot, records);
+    const okExceptActivePolicy = ledgerValidation.ok && policyValidation.ok;
     return {
-        ok: ledgerValidation.ok && policyValidation.ok,
-        warnings: [...ledgerValidation.warnings, ...policyValidation.warnings],
+        ok: okExceptActivePolicy && !activePolicyProblem,
+        okExceptActivePolicy,
+        ...(activePolicyProblem ? { activePolicyProblem } : {}),
+        warnings: [...ledgerValidation.warnings, ...policyValidation.warnings, ...(activePolicyProblem ? [activePolicyProblem] : [])],
     };
 }
 
@@ -569,20 +683,36 @@ function diffPolicy(before: KintsugiPolicy, after: KintsugiPolicy): Record<strin
 }
 
 async function ensurePolicyInitialized(repoRoot: string): Promise<void> {
-    const activePath = path.join(repoRoot, ACTIVE_POLICY_FILE);
-    if (fs.existsSync(activePath)) return;
-
-    const approvedBy = "policy:kintsugi";
-    await writePolicySnapshotAndActivate(repoRoot, { ...DEFAULT_POLICY }, {
-        suggestionId: "policy-init",
-        reason: "Initialize default Kintsugi policy",
-        approvedBy,
-        riskLevel: "CONTROLLED",
-        blastRadius: ["kintsugi-policy"],
-    }).catch(() => undefined);
+    try {
+        initializePolicyIfNew(repoRoot);
+    } catch {
+        // The policy then reads as missing; the caller's own record still counts.
+    }
 }
 
-async function writePolicySnapshotAndActivate(
+// Writes the default policy on a fresh install only. One that was deleted is
+// never replaced here: that would undo FAILED_CLOSED.
+export function initializePolicyIfNew(repoRoot: string): void {
+    if (fs.existsSync(path.join(repoRoot, ACTIVE_POLICY_FILE)) || policyMustExist(repoRoot)) return;
+    writePolicySnapshotAndActivate(repoRoot, { ...DEFAULT_POLICY }, {
+        suggestionId: "policy-init",
+        reason: "Initialize default Kintsugi policy",
+        approvedBy: "policy:kintsugi",
+        riskLevel: "CONTROLLED",
+        blastRadius: ["kintsugi-policy"],
+    });
+}
+
+// The newest file name marks the active policy, so names must keep rising even
+// within one millisecond or after the clock is set back.
+function nextSnapshotTime(repoRoot: string): Date {
+    const files = policyHistoryFiles(repoRoot);
+    const m = /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)_(\d{3})Z_/.exec(files[files.length - 1] ?? "");
+    const last = m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6], +m[7]) : 0;
+    return new Date(Math.max(Date.now(), last + 1));
+}
+
+function writePolicySnapshotAndActivate(
     repoRoot: string,
     policy: KintsugiPolicy,
     meta: {
@@ -592,13 +722,13 @@ async function writePolicySnapshotAndActivate(
         riskLevel: "CONTROLLED" | "ELEVATED" | "CRITICAL";
         blastRadius: string[];
     }
-): Promise<{ snapshotPath: string; hash: string }> {
+): { snapshotPath: string; hash: string } {
     const base = path.join(repoRoot, POLICY_DIR);
     const historyDir = path.join(repoRoot, POLICY_HISTORY_DIR);
     fs.mkdirSync(historyDir, { recursive: true });
 
     const hash = policyHash(policy);
-    const stamp = fileTimestamp(new Date().toISOString());
+    const stamp = fileTimestamp(nextSnapshotTime(repoRoot).toISOString());
     const snapName = `${stamp}_${randomUUID()}.policy.json`;
     const snapshotPath = path.join(historyDir, snapName);
 
@@ -737,9 +867,7 @@ async function validatePolicySnapshots(
         // Directory doesn't exist, skip
     }
 
-    const policyRecords = records.filter(
-        (r) => (r as any).record_kind !== "MRR" && (r as any).system === "kintsugi:policy" && (r as any).policy_before_hash && (r as any).policy_after_hash
-    ) as KintsugiRecord[];
+    const policyRecords = records.filter(isPolicyChange);
 
     for (const rec of policyRecords) {
         if (!rec.change_set || Object.keys(rec.change_set).length === 0) {
@@ -753,16 +881,43 @@ async function validatePolicySnapshots(
         }
     }
 
-    try {
-        const active = getKintsugiPolicy(repoRoot);
-        const activeHash = policyHash(active);
-        const known = new Set(policyRecords.map((r) => r.policy_after_hash));
-        if (policyRecords.length && !known.has(activeHash)) {
-            warnings.push("Active policy hash does not match any recorded policy_after_hash");
-        }
-    } catch {
-        // ignore
-    }
-
     return { ok: warnings.length === 0, warnings };
+}
+
+function isPolicyChange(r: KintsugiLedgerRecord): r is KintsugiRecord {
+    const rec = r as any;
+    return rec.record_kind !== "MRR" && rec.system === "kintsugi:policy" && !!rec.policy_before_hash && !!rec.policy_after_hash;
+}
+
+// The newest approved policy change, following the record chain and not the file
+// names, which can tie within a millisecond.
+function lastPolicyChange(records: KintsugiLedgerRecord[]): KintsugiRecord | undefined {
+    const next = new Map(records.map((r) => [String((r as any).prev_hash ?? ""), r]));
+    let last: KintsugiRecord | undefined;
+    let current = next.get("");
+    for (let i = 0; current && i < records.length; i++) {
+        if (isPolicyChange(current)) last = current;
+        current = next.get(String((current as any).record_hash ?? "-"));
+    }
+    return last;
+}
+
+function findActivePolicyProblem(repoRoot: string, records: KintsugiLedgerRecord[]): string | undefined {
+    const reading = readKintsugiPolicy(repoRoot);
+    if (reading.problem) return reading.problem.detail;
+    const approved = lastPolicyChange(records)?.policy_after_hash;
+    if (!approved || reading.activeHash === approved || policyHash(reading.policy) === approved) return undefined;
+    return "The active Kintsugi policy does not match the last approved policy change";
+}
+
+// What governanceUnlock puts back when the active policy can't be trusted: the
+// last approved change if there is one, else the newest intact snapshot.
+export async function lastRecordedPolicy(repoRoot: string): Promise<KintsugiPolicy> {
+    const approved = lastPolicyChange(await readFailures(repoRoot))?.policy_after_hash;
+    const files = policyHistoryFiles(repoRoot).reverse();
+    for (const file of approved ? files : []) {
+        const policy = readPolicySnapshot(repoRoot, file);
+        if (policy && policyHash(policy) === approved) return { ...DEFAULT_POLICY, ...policy };
+    }
+    return { ...DEFAULT_POLICY, ...readPolicyHistory(repoRoot).lastGood };
 }

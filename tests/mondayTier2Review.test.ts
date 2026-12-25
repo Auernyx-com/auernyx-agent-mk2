@@ -4,6 +4,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { mondayTier2Review } from "../capabilities/mondayTier2Review";
+import { seedPolicy } from "./helpers/kintsugiPolicy";
 
 function makeRepoRoot(): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mk2-mondaytier2-test-"));
@@ -16,9 +17,7 @@ function ctx(repoRoot: string) {
 }
 
 function setControlledRiskTolerance(repoRoot: string): void {
-  const dir = path.join(repoRoot, ".auernyx", "kintsugi", "policy");
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, "active.policy.json"), JSON.stringify({ riskTolerance: "CONTROLLED" }));
+  seedPolicy(repoRoot, { riskTolerance: "CONTROLLED" });
 }
 
 function writeModuleRegistry(repoRoot: string, modules: unknown[]): void {
@@ -132,9 +131,7 @@ test("core descriptors always win over a module registry entry for the same capa
 // policy; governanceUnlock is the way out).
 test("with FAILED_CLOSED, the BLOCKED text names the real value and the real way out", async () => {
   const repoRoot = makeRepoRoot();
-  const dir = path.join(repoRoot, ".auernyx", "kintsugi", "policy");
-  fs.mkdirSync(dir, { recursive: true });
-  fs.writeFileSync(path.join(dir, "active.policy.json"), JSON.stringify({ riskTolerance: "FAILED_CLOSED" }));
+  seedPolicy(repoRoot, { riskTolerance: "FAILED_CLOSED" });
 
   const result = (await mondayTier2Review(ctx(repoRoot), { capability: "docker" })) as any;
 

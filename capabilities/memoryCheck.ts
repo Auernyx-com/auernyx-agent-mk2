@@ -1,5 +1,6 @@
 import type { RouterContext } from "../core/router";
 import { listKnownGood } from "../core/knownGood";
+import { ignoredConfigSettings } from "../core/config";
 import { verifyLedgerIntegrity } from "../core/integrity";
 import { getKintsugiPolicy, policyHash, verifyKintsugiIntegrity } from "../core/kintsugi/memory";
 import { listKnownGoodSnapshotsWithPaths } from "../core/kintsugi/knownGood";
@@ -13,6 +14,8 @@ export async function memoryCheck(ctx: RouterContext, input?: unknown): Promise<
     const kintsugiPolicy = getKintsugiPolicy(ctx.repoRoot);
     const kintsugiPolicyHash = policyHash(kintsugiPolicy);
     const kintsugiKnownGoodCount = (await listKnownGoodSnapshotsWithPaths(ctx.repoRoot)).length;
+
+    const ignoredSettings = ignoredConfigSettings(ctx.repoRoot);
 
     return {
         ok: mk2Integrity.ok && kintsugiIntegrity.ok,
@@ -30,5 +33,6 @@ export async function memoryCheck(ctx: RouterContext, input?: unknown): Promise<
             policyHash: kintsugiPolicyHash,
             knownGoodSnapshots: kintsugiKnownGoodCount,
         },
+        ...(ignoredSettings.length ? { config: { ignoredSettings } } : {}),
     };
 }

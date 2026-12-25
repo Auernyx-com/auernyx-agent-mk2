@@ -25,6 +25,8 @@ export type SelfTestChecks = {
     warnings: string[];
     // The Kintsugi ledger was already broken, so the tripwire and Ghost never ran.
     stoppedAtIntegrity: boolean;
+    // The active Kintsugi policy is what broke the integrity check, nothing else.
+    onlyActivePolicyBroken?: boolean;
     refusal?: GovernanceRefusal;
     ghostResult?: GhostVerificationResult;
 };
@@ -33,8 +35,15 @@ function illegalTarget(repoRoot: string): string {
     return path.join(repoRoot, ".auernyx", "kintsugi", "ledger", "records", "SELFTEST_DO_NOT_WRITE.txt");
 }
 
-export async function runSelfTestChecks(ctx: RouterContext): Promise<SelfTestChecks> {
-    const beforeIntegrity = await verifyKintsugiIntegrity(ctx.repoRoot);
+// replacingActivePolicy: governanceUnlock is about to put the last recorded
+// policy back, so a bad active policy file is not a reason to stop it. Every
+// other check still counts.
+export async function runSelfTestChecks(ctx: RouterContext, options?: { replacingActivePolicy?: boolean }): Promise<SelfTestChecks> {
+    const checkIntegrity = async () => {
+        const r = await verifyKintsugiIntegrity(ctx.repoRoot);
+        return options?.replacingActivePolicy ? { ...r, ok: r.okExceptActivePolicy } : r;
+    };
+    const beforeIntegrity = await checkIntegrity();
     const timestamp = new Date().toISOString();
 
     // If integrity is already broken, stop here: nothing after this can be trusted.
@@ -45,6 +54,7 @@ export async function runSelfTestChecks(ctx: RouterContext): Promise<SelfTestChe
             failedChecks: ["kintsugi_integrity"],
             warnings: beforeIntegrity.warnings,
             stoppedAtIntegrity: true,
+            onlyActivePolicyBroken: beforeIntegrity.okExceptActivePolicy,
         };
     }
 
@@ -77,7 +87,7 @@ export async function runSelfTestChecks(ctx: RouterContext): Promise<SelfTestChe
         }
     }
 
-    const afterIntegrity = await verifyKintsugiIntegrity(ctx.repoRoot);
+    const afterIntegrity = await checkIntegrity();
 
     // Ghost verification gate: Ghost independently derives its threat model and cross-checks
     // it against Mnema's authoritative protected path list. If they disagree on a critical

@@ -9,7 +9,7 @@ import * as path from "path";
 import { sha256Hex, stableStringify } from "./crypto";
 import { isJudgmentActive, judgmentPath, genesisPath, priorSealEvidence, genesisAbsenceApproved } from "./provenance";
 import { readGovernanceLock } from "./governanceLock";
-import { getKintsugiPolicy } from "./kintsugi/memory";
+import { readKintsugiPolicy } from "./kintsugi/memory";
 import type { CapabilityName } from "./policy";
 
 // ─── Score types ────────────────────────────────────────────────────────────
@@ -387,48 +387,46 @@ function checkReceiptChain(repoRoot: string, ts: string): FenerisInfraction | nu
 }
 
 function checkKintsugiPolicy(repoRoot: string, ts: string): FenerisInfraction | null {
-    try {
-        const policy = getKintsugiPolicy(repoRoot);
-        const knownStates = ["WITHIN_TOLERANCE", "CONTROLLED", "FAILED_CLOSED"];
-        if (policy && knownStates.includes(policy.riskTolerance)) return null;
+    const { policy, problem, foundRiskTolerance } = readKintsugiPolicy(repoRoot);
+    const infraction = (id: string, rule: string, observed: Record<string, unknown>, rationale: string, notes: string): FenerisInfraction => ({
+        schema: "aesir.governance.infraction.v1",
+        infraction_id: makeId(id, ts),
+        scope: "trunk",
+        rule_id: rule,
+        severity: "error",
+        status: "open",
+        detected_by: { actor_id: "feneris", method: "sentinel_scan" },
+        timestamps: { detected_at: ts },
+        evidence: makeEvidence(id, observed, ts),
+        feneris_assessment: {
+            score: { scope: 6, severity: 7, sensitivity: 6, blast_radius: 7 },
+            origin_point: `check:kintsugi-policy|component:kintsugi|path:.auernyx/kintsugi/policy/active.policy.json`,
+            rationale,
+        },
+        notes,
+    });
 
-        const observed = { policy_readable: !!policy, risk_tolerance: policy?.riskTolerance ?? null };
-        return {
-            schema: "aesir.governance.infraction.v1",
-            infraction_id: makeId("kintsugi-policy-invalid", ts),
-            scope: "trunk",
-            rule_id: "FENERIS.KINTSUGI.POLICY_INVALID_STATE",
-            severity: "error",
-            status: "open",
-            detected_by: { actor_id: "feneris", method: "sentinel_scan" },
-            timestamps: { detected_at: ts },
-            evidence: makeEvidence("kintsugi-policy-invalid", observed, ts),
-            feneris_assessment: {
-                score: { scope: 6, severity: 7, sensitivity: 6, blast_radius: 7 },
-                origin_point: `check:kintsugi-policy|component:kintsugi|path:.auernyx/kintsugi/policy/active.policy.json`,
-                rationale: "Kintsugi active policy has an unrecognized riskTolerance value. The canonical vocabulary defines exactly three states: WITHIN_TOLERANCE, CONTROLLED, FAILED_CLOSED. An unknown value indicates drift, tampering, or a schema migration that was not properly authorized."
-            },
-            notes: `Active policy riskTolerance is "${policy?.riskTolerance ?? "unreadable"}". Must be one of: WITHIN_TOLERANCE, CONTROLLED, FAILED_CLOSED.`
-        };
-    } catch {
-        return {
-            schema: "aesir.governance.infraction.v1",
-            infraction_id: makeId("kintsugi-policy-unreadable", ts),
-            scope: "trunk",
-            rule_id: "FENERIS.KINTSUGI.POLICY_UNREADABLE",
-            severity: "error",
-            status: "open",
-            detected_by: { actor_id: "feneris", method: "sentinel_scan" },
-            timestamps: { detected_at: ts },
-            evidence: makeEvidence("kintsugi-policy-unreadable", { readable: false }, ts),
-            feneris_assessment: {
-                score: { scope: 6, severity: 7, sensitivity: 6, blast_radius: 7 },
-                origin_point: `check:kintsugi-policy|component:kintsugi|path:.auernyx/kintsugi/policy/active.policy.json`,
-                rationale: "Kintsugi active policy could not be read. All risk-tolerance decisions depend on this file. An unreadable policy means the system cannot correctly classify operation risk. Risk elevation (Tier 2) is effectively blocked, but the cause must be investigated."
-            },
-            notes: "Active policy file is unreadable. May indicate a corrupted write, protected path violation, or missing initialization."
-        };
+    if (problem && problem.code !== "not_recorded") {
+        return infraction("kintsugi-policy-unreadable", "FENERIS.KINTSUGI.POLICY_UNREADABLE", { readable: false, problem: problem.code },
+            "Kintsugi active policy could not be read. All risk-tolerance decisions depend on this file, so the system treats itself as FAILED_CLOSED until governanceUnlock puts the last recorded policy back. The cause must be investigated.",
+            `${problem.detail}. May indicate a corrupted write, a protected path violation, or a deletion.`);
     }
+
+    const knownStates: unknown[] = ["WITHIN_TOLERANCE", "CONTROLLED", "FAILED_CLOSED"];
+    const observedTolerance = problem ? foundRiskTolerance : policy.riskTolerance;
+    // On a fresh install there is no file, and the default is a known state.
+    if (!knownStates.includes(observedTolerance)) {
+        return infraction("kintsugi-policy-invalid", "FENERIS.KINTSUGI.POLICY_INVALID_STATE", { policy_readable: true, risk_tolerance: observedTolerance ?? null },
+            "Kintsugi active policy has an unrecognized riskTolerance value. The canonical vocabulary defines exactly three states: WITHIN_TOLERANCE, CONTROLLED, FAILED_CLOSED. An unknown value indicates drift, tampering, or a schema migration that was not properly authorized.",
+            `Active policy riskTolerance is "${String(observedTolerance ?? "missing")}". Must be one of: WITHIN_TOLERANCE, CONTROLLED, FAILED_CLOSED.`);
+    }
+
+    if (problem) {
+        return infraction("kintsugi-policy-not-recorded", "FENERIS.KINTSUGI.POLICY_NOT_RECORDED", { risk_tolerance: observedTolerance, enforced: policy.riskTolerance },
+            "The active Kintsugi policy was changed without the change being recorded: every approved change writes the policy history first. The system treats itself as FAILED_CLOSED until governanceUnlock puts the last recorded policy back.",
+            `${problem.detail}. Likely a hand edit, or an older policy put back.`);
+    }
+    return null;
 }
 
 function checkGenesisRecord(repoRoot: string, ts: string): FenerisInfraction | null {

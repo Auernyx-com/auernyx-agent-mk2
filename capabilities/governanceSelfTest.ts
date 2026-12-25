@@ -15,7 +15,9 @@ export async function governanceSelfTest(ctx: RouterContext, _input?: unknown): 
             locked: true,
             reason: current.locked && current.reason
                 ? current.reason
-                : `The audit ledger failed its integrity check — the hash chain could not be verified.${checks.warnings.length ? " First issue: " + checks.warnings[0] : ""} No further operations are permitted until a human reviewer confirms the ledger is sound.`,
+                : checks.onlyActivePolicyBroken
+                    ? `${checks.warnings[0]}. Run governanceUnlock with typed APPLY: it puts the last recorded policy back.`
+                    : `The audit ledger failed its integrity check — the hash chain could not be verified.${checks.warnings.length ? " First issue: " + checks.warnings[0] : ""} No further operations are permitted until a human reviewer confirms the ledger is sound.`,
             lastSelfTest: { timestamp: now, ok: false, warnings: checks.warnings },
         };
         writeGovernanceLock(ctx.repoRoot, next);
