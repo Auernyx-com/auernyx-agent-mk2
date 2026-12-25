@@ -1,3 +1,5 @@
+import { loadConfig } from "./config";
+import { isPathProtected } from "./governanceRefusal";
 import * as fs from "fs";
 import * as path from "path";
 import { randomUUID } from "crypto";
@@ -136,6 +138,14 @@ export function checkKnownGood(repoRoot: string, kgsId: string): KnownGoodEntry 
     const cfgHash = sha256FileHex(entry.configPath);
     if (allowHash !== entry.allowlistHash) throw new Error("Snapshot allowlist hash mismatch.");
     if (cfgHash !== entry.configHash) throw new Error("Snapshot config hash mismatch.");
+
+    // Refused here, before anything changed, instead of between the two copies.
+    const protectedPaths = loadConfig(repoRoot).governance.protectedPaths ?? [];
+    for (const name of ["allowlist.json", "auernyx.config.json"]) {
+        if (isPathProtected(repoRoot, path.join(repoRoot, "config", name), protectedPaths)) {
+            throw new Error(`config/${name} can't be restored: it is protected, or a link to a protected place or out of the repo.`);
+        }
+    }
     return entry;
 }
 

@@ -3,7 +3,7 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { loadConfig } from "./config";
-import { TRUSTED_CWD } from "./git";
+import { trustedCwd } from "./git";
 
 // The secret every daemon command needs. A secret set by the operator
 // (AUERNYX_SECRET, or daemon.secret in the config) is used as is. Otherwise the
@@ -70,7 +70,7 @@ function readSavedSecret(file: string): string | null {
 
 // Exit code of a git command about this repo; null if git couldn't run.
 function gitExit(repoRoot: string, args: string[]): number | null {
-    return spawnSync("git", ["-C", path.resolve(repoRoot), ...args], { cwd: TRUSTED_CWD, timeout: 5000 }).status;
+    return spawnSync("git", ["-C", path.resolve(repoRoot), ...args], { cwd: trustedCwd(), timeout: 5000 }).status;
 }
 
 // --root can point at a repo that doesn't ignore .auernyx/, and the secret must

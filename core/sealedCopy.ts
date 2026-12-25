@@ -75,6 +75,11 @@ function isSecretPath(keyPath: string): boolean {
     return SECRET_KEY_PATTERN.test(keyPath);
 }
 
+// The rule before 2026-12-25: only the last name counted.
+function isSecretName(keyPath: string): boolean {
+    return SECRET_KEY_PATTERN.test(keyPath.replace(/\[\d+\]/g, "").split(".").pop() ?? "");
+}
+
 function isEmptySecret(v: unknown): boolean {
     return v === null || v === "";
 }
@@ -114,8 +119,10 @@ function readApprover(parsed: unknown): string {
 
 // Deterministic for the same files, seq, timestamp and governance hash, so a
 // copy written back later is byte-identical to the original (a seal record
-// pins its copy by sha256).
-export function buildSealedCopy(seq: number, createdAt: string, governanceHash: string, files: SealedFileRaw[]): SealedCopy {
+// pins its copy by sha256). A record from before 2026-12-25 pins a copy made with
+// the older rule: `olderRule` is only for writing that one back.
+export function buildSealedCopy(seq: number, createdAt: string, governanceHash: string, files: SealedFileRaw[], olderRule = false): SealedCopy {
+    const isSecret = olderRule ? isSecretName : isSecretPath;
     let approver = "";
     const out = files.map((f): SealedFileCopy => {
         const present = f.raw !== undefined;
@@ -131,7 +138,7 @@ export function buildSealedCopy(seq: number, createdAt: string, governanceHash: 
         const values: Record<string, unknown> = {};
         const redacted: Record<string, string> = {};
         for (const [k, v] of Object.entries(flattenJson(parsed))) {
-            if (isSecretPath(k) && !isEmptySecret(v)) {
+            if (isSecret(k) && !isEmptySecret(v)) {
                 values[k] = REDACTED;
                 redacted[k] = secretToken(governanceHash, v);
             } else {

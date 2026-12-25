@@ -67,7 +67,7 @@ def main() -> int:
     last_apply_sha256 = sha256_text(last_line)
 
     # Mk2 gate must pass (fail-closed)
-    code, out = run(["python", str(repo / "tools" / "ci_gate.py")], cwd=repo)
+    code, out = run(["python", "-I", str(repo / "tools" / "ci_gate.py")], cwd=repo)
     mk2_gate = "PASS" if code == 0 else "FAIL"
     if code != 0:
         raise SystemExit("Fail-closed: mk2 gate failed:\n" + out.strip())

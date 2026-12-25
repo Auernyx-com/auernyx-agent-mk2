@@ -1,4 +1,5 @@
 import { execFileSync } from "child_process";
+import * as fs from "fs";
 import * as path from "path";
 
 export type GitStatus = {
@@ -10,10 +11,14 @@ export type GitStatus = {
 
 // Where to start a helper program from: Node's own folder. Windows looks for
 // git.exe in the starting folder first, and a repo could hold its own.
-export const TRUSTED_CWD = path.dirname(process.execPath);
+// The top of the drive if that folder is gone, as after an update of Node.
+export function trustedCwd(): string {
+    const dir = path.dirname(process.execPath);
+    return fs.existsSync(dir) ? dir : path.parse(dir).root;
+}
 
 function runGit(cwd: string, args: string[]): string {
-    return execFileSync("git", ["-C", path.resolve(cwd), ...args], { cwd: TRUSTED_CWD, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 256 * 1024 * 1024 });
+    return execFileSync("git", ["-C", path.resolve(cwd), ...args], { cwd: trustedCwd(), encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 256 * 1024 * 1024 });
 }
 
 export function detectGitRepoRoot(cwd: string): GitStatus {

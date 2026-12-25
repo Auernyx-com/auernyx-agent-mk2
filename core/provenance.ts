@@ -644,10 +644,14 @@ function writeSealedCopy(
     seq: number,
     createdAt: string,
     governanceHash: string,
-    files: SealedFileRaw[]
+    files: SealedFileRaw[],
+    pinnedSha256?: string
 ): { written: boolean; sha256?: string } {
     try {
-        const text = JSON.stringify(buildSealedCopy(seq, createdAt, governanceHash, files), null, 2) + "\n";
+        const build = (olderRule: boolean) => JSON.stringify(buildSealedCopy(seq, createdAt, governanceHash, files, olderRule), null, 2) + "\n";
+        // Any other bytes than the pinned ones would be refused when it is read.
+        const text = [build(false), build(true)].find((t) => !pinnedSha256 || sha256Hex(t) === pinnedSha256);
+        if (text === undefined) throw new Error("the rebuilt copy doesn't match its seal record");
         ensureDir(sealedCopiesDir(repoRoot));
         fs.writeFileSync(sealedCopyPath(repoRoot, seq), text, { encoding: "utf8", flag: "wx" });
         return { written: true, sha256: sha256Hex(text) };
@@ -674,7 +678,7 @@ export function recordSealedCopyIfMissing(repoRoot: string, options?: { writeEna
         const files = readSealedFiles(repoRoot);
         const govHash = governanceHashOf(files);
         if (govHash !== head.governance_hash) return { written: false };
-        const result = writeSealedCopy(repoRoot, head.seq, head.created_at, govHash, files);
+        const result = writeSealedCopy(repoRoot, head.seq, head.created_at, govHash, files, head.source === "seal" ? head.restoration_sha256 : undefined);
         if (result.written) appendProvenanceAudit(repoRoot, { kind: "sealed_copy.restored", data: { seq: head.seq } });
         return { written: result.written };
     } catch {

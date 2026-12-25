@@ -16,7 +16,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 function Sha256File($Path) {
-  (Get-FileHash -Algorithm SHA256 -Path $Path).Hash.ToLower()
+  (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLower()
 }
 
 function Fail($Msg) {

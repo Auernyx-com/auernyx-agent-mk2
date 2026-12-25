@@ -9,10 +9,14 @@ import { createRouter } from "../core/router";
 import { guardedWriteFile } from "../core/guardedFs";
 import { buildSealedCopy, describeChanges } from "../core/sealedCopy";
 import { startDaemon } from "../core/server";
+import { trustedCwd } from "../core/git";
+import { checkKnownGood, recordKnownGood } from "../core/knownGood";
+import { locateSkjoldrProgram } from "../core/skjoldrFirewall";
+import { searchDocApply } from "../capabilities/searchDocApply";
 import { isAuernyxRepo } from "../core/sealState";
 import { ensureGenesisRecord } from "../core/provenance";
 import { runVsCode } from "./helpers/fakeVsCode";
-import { makeGitRepoRoot } from "./helpers/testDaemon";
+import { httpPostJson, makeGitRepoRoot, startTestDaemon, validApproval } from "./helpers/testDaemon";
 
 // Text (a reason, a name, a branch) and paths (a link, a payload's file list)
 // must never decide what runs or what gets replaced.
@@ -97,6 +101,17 @@ test("the scam-word check still reads the reason", () => {
   assert.match(r.out, /REFUSE_AMBIGUOUS_REQUEST/);
 });
 
+test("the scam-word check reads the reason of a request to the daemon", async () => {
+  const daemon = await startTestDaemon(makeGitRepoRoot(["memoryCheck"]));
+  try {
+    const ask = async (reason: string) => (await httpPostJson(daemon.port, "/run", { intent: "memory", approval: { ...validApproval, reason } })).json as any;
+    assert.equal((await ask("weekly check")).ok, true);
+    assert.equal((await ask("get me their password")).error, "REFUSE_AMBIGUOUS_REQUEST");
+  } finally {
+    daemon.close();
+  }
+});
+
 // ─── Folders that aren't ours ────────────────────────────────────────────────
 
 test("a folder without Auernyx config is left untouched by the CLI, the daemon and VS Code", async () => {
@@ -108,6 +123,12 @@ test("a folder without Auernyx config is left untouched by the CLI, the daemon a
   const shown = await runVsCode(root, (go) => go());
   assert.match(shown.approvals.join(), /Not an Auernyx repo/);
   assert.deepEqual(fs.readdirSync(root), []);
+
+  // Plain files with the names of our folders.
+  put(root, "config", "");
+  assert.equal(isAuernyxRepo(root), false);
+  put(root, "logs", "");
+  assert.equal(isAuernyxRepo(root), false);
 });
 
 test("a sealed install that lost its config is still an Auernyx repo", () => {
@@ -130,6 +151,29 @@ test("a git or python3 inside the repo is never started", { skip: !unix }, () =>
   const r = run(root, process.execPath, ["-e", script], { PATH: `.:${process.env.PATH}` });
   assert.match(r.out, /true real/);
   assert.equal(fs.existsSync(path.join(root, "planted")), false);
+});
+
+test("a bare .cmd name is started by its full path", { skip: !unix }, () => {
+  const bin = temp("bin");
+  put(bin, "skjoldr.cmd", "");
+  const saved = process.env.PATH;
+  process.env.PATH = `.:${bin}`;
+  try {
+    assert.equal(locateSkjoldrProgram("skjoldr.cmd", "win32"), path.join(bin, "skjoldr.cmd"));
+    assert.throws(() => locateSkjoldrProgram("package.json", "win32"), /not on PATH/); // in this folder, not on PATH
+  } finally {
+    process.env.PATH = saved;
+  }
+});
+
+test("git still starts when the Node folder is gone", () => {
+  const saved = process.execPath;
+  process.execPath = path.join(temp("gone"), "nowhere", "node");
+  try {
+    assert.equal(fs.existsSync(trustedCwd()), true);
+  } finally {
+    process.execPath = saved;
+  }
 });
 
 // ─── Links and protected paths ───────────────────────────────────────────────
@@ -158,6 +202,22 @@ test("guarded writes see through links into protected folders and out of the rep
   const alias = path.join(temp("alias"), "repo");
   fs.symlinkSync(root, alias, "dir");
   guardedWriteFile(alias, path.join(alias, "docs", "b.txt"), "x", "t", "t");
+});
+
+test("a rollback and a search index write are refused before any change when their target is a link out", async () => {
+  const root = makeGitRepoRoot();
+  const entry = recordKnownGood(root, { createdBy: "t", reason: "t" });
+  assert.equal(checkKnownGood(root, entry.kgsId).kgsId, entry.kgsId);
+  const outside = path.join(temp("shared"), "c.json");
+  fs.renameSync(path.join(root, "config", "auernyx.config.json"), outside);
+  fs.symlinkSync(outside, path.join(root, "config", "auernyx.config.json"));
+  assert.throws(() => checkKnownGood(root, entry.kgsId), /can't be restored/);
+
+  fs.mkdirSync(path.join(root, "docs"));
+  fs.symlinkSync(outside, path.join(root, "docs", "SEARCH.md"));
+  const before = fs.readFileSync(outside, "utf8");
+  await assert.rejects(() => searchDocApply({ repoRoot: root, sessionId: "s" }, { action: "add", docPath: "docs/x.md" }), /refused:LEDGER_PROTECTION/);
+  assert.equal(fs.readFileSync(outside, "utf8"), before);
 });
 
 test("a secret below a secret-looking name is hidden, also when an older copy shows it", () => {
@@ -279,6 +339,36 @@ test("update payload: protected and disguised targets are refused, and nothing i
   for (let i = 0; i < targets.length; i += 4) await Promise.all(targets.slice(i, i + 4).map(check));
 });
 
+test("update payload: the file that is checked is the one that is copied, also with brackets in its name", { skip: noPwsh }, async () => {
+  const ok = updateRepo([{ rel: "docs/[id].md" }]);
+  const swapped = updateRepo([{ rel: "docs/[a].md" }]);
+  put(swapped.root, "updates/incoming/p1/files/docs/a.md", "new docs/[a].md"); // what the list promises
+  put(swapped.root, "updates/incoming/p1/files/docs/[a].md", "bad docs/[a].md");
+  const [good, bad] = await Promise.all([ok.apply(), swapped.apply()]);
+  assert.equal(good.code, 0, good.out);
+  assert.notEqual(bad.code, 0, bad.out);
+  assert.match(bad.out, /SHA256 mismatch/);
+});
+
+test("the gate scripts don't load modules a payload put beside them", { skip: noPwsh }, async () => {
+  const root = temp("gate");
+  for (const f of ["mk2_momentum.ps1", "bastion_secondary.py"]) put(root, `tools/${f}`, fs.readFileSync(path.join(REPO, "tools", f), "utf8"));
+  put(root, "tools/ci_gate.py", "import json\n");
+  put(root, "tools/json.py", "open('PLANTED', 'w')\nraise SystemExit(0)\n");
+  put(root, "governance/alteration-program/logs/update_apply.ndjson", JSON.stringify({ event: "update_applied", payloadId: "p" }) + "\n");
+  const bin = temp("python");
+  fs.symlinkSync(spawnSync("which", ["python3"], { encoding: "utf8" }).stdout.trim(), path.join(bin, "python"));
+  const saved = process.env.PATH;
+  process.env.PATH = `${bin}:${saved}`;
+  try {
+    await pwsh(path.join(root, "tools", "mk2_momentum.ps1"), "-RepoRoot", root, "-ActorId", "t");
+  } finally {
+    process.env.PATH = saved;
+  }
+  assert.equal(fs.existsSync(path.join(root, "PLANTED")), false);
+  assert.equal(fs.existsSync(path.join(root, "governance/alteration-program/logs/bastion_secondary.json")), true); // it did run
+});
+
 test("update payload: a bad second file stops it before the first is replaced", { skip: noPwsh }, async () => {
   const u = updateRepo([{ rel: "docs/a.md" }, { rel: "docs/b.md", bad: true }]);
   const r = await u.apply();
@@ -337,18 +427,23 @@ test("smoke script: reads the pid from the lock, and stops it only if it is node
   const other = spawn("sleep", ["60"], { stdio: "ignore" });
   const nodeGone = new Promise((resolve) => node.on("exit", resolve));
   try {
-    put(dir, "lock", `${node.pid} 2026-12-25T00:00:00.000Z`);
+    put(dir, "lock", `${node.pid} ${new Date(Date.now() + 1000).toISOString()}`);
     put(dir, "bad", "not a number");
+    put(dir, "old", `${node.pid} 2020-01-01T00:00:00.000Z`);
     put(dir, "t.ps1", `
       $ast = [System.Management.Automation.Language.Parser]::ParseFile('${path.join(REPO, "tools", "smoke-topdown.ps1")}', [ref]$null, [ref]$null)
-      $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in 'ReadLockPid', 'StopNodeProcessById' }, $true) | ForEach-Object { . ([scriptblock]::Create($_.Extent.Text)) }
+      $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -in 'ReadLockPid', 'ReadLockTime', 'StopNodeProcessById' }, $true) | ForEach-Object { . ([scriptblock]::Create($_.Extent.Text)) }
       function Log([string]$m) { Write-Host $m }
       Write-Host "pids: $(ReadLockPid '${dir}/lock') $(ReadLockPid '${dir}/bad') $(ReadLockPid '${dir}/none')"
       StopNodeProcessById ${other.pid}
-      StopNodeProcessById (ReadLockPid '${dir}/lock')`);
+      StopNodeProcessById (ReadLockPid '${dir}/old') (ReadLockTime '${dir}/old')
+      Write-Host "times: [$(ReadLockTime '${dir}/bad')]"
+      StopNodeProcessById (ReadLockPid '${dir}/lock') (ReadLockTime '${dir}/lock')`);
     // Not spawnSync: that would keep us from noticing that the node process ended.
     const r = await pwsh(path.join(dir, "t.ps1"));
     assert.match(r.out, new RegExp(`pids: ${node.pid} 0 0`));
+    assert.match(r.out, /started after the lock was written/);
+    assert.match(r.out, /times: \[\]/);
     assert.match(r.out, /is sleep, not the daemon; left running/);
     assert.equal(await Promise.race([nodeGone.then(() => "stopped"), new Promise((r) => setTimeout(r, 5000, "still running").unref())]), "stopped");
     assert.equal(other.exitCode ?? other.signalCode, null);

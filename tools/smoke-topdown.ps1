@@ -64,14 +64,17 @@ function TryStep([string]$label, [scriptblock]$fn) {
   }
 }
 
-# Only a node process: the daemon's number, or its port, can belong to another
-# program by now.
-function StopNodeProcessById([int]$processId) {
+# Only a node process, and with $startedBefore only one that was running by then: the
+# daemon's number, or its port, can belong to another program by now.
+function StopNodeProcessById([int]$processId, $startedBefore = $null) {
   try {
     $p = Get-Process -Id $processId -ErrorAction SilentlyContinue
     # By its file: outside Windows, node's process name is its thread's name.
     if ($p -and [IO.Path]::GetFileNameWithoutExtension([string]$p.Path) -ne 'node') {
       Log "[NOTE] pid=$processId is $($p.ProcessName), not the daemon; left running"
+    }
+    elseif ($p -and $startedBefore -and $p.StartTime.ToUniversalTime() -gt $startedBefore) {
+      Log "[NOTE] pid=$processId started after the lock was written, so it is not that daemon; left running"
     }
     elseif ($p) {
       Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue
@@ -88,6 +91,14 @@ function ReadLockPid([string]$path) {
   $number = 0
   if ([int]::TryParse($first, [ref]$number)) { return $number }
   return 0
+}
+
+# When that daemon wrote the lock, in UTC. $null = no usable time in it.
+function ReadLockTime([string]$path) {
+  $text = ([string](Get-Content -LiteralPath $path -ErrorAction SilentlyContinue | Select-Object -First 1)).Trim() -split '\s+' | Select-Object -Skip 1 -First 1
+  $time = [DateTimeOffset]::MinValue
+  if ([DateTimeOffset]::TryParse($text, [Globalization.CultureInfo]::InvariantCulture, [Globalization.DateTimeStyles]::AssumeUniversal, [ref]$time)) { return $time.UtcDateTime }
+  return $null
 }
 
 function GetDaemonLockPath([string]$root) {
@@ -282,7 +293,8 @@ try {
     $daemonLock = GetDaemonLockPath $repoRoot
     if (Test-Path -LiteralPath $daemonLock) {
       $daemonPid = ReadLockPid $daemonLock
-      if ($daemonPid -gt 0) { StopNodeProcessById $daemonPid }
+      $lockTime = ReadLockTime $daemonLock
+      if ($daemonPid -gt 0 -and $lockTime) { StopNodeProcessById $daemonPid $lockTime }
       RemoveIfExists $daemonLock
     }
 

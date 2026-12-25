@@ -26,8 +26,15 @@ export function hasBeenSealed(repoRoot: string): boolean {
 // Is this folder ours to write in? A sealed install that lost its config still
 // is, so the seal check can refuse it properly.
 export function isAuernyxRepo(repoRoot: string): boolean {
+    // Another project's plain file named "config" or "logs" says nothing about us.
+    const isFile = (name: string) => fs.statSync(path.join(repoRoot, name), { throwIfNoEntry: false })?.isFile() === true;
+    if (!mayExist(path.join(repoRoot, ".auernyx")) && isFile("logs")) return !isFile("config") && hasConfig(repoRoot);
+    return (!isFile("config") && hasConfig(repoRoot)) || hasBeenSealed(repoRoot);
+}
+
+function hasConfig(repoRoot: string): boolean {
     const config = ["auernyx.config.json", "allowlist.json"];
-    return config.some((name) => mayExist(path.join(repoRoot, "config", name))) || hasBeenSealed(repoRoot);
+    return config.some((name) => mayExist(path.join(repoRoot, "config", name)));
 }
 
 export function notAuernyxRepo(repoRoot: string): string {

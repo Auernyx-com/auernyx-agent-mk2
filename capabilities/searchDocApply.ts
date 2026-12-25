@@ -2,7 +2,8 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import type { RouterContext } from "../core/router";
-import { beforeAnyChange } from "../core/governanceRefusal";
+import { beforeAnyChange, GovernanceRefusalError } from "../core/governanceRefusal";
+import { guardedWriteFile } from "../core/guardedFs";
 
 type SearchDocAction = "add" | "remove";
 
@@ -159,9 +160,11 @@ export async function searchDocApply(ctx: RouterContext, input?: unknown): Promi
     // If no changes, do nothing (still return hashes for audit).
     let wrote = false;
     if (before.sha256 !== afterHash) {
-        const parent = path.dirname(searchPathAbs);
-        if (!fs.existsSync(parent)) fs.mkdirSync(parent, { recursive: true });
-        fs.writeFileSync(searchPathAbs, afterText, "utf8");
+        try {
+            guardedWriteFile(ctx.repoRoot, searchPathAbs, afterText, "searchDocApply", "write docs/SEARCH.md");
+        } catch (e) {
+            throw e instanceof GovernanceRefusalError ? beforeAnyChange(e) : e;
+        }
         wrote = true;
     }
 

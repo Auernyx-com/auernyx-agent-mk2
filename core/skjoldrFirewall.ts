@@ -2,7 +2,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { randomUUID } from "crypto";
 import { spawn, spawnSync, type ChildProcess } from "child_process";
-import { TRUSTED_CWD } from "./git";
+import { trustedCwd } from "./git";
 import { sha256FileHex } from "./integrity";
 import { loadConfig } from "./config";
 
@@ -109,6 +109,15 @@ function findOnPath(file: string, platform: NodeJS.Platform = process.platform):
 }
 
 const isBareName = (file: string) => !/[\\/]/.test(file) && !path.isAbsolute(file);
+
+// The program to start, by its full path: Windows, and cmd.exe for a .cmd, would
+// look in the folder we are in before PATH. A bare .py or .ps1 is opened as a file.
+export function locateSkjoldrProgram(command: string, platform: NodeJS.Platform = process.platform): string {
+    if (!isBareName(command) || /\.(py|ps1)$/i.test(command)) return command;
+    const found = findOnPath(command, platform);
+    if (!found) throw new Error(`Skjoldr can't start: ${command} is not on PATH`);
+    return found;
+}
 
 // Would starting this command find it? A path is that file. A bare name is looked
 // up on PATH, except a script for python or PowerShell: those open it as a file.
@@ -280,7 +289,7 @@ function stopWithChildren(child: ChildProcess, mark: string): boolean {
     // Already gone, yet its output is still open: something it started has it.
     const gone = child.exitCode !== null || child.signalCode !== null;
     if (process.platform === "win32") {
-        return !gone && spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { cwd: TRUSTED_CWD, windowsHide: true, timeout: 5000 }).status === 0;
+        return !gone && spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { cwd: trustedCwd(), windowsHide: true, timeout: 5000 }).status === 0;
     }
 
     const signal = (p: number, s: NodeJS.Signals) => {
@@ -304,7 +313,7 @@ function stopWithChildren(child: ChildProcess, mark: string): boolean {
     for (let grew = true; grew; ) {
         grew = false;
         if (process.platform === "linux") for (const p of markedPids(mark)) grew = pause(p) || grew;
-        const ps = spawnSync("ps", ["-A", "-o", "pid=,ppid="], { cwd: TRUSTED_CWD, encoding: "utf8", timeout: 5000 });
+        const ps = spawnSync("ps", ["-A", "-o", "pid=,ppid="], { cwd: trustedCwd(), encoding: "utf8", timeout: 5000 });
         if (ps.status !== 0) {
             ok = false;
             break;
@@ -323,13 +332,11 @@ export async function runSkjoldrCommand(
     args: string[],
     timeoutMs: number
 ): Promise<{ exitCode: number | null; stdout: string; stderr: string }> {
-    const commandPath = resolvedCommand;
+    const commandPath = locateSkjoldrProgram(resolvedCommand);
 
     const spawnSpec = buildSkjoldrSpawnSpec(commandPath, args ?? []);
 
-    // By its full path: Windows would try the folder we are in before PATH.
-    const file = isBareName(spawnSpec.file) ? findOnPath(spawnSpec.file) : spawnSpec.file;
-    if (!file) throw new Error(`Skjoldr can't start: ${spawnSpec.file} is not on PATH`);
+    const file = locateSkjoldrProgram(spawnSpec.file); // python3, pwsh, cmd.exe
 
     const mark = randomUUID();
     return await new Promise((resolve, reject) => {
