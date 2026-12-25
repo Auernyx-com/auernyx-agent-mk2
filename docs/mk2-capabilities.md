@@ -224,6 +224,7 @@ Environment overrides:
 - `AUERNYX_HOST` (default: `127.0.0.1`)
 - `AUERNYX_PORT` (default: `43117`)
 - `AUERNYX_SECRET` (default: the daemon makes one at its first start, saves it in `.auernyx/daemon.secret` and reuses it. You must set your own the moment `AUERNYX_HOST` is set to anything non-loopback: the daemon refuses to start without it, see `SECURITY.md`)
+- `AUERNYX_ALLOWED_HOSTS` (default: none) — extra host names the daemon may be reached by, separated by commas, such as `mybox.lan`
 - `AUERNYX_MAX_BODY_BYTES` (default: `65536`)
 - `AUERNYX_RATE_WINDOW_MS` (default: `10000`)
 - `AUERNYX_RATE_MAX` (default: `30`)
@@ -428,7 +429,7 @@ Commands:
 ## Daemon HTTP API
 
 Every request:
-- `Host` must be an IP address or `localhost`, else `403 forbidden_host`. When `AUERNYX_HOST` makes the daemon listen beyond this machine, any name works.
+- `Host` must be an IP address, `localhost`, the name in `AUERNYX_HOST`, or one in `AUERNYX_ALLOWED_HOSTS`, else `403 forbidden_host`.
 - `Origin`, when a browser sends one, must be the daemon's own page, else `403 forbidden_origin`.
 - A `POST` must be `content-type: application/json`, else `415 json_required`.
 

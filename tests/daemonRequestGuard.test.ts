@@ -232,12 +232,59 @@ test("a refused start leaves no lock behind", async () => {
   (await startTestDaemon(repoRoot)).close(); // was: daemon_already_running
 });
 
-test("listening beyond this machine, any host name works but other websites are still refused", () => {
+test("host names are checked however the daemon listens, and AUERNYX_ALLOWED_HOSTS adds your own", () => {
   const ask = (bind: string, headers: Record<string, string>) =>
     checkRequestSource({ method: "POST", headers: { "content-type": "application/json", ...headers } } as any, bind)?.error ?? null;
-  assert.equal(ask("0.0.0.0", { host: "mybox.lan:43117" }), null);
-  assert.equal(ask("0.0.0.0", { host: "mybox.lan", origin: "https://mybox.lan" }), null);
-  assert.equal(ask("0.0.0.0", { host: "mybox.lan", origin: "https://evil.example" }), "forbidden_origin");
-  assert.equal(ask("127.0.0.1", { host: "mybox.lan:43117" }), "forbidden_host");
-  assert.equal(ask("127.0.0.1", { host: "[::1]:43117", origin: "http://[::1]:43117" }), null);
+  const saved = process.env.AUERNYX_ALLOWED_HOSTS;
+  try {
+    delete process.env.AUERNYX_ALLOWED_HOSTS;
+    for (const bind of ["127.0.0.1", "127.0.0.2", "LOCALHOST", "0.0.0.0"]) {
+      assert.equal(ask(bind, { host: "evil.example:43117", origin: "http://evil.example:43117" }), "forbidden_host", bind);
+      assert.equal(ask(bind, { host: "[::1]:43117", origin: "http://[::1]:43117" }), null, bind);
+    }
+    assert.equal(ask("mybox.lan", { host: "mybox.lan:43117" }), null);
+    process.env.AUERNYX_ALLOWED_HOSTS = "other.lan, MyBox.lan";
+    assert.equal(ask("0.0.0.0", { host: "mybox.lan:43117" }), null);
+    assert.equal(ask("0.0.0.0", { host: "mybox.lan", origin: "https://mybox.lan" }), null);
+    assert.equal(ask("0.0.0.0", { host: "mybox.lan", origin: "https://evil.example" }), "forbidden_origin");
+    assert.equal(ask("0.0.0.0", { host: "evil.example" }), "forbidden_host");
+  } finally {
+    if (saved === undefined) delete process.env.AUERNYX_ALLOWED_HOSTS;
+    else process.env.AUERNYX_ALLOWED_HOSTS = saved;
+  }
+});
+
+test("a .gitignore that already covers the secret is left alone, so the repo stays clean", async () => {
+  const repoRoot = makeGitRepoRoot();
+  fs.writeFileSync(path.join(repoRoot, ".gitignore"), "logs/\n");
+  fs.mkdirSync(path.join(repoRoot, ".auernyx"), { recursive: true });
+  fs.writeFileSync(path.join(repoRoot, ".auernyx", ".gitignore"), "*\n!.gitignore\n");
+  execFileSync("git", ["add", "-A"], { cwd: repoRoot });
+  execFileSync("git", ["commit", "-qm", "ignore"], { cwd: repoRoot });
+  (await startTestDaemon(repoRoot)).close();
+  assert.equal(execFileSync("git", ["status", "--porcelain"], { cwd: repoRoot, encoding: "utf8" }), "");
+});
+
+test("a linked .auernyx/.gitignore is never written through, and no secret is saved", { skip: process.platform === "win32" }, async () => {
+  const repoRoot = makeGitRepoRoot();
+  fs.writeFileSync(path.join(repoRoot, ".gitignore"), "");
+  const outside = path.join(makeServerRepoRoot(), "outside.txt");
+  fs.writeFileSync(outside, "mine\n");
+  fs.mkdirSync(path.join(repoRoot, ".auernyx"), { recursive: true });
+  fs.symlinkSync(outside, path.join(repoRoot, ".auernyx", ".gitignore"));
+  await assert.rejects(startTestDaemon(repoRoot), /\.gitignore/);
+  assert.equal(fs.readFileSync(outside, "utf8"), "mine\n");
+  assert.equal(fs.existsSync(secretFile(repoRoot)), false);
+});
+
+test("a saved secret still works when the git rule can't be added", async () => {
+  const repoRoot = makeServerRepoRoot();
+  fs.mkdirSync(path.join(repoRoot, ".auernyx", ".gitignore"), { recursive: true }); // a folder: can't be written
+  fs.writeFileSync(secretFile(repoRoot), "a".repeat(43) + "\n", { mode: 0o600 });
+  const daemon = await startTestDaemon(repoRoot);
+  try {
+    assert.equal((await ping(daemon.port, { "x-auernyx-secret": "a".repeat(43) })).status, 200);
+  } finally {
+    daemon.close();
+  }
 });

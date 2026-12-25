@@ -1,3 +1,4 @@
+import { spawnSync } from "child_process";
 import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
@@ -54,18 +55,25 @@ function readSavedSecret(file: string): string | null {
 }
 
 // --root can point at a repo that doesn't ignore .auernyx/, and the secret must
-// never be committed there. The rule also hides this .gitignore itself.
+// never be committed there. Adds a rule only when git doesn't already ignore it:
+// an edited .gitignore would make the repo dirty and block approved writes.
 function keepOutOfGit(repoRoot: string) {
+    const git = spawnSync("git", ["check-ignore", "-q", ".auernyx/daemon.secret"], { cwd: repoRoot, timeout: 5000 });
+    if (git.status === 0) return;
+
     const file = path.join(repoRoot, ".auernyx", ".gitignore");
     let text = "";
     try {
+        // Git doesn't follow a linked .gitignore, and it could point anywhere.
+        if (!fs.lstatSync(file).isFile()) throw new Error(`${file} is not a regular file`);
         text = fs.readFileSync(file, "utf8");
     } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
     }
     if (text.split(/\r?\n/).includes("/daemon.secret*")) return;
-    if (text === "") text = "/.gitignore\n";
-    fs.writeFileSync(file, text + (text.endsWith("\n") ? "" : "\n") + "/daemon.secret*\n", "utf8");
+    // Added at the end, never rewritten, so a crash can't lose the rules there.
+    const start = text === "" ? "/.gitignore\n" : text.endsWith("\n") ? "" : "\n";
+    fs.appendFileSync(file, `${start}/daemon.secret*\n`, "utf8");
 }
 
 // For the daemon. Throws rather than ever running without a secret.
@@ -74,6 +82,17 @@ export function loadOrCreateDaemonSecret(repoRoot: string): { secret: string; sa
     if (configured !== null) return { secret: configured, savedAt: null };
 
     const file = daemonSecretPath(repoRoot);
+    const saved = readSavedSecret(file);
+    if (saved !== null) {
+        try {
+            keepOutOfGit(repoRoot);
+        } catch (e) {
+            // eslint-disable-next-line no-console
+            console.error(`[daemon] Make sure git ignores ${file}: the rule for it can't be added (${(e as Error).message}).`);
+        }
+        return { secret: saved, savedAt: file };
+    }
+
     const cantSave = (e: unknown) => new Error(
         `refusing to start: the daemon secret can't be kept safely in ${file} (${(e as Error).message}). ` +
         `Fix that, or set AUERNYX_SECRET.`
@@ -84,8 +103,6 @@ export function loadOrCreateDaemonSecret(repoRoot: string): { secret: string; sa
     } catch (e) {
         throw cantSave(e);
     }
-    const saved = readSavedSecret(file);
-    if (saved !== null) return { secret: saved, savedAt: file };
 
     const secret = crypto.randomBytes(32).toString("base64url");
     // Written in full under another name first, so a crash can't leave half a file.

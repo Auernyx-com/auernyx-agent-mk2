@@ -46,7 +46,7 @@ import { getKintsugiPolicy, policyHash, verifyKintsugiIntegrity } from "./kintsu
 import { runLifecycle } from "./runLifecycle";
 import { ensureGenesisRecord, verifyProvenance, activateJudgment, clearJudgment, appendProvenanceAudit, judgmentInForce, recordSealedCopyIfMissing } from "./provenance";
 import { configuredDaemonSecret, loadOrCreateDaemonSecret } from "./daemonSecret";
-import { checkRequestSource, isLoopbackHost } from "./requestSource";
+import { checkRequestSource } from "./requestSource";
 import { readGovernanceLock } from "./governanceLock";
 import { infractionLogProblem, readOpenInfractions } from "./feneris";
 import { getModuleHealthStatus } from "./moduleRegistry";
@@ -1018,7 +1018,8 @@ async function computeTreeHealth(repoRoot: string): Promise<TreeHealth> {
 // check's stated reasoning (see runInternal in router.ts) and
 // acquireSingleInstanceLock's existing throw-at-startup pattern below.
 export function assertSafeToBind(host: string, secretConfigured: boolean): void {
-    if (isLoopbackHost(host) || secretConfigured) return;
+    const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "localhost", "[::1]"]);
+    if (LOOPBACK_HOSTS.has(host) || secretConfigured) return;
     throw new Error(
         `refusing to start: AUERNYX_HOST is ${JSON.stringify(host)} (not loopback) with no ` +
         `AUERNYX_SECRET/daemon.secret configured -- this would expose every capability, ` +
@@ -1107,7 +1108,11 @@ function startLockedDaemon(repoRoot: string, instance: { release: () => void }) 
         const refused = checkRequestSource(req, host);
         if (refused) {
             recordRefusedRequest(req, refused.error);
-            return writeJson(res, refused.status, { ok: false, error: refused.error } satisfies DaemonRunResponse);
+            return writeJson(res, refused.status, {
+                ok: false,
+                error: refused.error,
+                ...(refused.error === "forbidden_host" ? { hints: { reason: "To allow this host name, add it to AUERNYX_ALLOWED_HOSTS and restart the daemon." } } : {}),
+            } satisfies DaemonRunResponse);
         }
 
         // Was an exact `req.url === "/"` check, which only ever matches a
