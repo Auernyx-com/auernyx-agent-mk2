@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026-12-25 — Test scripts accept a running daemon that needs attention
+
+`/health` answers 503 when the daemon is running but needs attention (lock,
+Judgment, open infraction, damaged infraction log). Two test scripts read that
+as a daemon that failed to start. The shipped config hits it on every run: the
+`squad-bat` module isn't in `config/allowlist.json`, so `/health` is never ok.
+
+- `scripts/test-agent-independence.sh`: accepts any real `/health` reply and
+  prints it when it is not ok. It used to stop with no message and leave its
+  daemon running; it now stops its own daemon on every exit. It refuses to start
+  if something already answers on port 43117, instead of testing that one.
+- `tools/smoke-topdown.ps1`: a 503 counts as ready and is logged as `[WARN]`. No
+  answer still fails. NOT TESTED: PowerShell is not installed on the dev machine.
+- `docs/SMOKE_TOPDOWN.md`: explains the new warning.
+
 ## 2026-12-24 — A damaged infraction log no longer reads as "all clear"
 
 One damaged line in `.auernyx/feneris/infractions.ndjson` makes the whole log

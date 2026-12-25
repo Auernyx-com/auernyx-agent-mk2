@@ -46,5 +46,6 @@ Exit codes:
 
 - **Read-only daemon routing**: controlled ops are expected to be refused by a read-only daemon. Smoke topdown forces controlled ops to run locally via `--no-daemon`.
 - **Missing genesis**: if `.auernyx/provenance/genesis.json` is missing, controlled operations may be refused by provenance enforcement. Fix by enabling a write-capable local run that creates genesis.
+- **`[WARN] Daemon is running but reports a problem in this repo (503)`**: not a failure by itself. `/health` answers 503 for a governance lock, Obsidian's Judgment, an open infraction or a damaged infraction log. `/health/detail` says which.
 - **Daemon doesn’t come ready**: port collision, stale process, or firewall. The first step attempts to kill stale listeners; if this repeats, inspect the log.
 

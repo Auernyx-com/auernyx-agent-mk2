@@ -11,7 +11,22 @@ echo ""
 # Colors for output
 GREEN='\033[0;32m'
 BLUE='\033[0;34m'
+YELLOW='\033[0;33m'
 NC='\033[0m' # No Color
+
+HEALTH_URL="http://127.0.0.1:43117/health"
+DAEMON_PID=""
+
+# Runs on every exit, so a failed check never leaves the daemon behind.
+# Only ever stops the daemon this script started.
+stop_daemon() {
+    [ -n "$DAEMON_PID" ] || return 0
+    kill "$DAEMON_PID" 2>/dev/null || true
+    # Wait for the process to fully exit
+    wait "$DAEMON_PID" 2>/dev/null || true
+    DAEMON_PID=""
+}
+trap stop_daemon EXIT
 
 echo -e "${BLUE}1. Testing Headless CLI (local execution, no daemon)${NC}"
 echo "   Running: AUERNYX_NO_DAEMON=1 node ./dist/clients/cli/auernyx.js memory"
@@ -20,27 +35,36 @@ echo -e "   ${GREEN}✓ Headless CLI works independently (local execution)${NC}"
 echo ""
 
 echo -e "${BLUE}2. Testing Daemon (HTTP API server)${NC}"
+if curl -s --max-time 5 "$HEALTH_URL" >/dev/null 2>&1; then
+    echo "   Error: something already answers on port 43117, so this test can't start its own daemon."
+    echo "   Stop it first, then run this again."
+    exit 1
+fi
 echo "   Starting daemon..."
 node ./dist/clients/cli/auernyx-daemon.js --root . > /dev/null 2>&1 &
 DAEMON_PID=$!
 
-# Wait for daemon to become ready by polling the health endpoint (max 30 seconds)
+# Wait for a real /health reply, one with "tree" (max 30 seconds). A running
+# daemon that needs attention answers 503 with "ok":false: it is up, not failed.
 echo "   Waiting for daemon to become ready..."
 MAX_WAIT=30
 WAITED=0
-until curl -s http://127.0.0.1:43117/health >/dev/null 2>&1; do
+HEALTH=""
+until HEALTH=$(curl -s --max-time 5 "$HEALTH_URL" 2>/dev/null) && [[ "$HEALTH" == *'"tree"'* ]]; do
     if [ "$WAITED" -ge "$MAX_WAIT" ]; then
         echo "   Error: Daemon did not become ready within ${MAX_WAIT} seconds"
-        kill "$DAEMON_PID" 2>/dev/null || true
+        [ -z "$HEALTH" ] || echo "   Last reply: $HEALTH"
         exit 1
     fi
     sleep 1
     WAITED=$((WAITED + 1))
 done
 
-echo "   Testing health endpoint..."
-curl -s http://127.0.0.1:43117/health | grep -q '"ok":true'
 echo -e "   ${GREEN}✓ Daemon health endpoint responding${NC}"
+if [[ "$HEALTH" != *'"ok":true'* ]]; then
+    echo -e "   ${YELLOW}! Daemon is running but reports a problem in this repo:${NC}"
+    echo "     $HEALTH"
+fi
 
 echo "   Testing browser UI endpoint..."
 curl -s http://127.0.0.1:43117/ui | grep -q "Auernyx Mk2"
@@ -54,12 +78,10 @@ echo -e "   ${GREEN}✓ CLI successfully delegates to daemon${NC}"
 echo ""
 
 echo "   Stopping daemon..."
-if ! kill "$DAEMON_PID" 2>/dev/null; then
+if ! kill -0 "$DAEMON_PID" 2>/dev/null; then
     echo "   Warning: Daemon process $DAEMON_PID not found or already stopped"
-else
-    # Wait for daemon process to fully exit before testing fallback behavior
-    wait "$DAEMON_PID" 2>/dev/null || true
 fi
+stop_daemon
 sleep 1
 
 echo -e "${BLUE}4. Testing CLI fallback (daemon stopped)${NC}"
