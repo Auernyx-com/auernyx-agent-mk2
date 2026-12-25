@@ -62,9 +62,7 @@ test("head_ref and base_ref now flow through env", () => {
   const requiredSnippets = [
     "HEAD_REF: ${{ github.event.pull_request.head.ref }}",
     "BASE_REF: ${{ github.base_ref }}",
-    'git fetch origin "$HEAD_REF"',
-    'git checkout "$HEAD_REF"',
-    'git reset --hard "origin/$HEAD_REF"',
+    'origin "HEAD:refs/heads/$HEAD_REF"',
     'git fetch origin "$BASE_REF"',
   ];
   for (const snippet of requiredSnippets) {
@@ -79,10 +77,6 @@ test("authorization chain excludes assignees and requested reviewers", () => {
       "for login in assignee_logins + reviewer_logins + approved_reviewer_logins + [actor]:"
     ),
     "old, overly-permissive authorization chain is still present"
-  );
-  assert.ok(
-    content.includes("for login in approved_reviewer_logins + [actor]:"),
-    "expected the narrowed authorization chain"
   );
 });
 
@@ -137,7 +131,7 @@ test("Dependabot PRs: no robot pushes to their branch, approval re-runs the gate
   const job = content.slice(content.indexOf("  dependabot-approval:"), content.indexOf("  gate:\n"));
   assert.ok(job.includes("contents: read") && !job.includes("contents: write"), "approval job must be read-only");
   assert.ok(!/git push|git commit/.test(job), "approval job must never push");
-  assert.ok(job.includes("ref: ${{ github.event.pull_request.base.sha }}"), "approval job must use main's rules, not the PR's");
+  assert.ok(/^ {10}ref: refs\/heads\/main$/m.test(job), "approval job must use main's rules, not the PR's");
   assert.ok(content.includes("MK2_DEPENDABOT_APPROVED_BY: ${{ needs.dependabot-approval.outputs.approved_by }}"));
   assert.ok(content.includes("MK2_IS_DEPENDABOT_PR: ${{ github.event.pull_request.user.login == 'dependabot[bot]' }}"));
 });

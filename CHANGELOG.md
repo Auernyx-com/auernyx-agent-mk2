@@ -1,5 +1,25 @@
 # Changelog
 
+## 2026-12-25 — The PR gate judges the right commit, on a current approval
+
+**For PRs by someone not on the allowlist:** a new push now cancels the approval, so approve
+again after it. PRs by an allowlisted author work as before, and so does a Dependabot rebase.
+
+- **Which commit:** the gate looked a PR's branch up by name, so a fork's PR could get a
+  same-named branch of this repo judged instead. It now judges the PR's exact commit, and
+  `tools/ci_gate.py` stops if it is looking at another one.
+- **Which approval:** any past approval counted, even after a later "request changes" or new
+  commits. Now each allowlisted login's latest review counts, and an approval only for the
+  commit it was given on. All reviews are read, not only the first 30.
+- **Who may authorize:** the allowlist, the gate script and the review rules come from main,
+  not from the PR. A change to them takes effect after it is merged. Pushing to or reopening
+  someone else's PR no longer counts as being its author.
+- **Record commit:** the gate adds a missing record only if the branch still holds the commit
+  the run started from, so it can't bring back a commit you just removed.
+- **Dependabot:** the commits checked must be the ones the gate judges. If the PR changes
+  during the run, that run fails and the newer commit gets its own.
+- **Tests:** the gate's real workflow steps now run against throwaway repos in the test suite.
+
 ## 2026-12-25 — Text and paths no longer change what runs
 
 **After updating:** restart a running daemon. A command must now be the first words of what
