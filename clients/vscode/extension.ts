@@ -107,10 +107,11 @@ function reportedFailure(outputs: unknown): string | undefined {
     if (!Array.isArray(outputs)) return undefined;
     for (const { stepId, output } of outputs) {
         if (output?.ok !== false && output?.approved !== false) continue;
-        const why = [output.error, output.reasoning, output.notes, output.warnings, output.whatWouldBeRequired]
+        const why = [output.error, output.reasoning, output.notes, output.warnings, output.whatWouldBeRequired,
+            output.mk2?.warnings, output.kintsugi?.warnings] // the memory check's two ledgers
             .flat()
             .filter((v) => typeof v === "string" && v.trim());
-        return `${stepId} ran but reported a failure: ${why.join("; ") || "no reason given"}`;
+        return `${stepId} ran but reported a failure: ${why.join("; ") || "see its output in the Auernyx panel"}`;
     }
     return undefined;
 }

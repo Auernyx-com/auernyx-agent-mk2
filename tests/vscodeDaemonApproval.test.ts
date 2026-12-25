@@ -12,7 +12,7 @@ import { makeGitRepoRoot, startTestDaemon, TestDaemon } from "./helpers/testDaem
 
 process.setMaxListeners(200);
 
-const CAPS = ["scanRepo", "baselinePre", "fenerisPrep", "governanceUnlock", "rollbackKnownGood", "skjoldrFirewallRestoreBaseline", "searchDocPreview", "searchDocApply"];
+const CAPS = ["scanRepo", "memoryCheck", "baselinePre", "fenerisPrep", "governanceUnlock", "rollbackKnownGood", "skjoldrFirewallRestoreBaseline", "searchDocPreview", "searchDocApply"];
 const APPLY = "auernyx.askApply";
 const ASK = "auernyx.ask";
 const TYPED = ["baseline pre", "a reason", "Test Approver"];
@@ -151,6 +151,12 @@ for (const via of ["daemon", "local"] as const) {
     const untyped = await makeLockedRepo();
     assert.match((await unlock(untyped, "apply")).dialogs[0], /User did not approve/);
     assert.equal(ran(untyped).length, 0);
+
+    const damaged = await makeLockedRepo();
+    const memory = await vscode(damaged, daemonFor(damaged), { user: { command: ASK, inputs: ["memory"] } });
+    const found = JSON.parse(fs.readFileSync(path.join(ran(damaged)[0].dir, "outputs.json"), "utf8")).outputs[0].output;
+    assert.equal(found.ok, false);
+    assert.ok(found.mk2.warnings.length > 0 && memory.dialogs[0].includes(found.mk2.warnings[0]), memory.dialogs[0]);
 
     const root = await makeLockedRepo();
     const r = await unlock(root, "APPLY");
