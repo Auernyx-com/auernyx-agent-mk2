@@ -234,6 +234,8 @@ Environment overrides:
 - `AUERNYX_RATE_WINDOW_MS` (default: `10000`)
 - `AUERNYX_RATE_MAX` (default: `30`)
 
+A number that is mistyped (`AUERNYX_RATE_MAX=abc`) or a `daemon.secret` without quotes stops the daemon from starting, and the message names it. An empty value counts as not set.
+
 ### Option B — CLI (daemon-first, local fallback)
 
 After compile:
@@ -275,8 +277,8 @@ Prereqs:
 3) Propose policy changes:
 - `propose fixes`
 
-4) Apply a policy change (CONTROLLED changes require typed APPLY):
-- `propose fixes apply <SUGGESTION_ID>`
+4) Apply a policy change:
+- `propose apply <SUGGESTION_ID> --apply` (needs APPLY typed, or `--confirm APPLY` in a script; `enter-failed-closed` doesn't)
 
 5) If needed, rollback policy to a KGS:
 - `rollback list`
@@ -543,6 +545,8 @@ The allowlist lives at:
 - `config/allowlist.json`
 
 If a capability is not allowlisted, the router will refuse to run it.
+
+`config/vscode-policy.json` holds a few more rules. Its `not_enforced` list names the settings no code reads: changing those changes nothing. The write gate and the receipts are built into the code, not set there.
 
 ---
 

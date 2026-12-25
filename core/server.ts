@@ -1,4 +1,4 @@
-import { capabilityRequiresApproval, createPolicy, getCapabilityMeta, loadAllowlist } from "./policy";
+import { capabilityRequiresApproval, createPolicy, getCapabilityMeta, isKnownCapability, loadAllowlist } from "./policy";
 import { createState } from "./state";
 import { Ledger } from "./ledger";
 import { createRouter, Router } from "./router";
@@ -68,12 +68,15 @@ function tryReadPid(lockPath: string): number | undefined {
     }
 }
 
-function isProcessAlive(pid: number): boolean {
+// Is the daemon that wrote this lock still running? EPERM means the process
+// exists but belongs to someone else. That is the daemon if the lock file is
+// theirs too. If the lock is ours, our daemon is gone and its number was reused.
+export function lockHolderAlive(pid: number, lockOwner: number | undefined): boolean {
     try {
         process.kill(pid, 0);
         return true;
-    } catch {
-        return false;
+    } catch (e) {
+        return (e as NodeJS.ErrnoException).code === "EPERM" && (process.getuid === undefined || lockOwner !== process.getuid());
     }
 }
 
@@ -85,7 +88,7 @@ function acquireSingleInstanceLock(repoRoot: string): { lockPath: string; releas
         fs.closeSync(fd);
     } catch {
         const pid = tryReadPid(lockPath);
-        if (typeof pid === "number" && isProcessAlive(pid)) {
+        if (typeof pid === "number" && lockHolderAlive(pid, fs.statSync(lockPath, { throwIfNoEntry: false })?.uid)) {
             throw new Error("daemon_already_running");
         }
         // Stale lock: remove and retry once.
@@ -123,7 +126,22 @@ export function createCore(repoRoot: string): AuernyxCore {
     const state = createState();
     const policy = createPolicy(repoRoot);
     const cfg = loadConfig(repoRoot);
-    const ledger = new Ledger(repoRoot, { writeEnabled: cfg.writeEnabled });
+    // Writes can be turned on in the config while this runs; the ledger then
+    // starts. It never stops: a deleted or edited config must not end the record.
+    let recording = cfg.writeEnabled;
+    const ledger = new Ledger(repoRoot, {
+        writeEnabled: () => {
+            if (recording) return true;
+            try {
+                if (!loadConfig(repoRoot).writeEnabled) return false;
+            } catch {
+                return false; // Nothing runs on an unreadable config, and the caller is told why.
+            }
+            // Seal first: a ledger without a seal reads as a deleted seal.
+            ensureGenesisRecord(repoRoot, { writeEnabled: true });
+            return (recording = true);
+        },
+    });
 
     // Startup provenance verification (behavior first).
     ensureGenesisRecord(repoRoot, { writeEnabled: cfg.writeEnabled });
@@ -225,7 +243,7 @@ function getMetaResult(repoRoot: string, sessionId: string, rawIntent: string): 
     }
     // help/capabilities/list
     const allowlist = loadAllowlist(repoRoot);
-    const capabilities = allowlist.allowedCapabilities.map((name) => {
+    const capabilities = allowlist.allowedCapabilities.filter(isKnownCapability).map((name) => {
         const meta = getCapabilityMeta(name);
         return {
             name: meta.name,
@@ -235,8 +253,12 @@ function getMetaResult(repoRoot: string, sessionId: string, rawIntent: string): 
         };
     });
 
+    const unknown = allowlist.allowedCapabilities.filter((name) => !isKnownCapability(name));
+
     return {
         capabilities,
+        // Names in config/allowlist.json that no capability has, such as a typo.
+        ...(unknown.length ? { unknownInAllowlist: unknown } : {}),
         routingExamples: [
             "scan",
             "scan <path>",
@@ -315,6 +337,10 @@ async function readRequestBody(
 ): Promise<{ ok: true; body: unknown } | { ok: false }> {
     try {
         const body = await readJson(req, maxBodyBytes);
+        if (body === null || typeof body !== "object" || Array.isArray(body)) {
+            writeJson(res, 400, { ok: false, error: "body_must_be_a_json_object" } satisfies DaemonRunResponse);
+            return { ok: false };
+        }
         return { ok: true, body };
     } catch (err) {
         if (err instanceof Error && err.message === "payload_too_large") {
@@ -850,8 +876,7 @@ function writeJson(res: http.ServerResponse, status: number, body: unknown) {
 // ledger AND the daemon's own stderr under the same id: the ledger writes
 // nothing when writes are disabled or its lock is busy, and a failure must
 // never be hidden from the operator.
-function writeInternalError(res: http.ServerResponse, core: AuernyxCore, route: string, err: unknown) {
-    const errorId = crypto.randomUUID();
+function writeInternalError(res: http.ServerResponse, core: AuernyxCore, route: string, err: unknown, errorId: string = crypto.randomUUID()) {
     const msg = err instanceof Error ? err.message : String(err);
     // eslint-disable-next-line no-console
     console.error(`[daemon] ${route} failed, ref=${errorId}: ${msg}`);
@@ -1052,16 +1077,29 @@ export function startDaemon(repoRoot: string) {
     }
 }
 
+// A number from the environment. Empty counts as not set. A typo stops the start:
+// as NaN it would turn the request limit off without a word.
+function numberSetting(name: string, fallback: number, min = 1, max?: number): number {
+    const raw = process.env[name]?.trim();
+    if (!raw) return fallback;
+    const n = Number(raw);
+    if (Number.isInteger(n) && n >= min && (max === undefined || n <= max)) return n;
+    throw new Error(`refusing to start: ${name} is ${JSON.stringify(raw)}, but it must be a whole number ${max === undefined ? `of ${min} or more` : `from ${min} to ${max}`}. Fix it or remove it.`);
+}
+
+// Pages that can fail without a body being read; anything else is "other".
+const GET_ROUTES = ["/ui", "/health", "/obsidian-judgment", "/ledger", "/config", "/receipts"];
+
 function startLockedDaemon(repoRoot: string, instance: { release: () => void }) {
     const cfg = loadConfig(repoRoot);
-    const host = process.env.AUERNYX_HOST ?? cfg.daemon.host;
-    const port = process.env.AUERNYX_PORT ? Number(process.env.AUERNYX_PORT) : cfg.daemon.port;
+    const host = process.env.AUERNYX_HOST?.trim() || cfg.daemon.host;
+    const port = numberSetting("AUERNYX_PORT", cfg.daemon.port, 0, 65535);
     assertSafeToBind(host, configuredDaemonSecret(repoRoot) !== null);
     const { secret, savedAt: secretSavedAt } = loadOrCreateDaemonSecret(repoRoot);
-    const maxBodyBytes = Number(process.env.AUERNYX_MAX_BODY_BYTES ?? cfg.daemon.maxBodyBytes ?? 65536);
+    const maxBodyBytes = numberSetting("AUERNYX_MAX_BODY_BYTES", cfg.daemon.maxBodyBytes ?? 65536);
 
-    const windowMs = Number(process.env.AUERNYX_RATE_WINDOW_MS ?? cfg.daemon.rateLimit?.windowMs ?? 10_000);
-    const maxRequests = Number(process.env.AUERNYX_RATE_MAX ?? cfg.daemon.rateLimit?.maxRequests ?? 30);
+    const windowMs = numberSetting("AUERNYX_RATE_WINDOW_MS", cfg.daemon.rateLimit?.windowMs ?? 10_000);
+    const maxRequests = numberSetting("AUERNYX_RATE_MAX", cfg.daemon.rateLimit?.maxRequests ?? 30);
     const rateState = new Map<string, { start: number; count: number }>();
 
     function checkRateLimit(req: http.IncomingMessage, res: http.ServerResponse): boolean {
@@ -1111,7 +1149,42 @@ function startLockedDaemon(repoRoot: string, instance: { release: () => void }) 
         }
     }
 
-    const server = http.createServer(async (req, res) => {
+    // The last stop for an error nothing else handled: one bad file or setting
+    // must not stop the daemon. Some pages need no secret, so a web page could
+    // cause errors all day: at most one ledger entry per page per minute. Another
+    // error on that page goes to stderr, once, so it is never hidden.
+    const failedState = new Map<string, { loggedAt: number; refs: Map<string, string> }>();
+    function answerFailure(req: http.IncomingMessage, res: http.ServerResponse, err: unknown) {
+        if (res.headersSent) {
+            // Too late for an error answer. Cut it off, so it can't pass as complete.
+            // eslint-disable-next-line no-console
+            console.error(`[daemon] an answer broke off: ${err instanceof Error ? err.message : String(err)}`);
+            res.destroy();
+            return;
+        }
+        const page = (req.url ?? "").split("?")[0];
+        const route = page === "/" ? page : GET_ROUTES.find((r) => page.startsWith(r)) ?? "other";
+        const message = err instanceof Error ? err.message : String(err);
+        const last = failedState.get(route);
+        const errorId = crypto.randomUUID();
+        if (last && Date.now() - last.loggedAt < 60_000) {
+            const ref = last.refs.get(message) ?? errorId;
+            if (ref === errorId) {
+                last.refs.set(message, errorId);
+                // eslint-disable-next-line no-console
+                console.error(`[daemon] ${route} failed, ref=${errorId}, NOT written to ledger (one entry a minute): ${message}`);
+            }
+            return writeJson(res, 500, { ok: false, error: `internal_error ref=${ref}` } satisfies DaemonRunResponse);
+        }
+        failedState.set(route, { loggedAt: Date.now(), refs: new Map([[message, errorId]]) });
+        writeInternalError(res, core, route, err, errorId);
+    }
+
+    const server = http.createServer((req, res) => {
+        handleRequest(req, res).catch((err) => answerFailure(req, res, err));
+    });
+
+    async function handleRequest(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
         if (!req.url || !req.method) {
             return writeJson(res, 400, { ok: false, error: "bad request" } satisfies DaemonRunResponse);
         }
@@ -1144,7 +1217,7 @@ function startLockedDaemon(repoRoot: string, instance: { release: () => void }) 
                                 health: "/health",
                         };
 
-                        const url = new URL(req.url, `http://${host}:${port}`);
+                        const url = new URL(req.url, "http://localhost");
                         const format = String(url.searchParams.get("format") ?? "").toLowerCase();
                         const wantsJson = format === "json" || accept.includes("application/json");
                         const looksLikeBrowser = accept.includes("text/html") || /Mozilla\//i.test(userAgent);
@@ -1257,7 +1330,7 @@ function startLockedDaemon(repoRoot: string, instance: { release: () => void }) 
             if (!checkRateLimit(req, res)) return;
             if (!requireSecret(req, res, secret)) return;
 
-            const url = new URL(req.url, `http://${host}:${port}`);
+            const url = new URL(req.url, "http://localhost");
             const tail = toInt(url.searchParams.get("tail"), 50);
             const ledgerPath = path.join(repoRoot, "logs", "ledger.ndjson");
 
@@ -1310,7 +1383,7 @@ function startLockedDaemon(repoRoot: string, instance: { release: () => void }) 
             if (!checkRateLimit(req, res)) return;
             if (!requireSecret(req, res, secret)) return;
 
-            const url = new URL(req.url, `http://${host}:${port}`);
+            const url = new URL(req.url, "http://localhost");
             const segments = url.pathname.split("/").filter(Boolean);
             // segments[0] === "receipts"
             const baseDir = path.join(repoRoot, ".auernyx", "receipts");
@@ -1628,12 +1701,12 @@ function startLockedDaemon(repoRoot: string, instance: { release: () => void }) 
         }
 
         return writeJson(res, 404, { ok: false, error: "not found" } satisfies DaemonRunResponse);
-    });
+    }
 
     server.listen(port, host, () => {
         // Deterministic, short status line.
         // eslint-disable-next-line no-console
-        console.log(`Auernyx daemon listening on http://${host}:${port}`);
+        console.log(`Auernyx daemon listening on http://${host.includes(":") && !host.startsWith("[") ? `[${host}]` : host}:${port}`);
         // The file, never the secret itself.
         // eslint-disable-next-line no-console
         if (secretSavedAt) console.log(`Secret for the /ui page is in ${secretSavedAt} (same one every start)`);

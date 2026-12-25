@@ -1,4 +1,5 @@
 import type { RouterContext } from "../core/router";
+import { postToWorker } from "../core/workerRequest";
 
 const KENNR_WORKER_URL = "https://kennr-worker.justinaiark101.workers.dev";
 
@@ -40,19 +41,10 @@ export async function kennrDesignDnaSynthesize(ctx: RouterContext, input?: unkno
 
     let dna: unknown;
     try {
-        const res = await fetch(`${KENNR_WORKER_URL}/api/analyze/dna`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({
-                extraction_ids: data.extraction_ids,
-                project_name: data.project_name,
-            }),
+        dna = await postToWorker("Kennr", `${KENNR_WORKER_URL}/api/analyze/dna`, {
+            extraction_ids: data.extraction_ids,
+            project_name: data.project_name,
         });
-        if (!res.ok) {
-            const detail = await res.text().catch(() => res.statusText);
-            throw new Error(`Kennr worker returned ${res.status}: ${detail}`);
-        }
-        dna = await res.json();
     } catch (e: unknown) {
         const msg = e instanceof Error ? e.message : String(e);
         ctx.ledger?.append(ctx.sessionId, "kennr.dna.synthesize.error", { error: msg });

@@ -20,7 +20,7 @@ process.setMaxListeners(200);
 
 const CLI = path.join(__dirname, "..", "clients", "cli", "auernyx.js");
 const approval = { ...validApproval, identity: "Test Approver", apply: true, confirm: "APPLY", acknowledgedRollbackPointIds: ["rb-1"] };
-const applyArgs = ["skjoldr", "apply-profile", "home", "--reason", "test", "--identity", "Test Approver", "--apply"];
+const applyArgs = ["skjoldr", "apply-profile", "home", "--reason", "test", "--identity", "Test Approver", "--apply", "--confirm", "APPLY"];
 
 // A git repo whose firewall tool takes `delayMs` to apply and logs each apply.
 function makeSlowApplyRepo(delayMs: number, failVerb: "" | "status" | "--dry-run" = ""): { repoRoot: string; applies: () => number } {

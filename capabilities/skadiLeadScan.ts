@@ -1,4 +1,5 @@
 import type { RouterContext } from "../core/router";
+import { postToWorker } from "../core/workerRequest";
 
 const SKADI_WORKER_URL = "https://skadi.justinaiark101.workers.dev";
 
@@ -43,16 +44,7 @@ export async function skadiLeadScan(ctx: RouterContext, input?: unknown): Promis
 
     let scan: unknown;
     try {
-        const res = await fetch(`${SKADI_WORKER_URL}/hunt`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ market: marketIdx }),
-        });
-        if (!res.ok) {
-            const detail = await res.text().catch(() => res.statusText);
-            throw new Error(`Skadi worker returned ${res.status}: ${detail}`);
-        }
-        scan = await res.json();
+        scan = await postToWorker("Skadi", `${SKADI_WORKER_URL}/hunt`, { market: marketIdx });
     } catch (e: unknown) {
         const msg = e instanceof Error ? e.message : String(e);
         ctx.ledger?.append(ctx.sessionId, "skadi.lead-scan.error", { market: marketName, error: msg });

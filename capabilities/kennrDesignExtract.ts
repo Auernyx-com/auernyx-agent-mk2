@@ -1,4 +1,5 @@
 import type { RouterContext } from "../core/router";
+import { postToWorker } from "../core/workerRequest";
 
 const KENNR_WORKER_URL = "https://kennr-worker.justinaiark101.workers.dev";
 
@@ -50,16 +51,7 @@ export async function kennrDesignExtract(ctx: RouterContext, input?: unknown): P
 
     let extraction: unknown;
     try {
-        const res = await fetch(endpoint, {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify(body),
-        });
-        if (!res.ok) {
-            const detail = await res.text().catch(() => res.statusText);
-            throw new Error(`Kennr worker returned ${res.status}: ${detail}`);
-        }
-        extraction = await res.json();
+        extraction = await postToWorker("Kennr", endpoint, body);
     } catch (e: unknown) {
         const msg = e instanceof Error ? e.message : String(e);
         ctx.ledger?.append(ctx.sessionId, "kennr.extract.error", { error: msg });

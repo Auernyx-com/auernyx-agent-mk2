@@ -252,7 +252,7 @@ function nextValidStateForRefusal(code: string, reason: string, mayHaveRun: bool
     if (reason === "preflight_git_dirty") return "Commit or stash your changes, then try again.";
     if (reason === "preflight_git_unavailable") return "Make sure git is installed and this folder is a git repo, then try again.";
     if (reason === READ_ONLY_DAEMON) return "Restart the daemon with AUERNYX_WRITE_ENABLED=1, or stop it to run this in VS Code.";
-    if (reason === "risk_tolerance_insufficient") return "High-risk commands need the Kintsugi risk tolerance at CONTROLLED. To propose that with the CLI: propose apply enable-riskTolerance-controlled --apply.";
+    if (reason === "risk_tolerance_insufficient") return "High-risk commands need the Kintsugi risk tolerance at CONTROLLED. To propose that with the CLI: propose apply enable-riskTolerance-controlled --apply (it asks you to type APPLY).";
     if (reason.includes("approverIdentity not configured")) return "Set governance.approverIdentity in config/auernyx.config.json first. On a sealed repo that edit needs a re-seal.";
     if (reason.startsWith("no_authority")) return "Type the approver identity exactly as set in config/auernyx.config.json (governance.approverIdentity).";
     if (code === "obsidian_judgment" || reason === "obsidian_judgment_active") return "Monitor-only: run Scan/Memory; fix provenance or enable write to create genesis.";

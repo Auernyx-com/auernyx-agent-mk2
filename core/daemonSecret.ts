@@ -20,7 +20,8 @@ const PLACEHOLDER = /^\s*<set AUERNYX_SECRET\b/;
 
 export function configuredDaemonSecret(repoRoot: string): string | null {
     // An empty AUERNYX_SECRET counts as not set; it must not hide the config's.
-    for (const secret of [process.env.AUERNYX_SECRET, loadConfig(repoRoot).daemon.secret]) {
+    const fromConfig = loadConfig(repoRoot).daemon;
+    for (const secret of [process.env.AUERNYX_SECRET, fromConfig.secret]) {
         if (!secret || secret.trim().length === 0) continue;
         if (PLACEHOLDER.test(secret)) {
             throw new Error(
@@ -30,6 +31,7 @@ export function configuredDaemonSecret(repoRoot: string): string | null {
         }
         return secret;
     }
+    if (fromConfig.secretProblem) throw new Error(`refusing to start: ${fromConfig.secretProblem}, or set AUERNYX_SECRET.`);
     return null;
 }
 

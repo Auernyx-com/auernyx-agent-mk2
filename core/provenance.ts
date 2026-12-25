@@ -939,7 +939,8 @@ export function activateJudgment(
 export function clearJudgment(repoRoot: string) {
     try {
         const p = judgmentPath(repoRoot);
-        if (fs.existsSync(p)) fs.unlinkSync(p);
+        if (!fs.existsSync(p)) return;
+        fs.unlinkSync(p);
         appendProvenanceAudit(repoRoot, { kind: "judgment.cleared" });
     } catch {
         // ignore

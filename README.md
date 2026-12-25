@@ -113,7 +113,7 @@ The CLI supports non-interactive approvals so automation doesn’t hang on promp
 - `--reason <TEXT>` (required to skip prompts)
 - `--identity <TEXT>` (only required when `governance.approverIdentity` is configured)
 - `--apply` (required for any mutating operation)
-- `--confirm APPLY` (legacy; implied by `--apply`)
+- `--confirm APPLY` (needed with `--apply` for high-risk commands and `propose apply`, except `enter-failed-closed`; at a terminal you are asked to type it instead)
 
 Examples:
 
