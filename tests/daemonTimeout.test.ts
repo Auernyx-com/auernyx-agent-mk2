@@ -371,3 +371,28 @@ test("CLI: a firewall apply rejected by its own dry run exits 3", async () => {
   assert.doesNotMatch(r.stderr, /may have changed/);
   assert.equal(applies(), 0);
 });
+
+test("VS Code: a slow write runs once and says so; a write that failed partway opens its receipt", async () => {
+  for (const failed of [false, true]) {
+    // The profile apply needs structured input, which can't be typed in VS Code. The export doesn't.
+    const { repoRoot } = makeSlowApplyRepo(0);
+    const log = path.join(repoRoot, "logs", "exports.log");
+    fs.writeFileSync(path.join(repoRoot, "slow-tool.js"), `#!/usr/bin/env node
+require("fs").appendFileSync(${JSON.stringify(log)}, "export\\n");
+setTimeout(() => process.stdout.write(JSON.stringify({ ok: ${!failed}, path: ${JSON.stringify(path.join(repoRoot, "package.json"))} })), ${failed ? 0 : 2500});
+`);
+    fs.writeFileSync(path.join(repoRoot, "config", "allowlist.json"), JSON.stringify({ allowedCapabilities: ["skjoldrFirewallExportBaseline"] }));
+    execFileSync("git", ["commit", "-qam", "export tool"], { cwd: repoRoot });
+    const daemon = await startTestDaemon(repoRoot, { writeEnabled: true });
+    try {
+      const r = await runVsCode(repoRoot, (run) => withPort(daemon.port, run), "Open Receipt",
+        { command: "auernyx.askApply", inputs: ["skjoldr export baseline", "test", "Test Approver", "APPLY"] });
+      assert.equal(fs.readFileSync(log, "utf8"), "export\n");
+      assert.equal(/Daemon is still working\. Closing this won't stop the run\./.test(r.log), !failed);
+      assert.deepEqual(r.titles, failed ? ["CHECK THE RECEIPT"] : []);
+      assert.equal(r.opened.filter((f) => f.endsWith("final.json")).length, failed ? 1 : 0);
+    } finally {
+      daemon.close();
+    }
+  }
+});

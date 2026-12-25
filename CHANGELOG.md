@@ -1,5 +1,41 @@
 # Changelog
 
+## 2026-12-24 — VS Code commands work with a daemon running, and can write
+
+Reproduced first: with a daemon running, Scan Repo ended as REFUSED
+(`step_approval_required`) because the extension never sent an approval.
+Without one, `baseline pre` with Apply was refused too: the extension never sent
+the approver identity or the rollback acknowledgement.
+
+- `clients/vscode/extension.ts`: with or without a daemon, a plan whose steps are
+  all read-only is approved automatically, as in the CLI, with that reason in the
+  receipt. Any other plan is shown first (command, repo, steps, risk, how to undo
+  it), then needs a typed reason and, for Apply commands, the approver identity.
+  Changed on purpose: a local scan no longer asks. `feneris` still does: it is
+  marked read-only but can add to the infraction log.
+- A daemon started for another repo used to run the command there while VS Code
+  reported success. Now nothing runs and both repos are named. If the daemon
+  stops or changes while the person is approving, nothing runs. In these cases
+  only a read-only command offers "Run locally".
+- An unarmed write says "Preview only, nothing changed", not "Ran baselinePre".
+- A step that ran but reported a failure in its own output (a governance unlock
+  that stayed locked, for example) is shown as such, not as "Ran governanceUnlock".
+- High-risk plans need APPLY typed in full; their audit record says it was.
+- Apply refuses a write whose details VS Code can't pass on (which snapshot,
+  which suggestion) and says where to run it instead. It would have ignored the details.
+  `search doc` is refused the same way, preview included.
+  Apply works for `baseline pre`, `governance self-test`, `governance unlock` and
+  `skjoldr export baseline`.
+- Refusal advice now fits the reason: uncommitted changes, no git, a read-only
+  daemon, a wrong or missing approver, and too low a risk tolerance.
+- "CHECK THE RECEIPT" and daemon refusals have an Open Receipt button, and a
+  successful daemon run prints its receipt folder.
+- `core/daemonClient.ts`, `core/server.ts`: a daemon refusal carries its reason
+  (such as `preflight_git_dirty`), not just the code; the CLI prints it too.
+  `/plan` replies include `repoRoot`. A request the daemon won't plan is refused
+  right away instead of asking for approval first.
+- Tested against a stand-in for the `vscode` module, not in real VS Code.
+
 ## 2026-12-24 — A slow step can no longer run twice
 
 Reproduced first: with a daemon running, a firewall apply that took 2.5 seconds

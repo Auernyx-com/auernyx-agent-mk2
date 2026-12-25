@@ -9,10 +9,14 @@ export interface DaemonRunResponse {
     capability?: string;
     result?: unknown;
     error?: string;
-    // Set when the error code alone would mislead: a receipt failure, a daemon
-    // that stopped answering, or a write that failed after it started. Callers
-    // must show it (and any result).
+    // Why it failed, in more detail than the error code. Callers must show it
+    // (and any result).
     reason?: string;
+    // Folder of the step's receipt, when known.
+    receiptDirPath?: string;
+    // The repo the daemon works on; it may not be the caller's. Set with
+    // step_approval_required.
+    daemonRepoRoot?: string;
     // Something ran, or may have: running it again could repeat a write.
     mayHaveRun?: boolean;
 }
@@ -21,6 +25,8 @@ export interface DaemonRunResponse {
 export const DAEMON_BUSY = "daemon_busy";
 // A step was sent and its result never came back. It may have run.
 export const OUTCOME_UNKNOWN = "outcome_unknown";
+// The plan or repo is no longer the one the person approved. Nothing ran.
+export const DAEMON_CHANGED = "daemon_changed";
 // The daemon went away between steps: earlier ones ran, the next was not sent.
 export const DAEMON_LOST_PARTWAY = "daemon_lost_partway";
 
@@ -41,6 +47,9 @@ export interface DaemonClientOptions {
     stepTimeoutMs?: number;
     // Called once if a step is still running after SLOW_STEP_MS.
     onSlowStep?: () => void;
+    // What the person approved. If the daemon now answers with something else,
+    // no step is sent.
+    approved?: { planId?: string; daemonRepoRoot?: string };
 }
 
 const CONNECT_TIMEOUT_MS = 1500;
@@ -144,6 +153,11 @@ function getDaemonSecret(repoRoot: string): string {
     return typeof secret === "string" ? secret : "";
 }
 
+function receiptDirIn(holder: any): Pick<DaemonRunResponse, "receiptDirPath"> {
+    const dir = holder?.receipt?.dirPath;
+    return typeof dir === "string" ? { receiptDirPath: dir } : {};
+}
+
 // What the receipts on disk say about a request the daemon never answered.
 function receiptLines(receiptsDir: string, requestId: string): string {
     const found = findReceiptsByRequestId(receiptsDir, requestId);
@@ -153,6 +167,11 @@ function receiptLines(receiptsDir: string, requestId: string): string {
     return found
         .map((r) => `Receipt for ${r.stepId ?? "run"}: ${r.dirPath} (${r.status ? `finished: ${r.status}${r.writesStarted?.length ? ", but it may have changed something" : ""}` : "not finished: still running, or stopped partway"})`)
         .join("\n");
+}
+
+function lastReceiptDir(receiptsDir: string, requestId: string): Pick<DaemonRunResponse, "receiptDirPath"> {
+    const dir = findReceiptsByRequestId(receiptsDir, requestId).pop()?.dirPath;
+    return dir ? { receiptDirPath: dir } : {};
 }
 
 // null means the daemon was never reached and nothing was sent to run, so the
@@ -231,12 +250,19 @@ export async function tryRunViaDaemon(
         // The daemon may have been started for another repo; its receipts are there.
         const planReceiptDir = planJson?.result?.receipt?.dirPath;
         if (typeof planReceiptDir === "string") receiptsDir = path.dirname(planReceiptDir);
+        const daemonRepoRoot = typeof planJson?.result?.repoRoot === "string" ? planJson.result.repoRoot : undefined;
         const capability = typeof planJson?.capability === "string" ? planJson.capability : undefined;
 
-        // No point asking for approval: the run can't be recorded.
-        const planProblem = planResp.status >= 400 ? receiptFailureDetail(planJson) : {};
-        if (planProblem.reason) {
-            return { ok: false, capability, error: typeof planJson.error === "string" ? planJson.error : `HTTP ${planResp.status}`, ...planProblem };
+        // No point asking for approval: there is no plan to approve, or the run
+        // can't be recorded.
+        if (planResp.status >= 400) {
+            return {
+                ok: false,
+                capability,
+                error: typeof planJson.error === "string" ? planJson.error : `HTTP ${planResp.status}`,
+                ...(typeof planJson.hints?.reason === "string" ? { reason: planJson.hints.reason } : {}),
+                ...receiptFailureDetail(planJson)
+            };
         }
 
         const stepIds: string[] = Array.isArray(plan?.steps)
@@ -251,7 +277,17 @@ export async function tryRunViaDaemon(
                 capability,
                 error: "step_approval_required",
                 // Include plan so callers can decide whether to auto-approve READ_ONLY flows.
-                result: { plan }
+                result: { plan },
+                daemonRepoRoot
+            };
+        }
+
+        if (opts.approved && (opts.approved.planId !== plan?.planId || opts.approved.daemonRepoRoot !== daemonRepoRoot)) {
+            return {
+                ok: false,
+                capability,
+                error: DAEMON_CHANGED,
+                reason: "The daemon changed while you were approving: its plan or its repo is no longer the one you approved. Nothing ran."
             };
         }
 
@@ -294,6 +330,8 @@ export async function tryRunViaDaemon(
                     ok: false,
                     capability: lastCapability,
                     error: typeof stepJson?.error === "string" ? stepJson.error : `HTTP ${stepResp.status}`,
+                    ...(typeof stepJson?.hints?.reason === "string" ? { reason: stepJson.hints.reason } : {}),
+                    ...receiptDirIn(stepJson?.hints),
                     ...(writes.length ? {
                         mayHaveRun: true,
                         reason: `${stepId} failed${why}. These steps may have changed something, and it was not undone: ${writes.join(",")}. Check the receipt before running this again.\n${receiptLines(receiptsDir, requestId)}`
@@ -308,6 +346,7 @@ export async function tryRunViaDaemon(
             ok: Boolean(lastStepJson?.ok),
             capability: lastCapability,
             result: lastStepJson?.result,
+            ...receiptDirIn(lastStepJson?.result),
             error: typeof lastStepJson?.error === "string" ? lastStepJson.error : undefined
         };
     } catch (err) {
@@ -323,6 +362,7 @@ export async function tryRunViaDaemon(
                 ok: false,
                 error: DAEMON_LOST_PARTWAY,
                 mayHaveRun: true,
+                ...lastReceiptDir(receiptsDir, requestId),
                 reason: `The daemon went away. ${sendingStepId} was not started.${earlier} Check the receipt before running this again.\n${receiptLines(receiptsDir, requestId)}`
             };
         }
@@ -332,6 +372,7 @@ export async function tryRunViaDaemon(
                 ok: false,
                 error: OUTCOME_UNKNOWN,
                 mayHaveRun: true,
+                ...lastReceiptDir(receiptsDir, requestId),
                 reason: `The daemon did not report a result for ${sendingStepId} (${detail}). It may have run, or may still be running.${earlier} Don't run this again until you check the receipt.\n${receiptLines(receiptsDir, requestId)}`
             };
         }

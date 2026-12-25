@@ -1,0 +1,9 @@
+{
+  "governance_record": "2026-12-25-branch-fix-vscode-daemon-approval",
+  "authorization_logic": "Ghostwolf101 authorized via allowlist for branch fix/vscode-daemon-approval: fix: VS Code commands work with a daemon running, and can write (record committed by the author in the PR's first push, tools/open-pr.sh)",
+  "signature": "Ghostwolf101-2026-12-25-fix/vscode-daemon-approval",
+  "authorizedBy": "Ghostwolf101",
+  "authorizedAt": "2026-12-25",
+  "reason": "fix/vscode-daemon-approval: fix: VS Code commands work with a daemon running, and can write",
+  "branch": "fix/vscode-daemon-approval"
+}
