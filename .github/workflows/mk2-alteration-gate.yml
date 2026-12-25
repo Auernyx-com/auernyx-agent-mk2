@@ -82,8 +82,9 @@ jobs:
       # nothing here may end up in the record commit.
       - name: Take the allowlist and rules from main
         run: |
-          # main as it is now; the event's base.sha can be older.
-          git fetch origin main
+          # main as it is now; the event's base.sha can be older. The full
+          # name, because a tag called main would win over the branch.
+          git fetch origin refs/heads/main
           mkdir -p "$RUNNER_TEMP/gate-rules"
           git show "FETCH_HEAD:governance/alteration-program/authorization/allowlist.json" > "$RUNNER_TEMP/gate-rules/allowlist.json"
           git show "FETCH_HEAD:.github/scripts/avrs-dependabot.js" > "$RUNNER_TEMP/gate-rules/avrs-dependabot.js"
@@ -451,7 +452,7 @@ jobs:
       - name: Checkout main's rules
         uses: actions/checkout@v4
         with:
-          ref: main
+          ref: refs/heads/main
 
       - name: Check the live approval
         id: check
@@ -512,11 +513,11 @@ jobs:
       # to either one takes effect after it is merged.
       - name: Use main's gate script and allowlist
         run: |
-          git fetch origin main
+          git fetch origin refs/heads/main
           git checkout FETCH_HEAD -- tools/ci_gate.py governance/alteration-program/authorization/allowlist.json
 
       - name: Fetch Base Branch
-        run: git fetch origin main:main
+        run: git fetch origin refs/heads/main:refs/heads/main
 
       - name: Run Alteration Gate (Fail-Closed)
         env:

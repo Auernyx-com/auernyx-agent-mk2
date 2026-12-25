@@ -326,6 +326,15 @@ scenario("a login taken off main's allowlist can't authorize a PR that was alrea
   blocked(s.run({ ref: "work", sha, author: OWNER }), /Fail-closed: authorizedBy 'Ghostwolf101' is not in the allowlist/);
 });
 
+scenario("a tag named main can't stand in for the main branch", (s) => {
+  const sha = s.branch("work", { "a.txt": "a" }, { record: true });
+  git(s.up, "checkout", "-q", "--detach", "main");
+  write(s.up, ALLOWLIST, JSON.stringify({ authorizedLogins: [OWNER, "writer"] }));
+  write(s.up, "tools/ci_gate.py", "print('PASS')\n");
+  git(s.up, "tag", "main", commit(s.up, "not main"));
+  blocked(s.run({ ref: "work", sha, author: "writer" }), NOT_VOUCHED);
+});
+
 scenario("the owner pushing to or reopening someone else's PR doesn't authorize it", (s) => {
   const sha = s.branch("work", { "a.txt": "a" }, { record: true });
   blocked(s.run({ ref: "work", sha, author: "writer", actor: OWNER }), NOT_VOUCHED);

@@ -131,7 +131,7 @@ test("Dependabot PRs: no robot pushes to their branch, approval re-runs the gate
   const job = content.slice(content.indexOf("  dependabot-approval:"), content.indexOf("  gate:\n"));
   assert.ok(job.includes("contents: read") && !job.includes("contents: write"), "approval job must be read-only");
   assert.ok(!/git push|git commit/.test(job), "approval job must never push");
-  assert.ok(/^ {10}ref: main$/m.test(job), "approval job must use main's rules, not the PR's");
+  assert.ok(/^ {10}ref: refs\/heads\/main$/m.test(job), "approval job must use main's rules, not the PR's");
   assert.ok(content.includes("MK2_DEPENDABOT_APPROVED_BY: ${{ needs.dependabot-approval.outputs.approved_by }}"));
   assert.ok(content.includes("MK2_IS_DEPENDABOT_PR: ${{ github.event.pull_request.user.login == 'dependabot[bot]' }}"));
 });
