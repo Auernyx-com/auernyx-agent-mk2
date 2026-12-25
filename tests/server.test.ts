@@ -301,7 +301,51 @@ test("/ledger returns recorded entries and redacts a configured secret from them
   }
 });
 
+// The daemon never writes its own secret to the ledger, so the test above passes
+// with no hiding at all. This one puts secrets in the ledger first.
+test("/ledger hides secret and authorization fields at any depth, and nothing else", async () => {
+  const repoRoot = makeServerRepoRoot();
+  const daemon = await startTestDaemon(repoRoot, { writeEnabled: true });
+  try {
+    const entry = {
+      event: "test.entry",
+      data: { note: "keep me", apiSecret: "hide-1", list: [{ "X-Auernyx-Secret": "hide-2" }, { Authorization: "hide-3" }] },
+    };
+    fs.appendFileSync(path.join(repoRoot, "logs", "ledger.ndjson"), JSON.stringify(entry) + "\n");
+    const r = await httpRequest(daemon.port, "GET", "/ledger");
+    assert.equal(r.status, 200);
+    assert.ok(!r.bodyText.includes("hide-"), "no secret value may be in the answer");
+    const got = (r.json as any).entries.find((e: any) => e.event === "test.entry");
+    assert.deepEqual(got.data, {
+      note: "keep me",
+      apiSecret: "[REDACTED]",
+      list: [{ "X-Auernyx-Secret": "[REDACTED]" }, { Authorization: "[REDACTED]" }],
+    });
+  } finally {
+    daemon.close();
+  }
+});
+
 // ─── /config ────────────────────────────────────────────────────────────────
+
+// Same reason: /config only says whether a secret is set, so put one in a file
+// it does show.
+test("/config hides a secret that sits in the policy it shows", async () => {
+  const repoRoot = makeServerRepoRoot();
+  const daemon = await startTestDaemon(repoRoot, { writeEnabled: true });
+  try {
+    const policyFile = path.join(repoRoot, ".auernyx", "kintsugi", "policy", "active.policy.json");
+    fs.mkdirSync(path.dirname(policyFile), { recursive: true });
+    const policy = fs.existsSync(policyFile) ? JSON.parse(fs.readFileSync(policyFile, "utf8")) : {};
+    fs.writeFileSync(policyFile, JSON.stringify({ ...policy, webhookSecret: "hide-me" }));
+    const r = await httpRequest(daemon.port, "GET", "/config");
+    assert.equal(r.status, 200);
+    assert.ok(!r.bodyText.includes("hide-me"), "the secret value may not be in the answer");
+    assert.equal((r.json as any).result.kintsugi.policy.webhookSecret, "[REDACTED]");
+  } finally {
+    daemon.close();
+  }
+});
 
 test("/config reports the effective daemon config and redacts the secret", async () => {
   const repoRoot = makeServerRepoRoot();
