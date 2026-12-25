@@ -397,6 +397,7 @@ More structured CLI inputs:
   - `node dist/clients/cli/auernyx.js rollback list --limit 10`
 - Restore KGS:
   - `node dist/clients/cli/auernyx.js rollback restore <KGS_ID>`
+  - Refused before any change if the snapshot's copy of the allowlist and config is missing or damaged. `--policy-only` rolls back just the policy.
 - Propose fixes (read-only):
   - `node dist/clients/cli/auernyx.js propose`
 - Apply a suggested fix (mutating):
@@ -412,6 +413,14 @@ More structured CLI inputs:
   - `node dist/clients/cli/auernyx.js skjoldr apply-profile <NAME>`
   - `node dist/clients/cli/auernyx.js skjoldr apply-ruleset <FILE>`
   - `node dist/clients/cli/auernyx.js skjoldr advise inbound rules`
+
+Exit codes:
+
+- `0` ran, and its own answer is OK
+- `1` wrong usage, `2` no such command, `3` refused, `4` not approved
+- `5` something ran or may have: check the receipt, don't just retry
+- `6` ran, but its own answer is a failure (`ok:false` or `approved:false`), such as a `memory` check that finds a broken audit chain. The answer is still printed.
+- `99` crashed
 
 ### Option C — VS Code extension
 
@@ -448,6 +457,8 @@ Notes:
 - A damaged infraction log puts `branch` and `leaf` `OUT_OF_TOLERANCE`.
 
 ### GET /health/detail
+
+Each registered module has a `state`: `on`, `off` (`"enabled": false` in `config/module-registry.json`: left off on purpose, not a problem) or `missing` (not on the allowlist: `branch` is out of tolerance).
 Returns:
 - The same status codes and levels, with the reasons for each level. With a damaged infraction log, the infraction counts are `null` (unknown) and `branch.infraction_log_problem` says what is wrong.
 

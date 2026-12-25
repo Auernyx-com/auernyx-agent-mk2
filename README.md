@@ -171,12 +171,12 @@ Behavior:
 This repository now includes a dependency-review scaffold for governed Dependabot handling:
 
 - `capabilities/analyzeDependency.ts` — read-only dependency analysis capability scaffold
-- `.github/workflows/auernyx-dependency-review.yml` — runs scaffold logic for Dependabot PRs
+- `.github/workflows/auernyx-dependency-review.yml` — checks every changed direct package of a Dependabot PR (`tools/dependency-review.mjs`), comments the results, and is red if one could not be checked
 - `.github/workflows/dependabot-auto-merge.yml` — constrained Dependabot auto-merge flow
 - `.github/PULL_REQUEST_TEMPLATE/dependabot.md` — dependency review checklist
 - `docs/auernyx-dependency-analysis.md` and `docs/dependency-review-integration.md` — architecture + integration references
 
-Route dependency analysis intent via CLI/daemon text like: `analyze dependency`.
+From the CLI: `analyze dependency --package <NAME> --from <VERSION> --to <VERSION>`.
 
 ### Governance law (invariants)
 

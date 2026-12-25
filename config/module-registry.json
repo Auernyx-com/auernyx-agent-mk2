@@ -52,6 +52,7 @@
       "version": "1.0.0",
       "attached_at": "2026-05-05T00:00:00.000Z",
       "repo": "https://github.com/Auernyx-com/SQUAD",
+      "enabled": false,
       "capabilities": [
         "squadBatPathfinderRoute",
         "squadBatHousingScreen",

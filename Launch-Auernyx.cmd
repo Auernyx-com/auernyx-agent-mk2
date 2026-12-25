@@ -90,7 +90,9 @@ echo [Mk2] This will kill stale daemon + locks, start read-only daemon,
 echo [Mk2] verify HTTP negotiation, run read-only checks, then run controlled
 echo [Mk2] operations locally with --no-daemon --confirm APPLY.
 echo.
-start "Auernyx Mk2 Smoke Topdown" cmd /k "powershell -NoProfile -ExecutionPolicy Bypass -File \"%~dp0tools\smoke-topdown.ps1\" & echo. & echo [Mk2] Smoke exit code: %errorlevel% & echo. & pause"
+REM PowerShell prints the code itself: cmd fills in %errorlevel% before the test has run.
+set "MK2_SMOKE=%~dp0tools\smoke-topdown.ps1"
+start "Auernyx Mk2 Smoke Topdown" powershell -NoProfile -ExecutionPolicy Bypass -NoExit -Command "& $env:MK2_SMOKE; Write-Host ''; Write-Host ('[Mk2] Smoke exit code: ' + $LASTEXITCODE)"
 popd
 exit /b 0
 

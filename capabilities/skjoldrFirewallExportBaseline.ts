@@ -49,9 +49,18 @@ export async function skjoldrFirewallExportBaseline(ctx: RouterContext, _input?:
     if (!snapshotPath) throw new Error("Skjoldr export JSON did not include a snapshot path");
     if (!fs.existsSync(snapshotPath)) throw new Error(`Skjoldr snapshot path does not exist: ${snapshotPath}`);
 
-    const snapshotHash = extractHash(exported);
+    const reportedHash = extractHash(exported);
     const computedHash = sha256FileHex(snapshotPath);
-    const pinnedHash = snapshotHash?.trim() ? snapshotHash.trim() : computedHash;
+    if (reportedHash && reportedHash.toLowerCase().replace(/^sha256:/, "") !== computedHash.toLowerCase()) {
+        return {
+            ok: false,
+            error: "The hash Skjoldr reported does not match the snapshot file. Don't pin this snapshot; export again.",
+            exported,
+            baselineSnapshotPath: snapshotPath,
+            reportedHash,
+            computedHash,
+        };
+    }
 
-    return { ok: true, exported, baselineSnapshotPath: snapshotPath, baselineSnapshotHash: pinnedHash, computedHash };
+    return { ok: true, exported, baselineSnapshotPath: snapshotPath, baselineSnapshotHash: computedHash, computedHash };
 }

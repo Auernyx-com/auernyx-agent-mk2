@@ -27,6 +27,7 @@ const crypto = require("crypto");
 
 const verb = process.argv[2];
 const failVerb = process.env.FAKE_SKJOLDR_FAIL_VERB;
+if (process.env.FAKE_SKJOLDR_LOG) fs.appendFileSync(process.env.FAKE_SKJOLDR_LOG, verb + "\\n");
 
 if (verb && verb === failVerb) {
   process.stdout.write(JSON.stringify({
@@ -41,7 +42,9 @@ if (verb === "export") {
   const snapshotPath = path.join(os.tmpdir(), \`fake-skjoldr-snapshot-\${Date.now()}-\${Math.random().toString(36).slice(2)}.json\`);
   const content = JSON.stringify({ zones: [], exportedAt: new Date().toISOString() });
   fs.writeFileSync(snapshotPath, content);
-  const hash = crypto.createHash("sha256").update(content).digest("hex");
+  const real = crypto.createHash("sha256").update(content).digest("hex");
+  const forced = process.env.FAKE_SKJOLDR_HASH;
+  const hash = forced === "CAPS" ? "sha256:" + real.toUpperCase() : forced || real;
   process.stdout.write(JSON.stringify({
     ok: true,
     data: { verb, args: process.argv.slice(2), snapshot_path: snapshotPath, hash },

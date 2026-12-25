@@ -28,7 +28,7 @@ function Get-ScanFiles([string]$Root) {
 
       $rel = $_.FullName.Substring($Root.Length).TrimStart('\','/')
       foreach ($d in $skipDirs) {
-        if ($rel -like "$d\*") { return $false }
+        if ($rel -like "$d\*" -or $rel -like "$d/*") { return $false }
       }
       return $true
     }
@@ -61,8 +61,8 @@ function Read-BranchesConfig([string]$TrunkRoot) {
 $trunkRoot = Get-TrunkRoot
 
 $allHits = New-Object System.Collections.Generic.List[object]
-$trunkHits = Find-RootScanHits -Root $trunkRoot -Label 'TRUNK'
-if ($trunkHits) { $allHits.AddRange($trunkHits) }
+$trunkHits = @(Find-RootScanHits -Root $trunkRoot -Label 'TRUNK')
+foreach ($h in $trunkHits) { $allHits.Add($h) }
 
 if ($ScanBranches) {
   $cfg = Read-BranchesConfig -TrunkRoot $trunkRoot
@@ -75,8 +75,8 @@ if ($ScanBranches) {
       if (-not (Test-Path -LiteralPath $entry)) { continue }
       $entryPath = (Resolve-Path -LiteralPath $entry).Path
       $root = Split-Path -Parent $entryPath
-      $branchHits = Find-RootScanHits -Root $root -Label ("BRANCH:{0}" -f $bName)
-      if ($branchHits) { $allHits.AddRange($branchHits) }
+      $branchHits = @(Find-RootScanHits -Root $root -Label ("BRANCH:{0}" -f $bName))
+      foreach ($h in $branchHits) { $allHits.Add($h) }
     }
   }
 }
@@ -94,8 +94,13 @@ if ($allHits.Count -gt 0) {
 $brandScript = Join-Path $PSScriptRoot 'Scan-RetiredBrand.ps1'
 if (Test-Path -LiteralPath $brandScript) {
   & $brandScript -ScanBranches:$ScanBranches
+  if ($LASTEXITCODE -ne 0) {
+    Write-Host 'FAIL: the retired-word scan failed (see above).'
+    exit $LASTEXITCODE
+  }
 } else {
-  Write-Warning "WARN: missing retired-brand scanner: $brandScript"
+  Write-Host "FAIL: missing retired-word scanner: $brandScript"
+  exit 1
 }
 
 Write-Host 'OK: no hardcoded cross-branch paths found.'

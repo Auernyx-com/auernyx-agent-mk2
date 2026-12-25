@@ -112,6 +112,7 @@ test("reports FAILED_CLOSED with honeypot/circuit-breaker guidance and formats t
   useSocketPath(t, socketPath);
 
   const result = await fenerisSecurityStatus(ctx(repoRoot));
+  assert.equal(result.ok, false);
   assert.equal(result.system_state, "FAILED_CLOSED");
   assert.equal(result.last_event, "honeypot_trip");
   assert.equal(result.last_ts, "2026-01-01 12:34:56");
@@ -136,19 +137,44 @@ test("reports CONTROLLED as an anomaly contained, and falls back to last.event w
   assert.match(result.summary, /Anomaly detected and contained/);
 });
 
-test("reports any other state as nominal, with no last event when last is null", async (t) => {
+test("reports WITHIN_TOLERANCE as nominal, with no last event when last is null", async (t) => {
   const repoRoot = makeRepoRoot();
   const socketPath = path.join(repoRoot, "feneris.sock");
-  const server = await startFakeFenerisServer(socketPath, () => ({ system_state: "NOMINAL", last: null }));
+  const server = await startFakeFenerisServer(socketPath, () => ({ system_state: "WITHIN_TOLERANCE", last: null }));
   t.after(() => server.close());
   useSocketPath(t, socketPath);
 
   const result = await fenerisSecurityStatus(ctx(repoRoot));
-  assert.equal(result.system_state, "NOMINAL");
+  assert.equal(result.ok, true);
+  assert.equal(result.system_state, "WITHIN_TOLERANCE");
   assert.equal(result.last_event, null);
   assert.equal(result.last_ts, null);
   assert.match(result.summary, /Network security nominal/);
   assert.ok(!result.summary.includes("Last event"));
+});
+
+test("a state Feneris has no meaning for is never called nominal, and is not ok", async (t) => {
+  for (const system_state of ["COMPROMISED", "NOMINAL", "", null, 7]) {
+    const repoRoot = makeRepoRoot();
+    const socketPath = path.join(repoRoot, "feneris.sock");
+    const server = await startFakeFenerisServer(socketPath, () => ({ system_state, last: null }));
+    t.after(() => server.close());
+    useSocketPath(t, socketPath);
+    const result = await fenerisSecurityStatus(ctx(repoRoot));
+    assert.equal(result.ok, false, String(system_state));
+    assert.doesNotMatch(result.summary, /nominal\./);
+  }
+});
+
+test("a reply that is JSON but not a state report is an error, not a crash", async (t) => {
+  const repoRoot = makeRepoRoot();
+  const socketPath = path.join(repoRoot, "feneris.sock");
+  const server = await startRawFenerisServer(socketPath, "null\n");
+  t.after(() => server.close());
+  useSocketPath(t, socketPath);
+  const result = await fenerisSecurityStatus(ctx(repoRoot));
+  assert.equal(result.ok, false);
+  assert.equal(result.system_state, "UNKNOWN");
 });
 
 test("defaults to UNKNOWN system_state and 'unknown' last_event when the daemon omits them", async (t) => {
@@ -183,7 +209,8 @@ test("a connection refused/missing socket is reported as 'Socket unreachable', n
   useSocketPath(t, missingSocketPath);
 
   const result = await fenerisSecurityStatus(ctx(repoRoot));
-  assert.equal(result.system_state, "CONTROLLED");
+  assert.equal(result.ok, false);
+  assert.equal(result.system_state, "UNKNOWN");
   assert.match(result.summary, /Socket unreachable/);
   assert.ok(!result.summary.includes("groupadd"));
 
@@ -205,7 +232,8 @@ test("an EACCES/EPERM socket error gives the specific groupadd remediation summa
   useSocketPath(t, socketPath);
 
   const result = await fenerisSecurityStatus(ctx(repoRoot));
-  assert.equal(result.system_state, "CONTROLLED");
+  assert.equal(result.ok, false);
+  assert.equal(result.system_state, "UNKNOWN");
   assert.match(result.summary, /Socket permission denied/);
   assert.match(result.summary, /groupadd feneris/);
 

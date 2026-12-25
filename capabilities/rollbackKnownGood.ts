@@ -2,12 +2,12 @@ import type { RouterContext } from "../core/router";
 import { beforeAnyChange, policyChangeRefused, preflight, GovernanceRefusalError } from "../core/governanceRefusal";
 import { getApproverIdentity, getKintsugiPolicy, ledgerHasRecordHash, makeMfr, makeSnapshotHash, policyHash, recordFailure, recordHumanApprovedPolicyChange, severityForRisk, verifyKintsugiIntegrity } from "../core/kintsugi/memory";
 import { listKnownGoodSnapshotsWithPaths, type KnownGoodSnapshotEntry } from "../core/kintsugi/knownGood";
-import { restoreKnownGood } from "../core/knownGood";
+import { checkKnownGood, restoreKnownGood } from "../core/knownGood";
 import * as fs from "fs";
 
 export type RollbackInput =
     | { action?: "list"; limit?: number }
-    | { action: "restore"; kgsId: string };
+    | { action: "restore"; kgsId: string; policyOnly?: boolean };
 
 function daysBetween(aIso: string, bIso: string): number {
     const a = Date.parse(aIso);
@@ -155,6 +155,24 @@ export async function rollbackKnownGood(ctx: RouterContext, input?: unknown): Pr
             }));
         }
 
+        // Before any change: a rollback of only half the snapshot must be asked for.
+        const policyOnly = (parsed as any).policyOnly === true;
+        if (!policyOnly) {
+            try {
+                checkKnownGood(ctx.repoRoot, kgsId);
+            } catch (err) {
+                throw beforeAnyChange(new GovernanceRefusalError({
+                    system: "kintsugi:rollback",
+                    requestedAction: `Rollback to ${kgsId}`,
+                    refusalReason: "PRECONDITIONS_NOT_MET",
+                    policyRefs: [],
+                    riskLevel: "HIGH",
+                    whatWouldBeRequired: "A snapshot with an intact copy of the allowlist and config, or { policyOnly: true } to roll back only the policy (CLI: --policy-only)",
+                    notes: `The allowlist and config of this snapshot can't be restored: ${String(err)}`,
+                }));
+            }
+        }
+
         const before = getKintsugiPolicy(ctx.repoRoot);
         const after = snap.policy;
         // Same policy: the rollback record below is enough, there is no change to record.
@@ -191,20 +209,18 @@ export async function rollbackKnownGood(ctx: RouterContext, input?: unknown): Pr
             },
         });
 
-        let configRestored = false;
-        let configRestoreWarning: string | undefined;
+        const result = { restoredPolicyHash: policyHash(after), kgsId };
+        if (policyOnly) {
+            return { ok: true, ...result, configRestored: false, configRestoreWarning: "Policy-only rollback, as asked: allowlist and config were left alone." };
+        }
         try {
             restoreKnownGood(ctx.repoRoot, kgsId);
-            configRestored = true;
         } catch (err) {
-            configRestoreWarning = `Config snapshot not found for ${kgsId} — allowlist and config were not restored. ${String(err)}`;
-            ctx.ledger?.append(ctx.sessionId, "rollback.config_restore_skipped", {
-                kgsId,
-                reason: configRestoreWarning,
-            });
+            const error = `The policy was rolled back, but the allowlist and config were not, or only partly: ${String(err)}. Check both files in config/.`;
+            ctx.ledger?.append(ctx.sessionId, "rollback.config_restore_failed", { kgsId, reason: error });
+            return { ok: false, error, ...result, configRestored: false, configRestoreWarning: error };
         }
-
-        return { restoredPolicyHash: policyHash(after), kgsId, configRestored, configRestoreWarning };
+        return { ok: true, ...result, configRestored: true };
     }
 
     throw beforeAnyChange(new Error(`Unknown action: ${String(action)}`));

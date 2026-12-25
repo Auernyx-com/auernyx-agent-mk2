@@ -42,32 +42,33 @@ def run_cmd(cmd: List[str], cwd: Optional[Path] = None, check: bool = True) -> T
         return str(e), 1
 
 
+class GitError(Exception):
+    """Git could not answer, so nothing can be said about the history."""
+
+
+def run_git(*args: str) -> str:
+    """Run git in this repo and return its output. Raises GitError if it fails."""
+    output, rc = run_cmd(["git", "-C", str(REPO_ROOT), *args], check=False)
+    if rc != 0:
+        raise GitError(f"git {args[0]} failed (exit {rc})")
+    return output
+
+
 def get_all_commits() -> List[str]:
     """Get all commit SHAs in the repository."""
-    cmd = ["git", "-C", str(REPO_ROOT), "rev-list", "--all"]
-    output, rc = run_cmd(cmd, check=False)
-    if rc != 0:
-        return []
-    return [line.strip() for line in output.split('\n') if line.strip()]
+    commits = [line.strip() for line in run_git("rev-list", "--all").split('\n') if line.strip()]
+    if not commits:
+        raise GitError("git found no commits")
+    return commits
 
 
-def get_commit_info(commit_sha: str) -> Optional[Dict]:
+def get_commit_info(commit_sha: str) -> Dict:
     """Extract metadata from a git commit."""
     # Get commit details
-    cmd = [
-        "git", "-C", str(REPO_ROOT), "show",
-        "--no-patch",
-        "--format=%H%n%an%n%ae%n%ai%n%s%n%b",
-        commit_sha
-    ]
-    output, rc = run_cmd(cmd, check=False)
-    
-    if rc != 0:
-        return None
+    output = run_git("show", "--no-patch", "--format=%H%n%an%n%ae%n%ai%n%s%n%b", commit_sha)
     
     lines = output.split('\n')
-    if len(lines) < 5:
-        return None
+    lines += [""] * (5 - len(lines))  # a commit without a message
     
     full_sha = lines[0]
     author_name = lines[1]
@@ -77,13 +78,11 @@ def get_commit_info(commit_sha: str) -> Optional[Dict]:
     body = '\n'.join(lines[5:]) if len(lines) > 5 else ""
     
     # Get changed files
-    cmd = ["git", "-C", str(REPO_ROOT), "diff-tree", "--no-commit-id", "--name-only", "-r", commit_sha]
-    files_output, _ = run_cmd(cmd, check=False)
+    files_output = run_git("diff-tree", "--no-commit-id", "--name-only", "-r", commit_sha)
     changed_files = [f for f in files_output.split('\n') if f.strip()]
     
     # Get merge info (is this a merge commit?)
-    cmd = ["git", "-C", str(REPO_ROOT), "rev-list", "--parents", "-n", "1", commit_sha]
-    parents_output, _ = run_cmd(cmd, check=False)
+    parents_output = run_git("rev-list", "--parents", "-n", "1", commit_sha)
     parents = parents_output.split()
     is_merge = len(parents) > 2  # First element is the commit itself
     
@@ -196,9 +195,6 @@ def audit_repository() -> Dict:
     
     for commit_sha in all_commits:
         commit_info = get_commit_info(commit_sha)
-        if not commit_info:
-            continue
-        
         if is_dependabot_commit(commit_info):
             dependabot_commits.append(commit_info)
             
@@ -291,7 +287,11 @@ def main():
     args = parser.parse_args()
     
     # Run audit
-    audit_result = audit_repository()
+    try:
+        audit_result = audit_repository()
+    except GitError as e:
+        print(f"Error: AUDIT FAILED, nothing was checked: {e}", file=sys.stderr)
+        return 2
     
     # Output results
     if args.format == "json":
@@ -307,7 +307,7 @@ def main():
         if args.output:
             print(f"\nNote: Text format output to stdout only. Use --format json for file output.", file=sys.stderr)
     
-    # Exit with non-zero if violations found
+    # 1: violations found. 2 (above): the audit itself failed.
     return 1 if audit_result['ungoverned_commits'] > 0 else 0
 
 

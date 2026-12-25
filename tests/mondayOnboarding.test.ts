@@ -291,16 +291,52 @@ test("enable_monday_hil gates the 4 Monday capabilities, enable_rollback/enable_
   assert.ok(!caps.includes("searchDocApply")); // write_enabled was false
 });
 
-test("daemon_secret_required=true produces a placeholder, not an empty secret", async () => {
-  const repoRoot = makeRepoRoot();
-  const p1 = await runPhase1(repoRoot);
-  const p2 = await runPhase2(repoRoot, p1.session_id, GENERAL_DEV_SCOPE);
-  const answers: Record<string, boolean> = {};
-  for (const q of p2.questions) answers[q.id] = false;
-  answers["daemon_secret_required"] = true;
+test("the recommended config never carries a daemon secret, whatever the answer", async () => {
+  for (const answer of [true, false]) {
+    const repoRoot = makeRepoRoot();
+    const p1 = await runPhase1(repoRoot);
+    const p2 = await runPhase2(repoRoot, p1.session_id, GENERAL_DEV_SCOPE);
+    const answers: Record<string, boolean> = {};
+    for (const q of p2.questions) answers[q.id] = false;
+    answers["daemon_secret_required"] = answer;
 
-  const result = await runPhase3(repoRoot, p1.session_id, answers);
-  assert.match(result.recommended_config_patch.daemon.secret, /AUERNYX_SECRET/);
+    const result = await runPhase3(repoRoot, p1.session_id, answers);
+    assert.equal(result.status, "complete");
+    assert.equal(result.recommended_config_patch.daemon, undefined);
+    assert.match(result.apply_steps.join("\n"), /AUERNYX_SECRET/);
+  }
+});
+
+test("a no to the HIPAA policy, the approver identity or the genesis seal blocks onboarding, with no config", async () => {
+  const scope = { ...GENERAL_DEV_SCOPE, vertical: "healthcare", environment: "production" };
+  for (const id of ["phi_policy_confirmed", "production_identity_verified", "genesis_ready"]) {
+    const repoRoot = makeRepoRoot();
+    const p1 = await runPhase1(repoRoot);
+    const p2 = await runPhase2(repoRoot, p1.session_id, scope);
+    const answers: Record<string, boolean> = {};
+    for (const q of p2.questions) answers[q.id] = q.id !== id;
+
+    const blocked = await runPhase3(repoRoot, p1.session_id, answers);
+    assert.equal(blocked.ok, false);
+    assert.equal(blocked.status, "blocked");
+    assert.deepEqual(blocked.blocked_by, [id]);
+    assert.equal(blocked.recommended_config_patch, undefined);
+    assert.equal(blocked.recommended_allowlist, undefined);
+    const saved = fs.readFileSync(path.join(repoRoot, ".auernyx", "onboarding", "sessions.ndjson"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+    assert.deepEqual(saved[saved.length - 1].blocked_by, [id]);
+    assert.equal(saved[saved.length - 1].completed_at, undefined);
+
+    // The way out: the same session, once the answer is really yes.
+    const done = await runPhase3(repoRoot, p1.session_id, { ...answers, [id]: true });
+    assert.equal(done.status, "complete");
+    const last = () => JSON.parse(fs.readFileSync(path.join(repoRoot, ".auernyx", "onboarding", "sessions.ndjson"), "utf8").trim().split("\n").pop()!);
+    assert.equal(last().blocked_by, undefined);
+    assert.ok(last().completed_at);
+    // And back again: a later no is not saved as completed.
+    await runPhase3(repoRoot, p1.session_id, answers);
+    assert.deepEqual(last().blocked_by, [id]);
+    assert.equal(last().completed_at, undefined);
+  }
 });
 
 test("an out-of-range phase (0, 4, negative) reports invalid_phase", async () => {

@@ -55,6 +55,7 @@ interface OnboardingSession {
     questions?: OnboardingQuestion[];
     answers?: Record<string, boolean | string>;
     completed_at?: string;
+    blocked_by?: string[];
 }
 
 interface OnboardingInput {
@@ -322,11 +323,6 @@ function buildRecommendedConfig(
             governance: {
                 approverIdentity: scope.approver_identity
             },
-            daemon: {
-                secret: answers["daemon_secret_required"]
-                    ? "<set AUERNYX_SECRET env var — do not hardcode>"
-                    : ""
-            },
             monday: { llm: { provider: "", model: "" } }
         }
     };
@@ -347,6 +343,13 @@ function validateScope(scope: Partial<OnboardingScope>): string[] {
         errors.push(`environment must be one of: ${VALID_ENVIRONMENTS.join(" | ")}`);
     return errors;
 }
+
+// A "no" to one of these means the deployment is not ready, so there is no config to recommend.
+const MUST_BE_YES: Record<string, string> = {
+    phi_policy_confirmed: "A HIPAA-compliant data handling policy must be in place first.",
+    production_identity_verified: "The approver identity is wrong. Start again from phase 1 with the right one.",
+    genesis_ready: "The configuration must be final before the genesis record is sealed."
+};
 
 function validateAnswers(
     answers: Record<string, boolean | string>,
@@ -491,20 +494,36 @@ export async function mondayOnboarding(ctx: RouterContext, input?: unknown): Pro
         }
 
         const scope = existingSession.scope;
+        const blockedBy = existingSession.questions.map(q => q.id).filter(id => id in MUST_BE_YES && answers[id] !== true);
+        if (blockedBy.length > 0) {
+            writeSession(ctx.repoRoot, { ...existingSession, phase: 3, answers, completed_at: undefined, blocked_by: blockedBy });
+            const reasons = blockedBy.map(id => `  - ${id}: ${MUST_BE_YES[id]}`).join("\n");
+            return {
+                ok: false,
+                monday: persona.member,
+                phase: 3,
+                session_id: sessionId,
+                status: "blocked",
+                blocked_by: blockedBy,
+                error: `Onboarding is blocked by a "no" to: ${blockedBy.join(", ")}`,
+                human_readable: `${persona.member}: Not ready. No configuration is recommended until this is a yes:\n${reasons}\nWhen it is, resubmit phase 3 with the same session_id.`
+            };
+        }
         const { allowedCapabilities, configPatch } = buildRecommendedConfig(scope, answers);
 
         const completedSession: OnboardingSession = {
             ...existingSession,
             phase: 3,
             answers,
-            completed_at: new Date().toISOString()
+            completed_at: new Date().toISOString(),
+            blocked_by: undefined
         };
         writeSession(ctx.repoRoot, completedSession);
 
         const applySteps = [
             "1. Write recommended_allowlist to config/allowlist.json",
             "2. Merge recommended_config_patch into config/auernyx.config.json",
-            "3. If daemon_secret_required was true — set AUERNYX_SECRET env var before starting",
+            "3. Daemon secret: the daemon makes its own and keeps it in .auernyx/daemon.secret. Set the AUERNYX_SECRET env var to use yours; never write a secret in the config",
             "4. New install: start daemon once with AUERNYX_WRITE_ENABLED=1 — genesis will be created with the new hash. Already sealed: run provenanceReseal instead (preview, then apply as the sealed approver)",
             "5. Restart without AUERNYX_WRITE_ENABLED=1 for normal operation"
         ];

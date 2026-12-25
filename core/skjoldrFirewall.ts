@@ -1,6 +1,7 @@
 import * as fs from "fs";
 import * as path from "path";
-import { spawn } from "child_process";
+import { randomUUID } from "crypto";
+import { spawn, spawnSync, type ChildProcess } from "child_process";
 import { sha256FileHex } from "./integrity";
 import { loadConfig } from "./config";
 
@@ -94,11 +95,23 @@ export function buildSkjoldrSpawnSpec(
     return { file: commandPath, args: a };
 }
 
+// The names Windows itself tries for a program without an extension.
+function programNames(file: string, platform: NodeJS.Platform): string[] {
+    return platform === "win32" && !path.extname(file) ? [file, `${file}.exe`, `${file}.com`] : [file];
+}
+
 // Is a bare program name (powershell.exe, pwsh, cmd.exe, python3) on PATH?
 function onPath(file: string, platform: NodeJS.Platform = process.platform): boolean {
     const dirs = (process.env.PATH ?? "").split(path.delimiter).filter(Boolean);
-    const names = platform === "win32" && !path.extname(file) ? [file, `${file}.exe`] : [file];
-    return dirs.some((d) => names.some((n) => isRegularFile(path.join(d, n))));
+    return dirs.some((d) => programNames(file, platform).some((n) => isRegularFile(path.join(d, n))));
+}
+
+// Would starting this command find it? A path is that file. A bare name is looked
+// up on PATH, except a script for python or PowerShell: those open it as a file.
+export function skjoldrCommandExists(command: string, platform: NodeJS.Platform = process.platform): boolean {
+    if (programNames(command, platform).some(isRegularFile)) return true;
+    const isPath = /[\\/]/.test(command) || path.isAbsolute(command);
+    return !isPath && !/\.(py|ps1)$/i.test(command) && onPath(command, platform);
 }
 
 function resolveCommand(configuredPath: string, configuredCommand: string, allowAutoDetect: boolean): { command?: string; notes: string[] } {
@@ -193,7 +206,11 @@ export function getSkjoldrFirewallStatus(repoRoot: string, options?: { allowAuto
     if (resolved.command) {
         try {
             const spec = buildSkjoldrSpawnSpec(resolved.command, statusArgs);
-            if (spec.file !== resolved.command && !onPath(spec.file)) {
+            const direct = spec.file === resolved.command;
+            if (!skjoldrCommandExists(resolved.command)) {
+                available = false;
+                resolved.notes.push(`Command not found: ${resolved.command}`);
+            } else if (!direct && !onPath(spec.file)) {
                 available = false;
                 resolved.notes.push(`Needs '${spec.file}' on PATH to run ${resolved.command}; not found.`);
             }
@@ -235,6 +252,69 @@ export function parseSkjoldrJson(stdout: string): SkjoldrJsonEnvelope {
     return env;
 }
 
+// Everything a command starts inherits this variable. That finds work it left
+// behind, which no longer has a parent that leads back to the command.
+const RUN_MARK = "AUERNYX_SKJOLDR_RUN";
+
+function markedPids(mark: string): number[] {
+    const wanted = `${RUN_MARK}=${mark}`;
+    return fs.readdirSync("/proc").filter((d) => /^\d+$/.test(d)).map(Number).filter((pid) => {
+        try {
+            return fs.readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").includes(wanted);
+        } catch {
+            return false; // gone, or another user's
+        }
+    });
+}
+
+// Stops a command and everything it started: a firewall change must not go on
+// after it was reported as timed out. Not a process group of its own, because
+// that would take away the terminal a password prompt needs. Returns false if
+// something is known to be left, or if there was no way to look.
+function stopWithChildren(child: ChildProcess, mark: string): boolean {
+    const pid = child.pid;
+    if (pid === undefined) return true;
+    // Already gone, yet its output is still open: something it started has it.
+    const gone = child.exitCode !== null || child.signalCode !== null;
+    if (process.platform === "win32") {
+        return !gone && spawnSync("taskkill", ["/pid", String(pid), "/T", "/F"], { windowsHide: true, timeout: 5000 }).status === 0;
+    }
+
+    const signal = (p: number, s: NodeJS.Signals) => {
+        try {
+            process.kill(p, s);
+            return true;
+        } catch (e) {
+            return (e as NodeJS.ErrnoException).code === "ESRCH"; // gone already
+        }
+    };
+    // Paused first, so none of them can start another one while we look.
+    const found = new Set<number>();
+    let ok = process.platform === "linux" || !gone;
+    const pause = (p: number) => {
+        if (found.has(p)) return false;
+        found.add(p);
+        ok = signal(p, "SIGSTOP") && ok;
+        return true;
+    };
+    if (!gone) pause(pid);
+    for (let grew = true; grew; ) {
+        grew = false;
+        if (process.platform === "linux") for (const p of markedPids(mark)) grew = pause(p) || grew;
+        const ps = spawnSync("ps", ["-A", "-o", "pid=,ppid="], { encoding: "utf8", timeout: 5000 });
+        if (ps.status !== 0) {
+            ok = false;
+            break;
+        }
+        for (const line of ps.stdout.split("\n")) {
+            const [p, parent] = line.trim().split(/\s+/).map(Number);
+            if (found.has(parent)) grew = pause(p) || grew;
+        }
+    }
+    for (const p of found) ok = signal(p, "SIGKILL") && ok;
+    return ok;
+}
+
 export async function runSkjoldrCommand(
     resolvedCommand: string,
     args: string[],
@@ -244,8 +324,10 @@ export async function runSkjoldrCommand(
 
     const spawnSpec = buildSkjoldrSpawnSpec(commandPath, args ?? []);
 
+    const mark = randomUUID();
     return await new Promise((resolve, reject) => {
         const child = spawn(spawnSpec.file, spawnSpec.args, {
+            env: { ...process.env, [RUN_MARK]: mark },
             windowsHide: true,
             windowsVerbatimArguments: spawnSpec.windowsVerbatimArguments === true,
         });
@@ -254,12 +336,11 @@ export async function runSkjoldrCommand(
         let stderr = "";
 
         const timer = setTimeout(() => {
-            try {
-                child.kill();
-            } catch {
-                // ignore
-            }
-            reject(new Error(`Skjoldr command timed out after ${timeoutMs}ms`));
+            const stopped = stopWithChildren(child, mark);
+            reject(new Error(`Skjoldr command timed out after ${timeoutMs}ms` +
+                (stopped
+                    ? " and was stopped with what it started. It may have changed something first: check the firewall"
+                    : ". Something it started may still be running and may still change things: check the firewall")));
         }, timeoutMs);
 
         child.stdout?.on("data", (d) => {

@@ -214,3 +214,20 @@ test("every result honestly self-reports hil_gate: BYPASSED_POC, approved or not
   assert.equal(approved.hil_gate.status, "BYPASSED_POC");
   assert.equal(refused.hil_gate.status, "BYPASSED_POC");
 });
+
+test("a confidence that is missing or not a number from 0 to 100 is refused, on every seat", async () => {
+  for (const seat of ["AUENRIX", "GHOST", "BASTION"] as const) {
+    for (const confidence of [undefined, null, NaN, Infinity, "90", -1, 101]) {
+      const verdicts = (["AUENRIX", "GHOST", "BASTION"] as const).map((s) => verdict(s, s === seat ? { confidence } : {}));
+      const r = await wyerdTraderTradingCycle(ctx, cycleInput(verdicts));
+      assert.equal(r.approved, false, `${seat} ${String(confidence)}`);
+      assert.match(r.reasoning, /confidence/);
+      assert.ok(r.reasoning.includes(seat));
+    }
+  }
+});
+
+test("a BASTION veto still comes first when its confidence is missing", async () => {
+  const r = await wyerdTraderTradingCycle(ctx, cycleInput([verdict("AUENRIX"), verdict("GHOST"), verdict("BASTION", { veto: true, confidence: undefined })]));
+  assert.equal(r.veto_active, true);
+});

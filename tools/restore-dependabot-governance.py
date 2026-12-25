@@ -309,9 +309,10 @@ def main():
         cmd = ["python3", str(audit_script), "--format", "json"]
         output, rc = run_cmd(cmd, check=False)
         
-        # Note: audit script exits with 1 if violations found, which is expected
-        if not output:
-            print("Error: Audit script produced no output", file=sys.stderr)
+        # The audit exits with 1 if violations were found. Anything else than 0 or 1
+        # means it failed, so it says nothing about the governance.
+        if rc not in (0, 1) or not output:
+            print("Error: The audit failed, so nothing is known and nothing was restored", file=sys.stderr)
             print(f"Return code: {rc}", file=sys.stderr)
             print("Try running: python3 tools/audit-dependabot.py --format json", file=sys.stderr)
             return 1

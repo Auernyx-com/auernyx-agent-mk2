@@ -121,7 +121,8 @@ export function recordKnownGood(
     return entry;
 }
 
-export function restoreKnownGood(repoRoot: string, kgsId: string): KnownGoodEntry {
+// Throws if this snapshot's config copies can't be restored. Changes nothing.
+export function checkKnownGood(repoRoot: string, kgsId: string): KnownGoodEntry {
     const entries = listKnownGood(repoRoot);
     const entry = entries.find((e) => e.kgsId === kgsId);
     if (!entry) throw new Error(`Unknown KGS: ${kgsId}`);
@@ -135,6 +136,11 @@ export function restoreKnownGood(repoRoot: string, kgsId: string): KnownGoodEntr
     const cfgHash = sha256FileHex(entry.configPath);
     if (allowHash !== entry.allowlistHash) throw new Error("Snapshot allowlist hash mismatch.");
     if (cfgHash !== entry.configHash) throw new Error("Snapshot config hash mismatch.");
+    return entry;
+}
+
+export function restoreKnownGood(repoRoot: string, kgsId: string): KnownGoodEntry {
+    const entry = checkKnownGood(repoRoot, kgsId);
 
     const allowlistFile = path.join(repoRoot, "config", "allowlist.json");
     const configFile = path.join(repoRoot, "config", "auernyx.config.json");
