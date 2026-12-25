@@ -12,7 +12,7 @@ import { makeGitRepoRoot, startTestDaemon, TestDaemon } from "./helpers/testDaem
 
 process.setMaxListeners(200);
 
-const CAPS = ["scanRepo", "baselinePre", "searchDocPreview", "searchDocApply"];
+const CAPS = ["scanRepo", "baselinePre", "governanceUnlock", "rollbackKnownGood", "skjoldrFirewallRestoreBaseline", "searchDocPreview", "searchDocApply"];
 const APPLY = "auernyx.askApply";
 const ASK = "auernyx.ask";
 const TYPED = ["baseline pre", "a reason", "Test Approver"];
@@ -127,10 +127,44 @@ for (const via of ["daemon", "local"] as const) {
 
   test(`${via}: a plan that starts read-only but then writes still asks`, async () => {
     const root = makeRepo();
-    const r = await vscode(root, daemonFor(root), { user: { command: APPLY, inputs: ["search doc apply"], onApprove: () => undefined } });
+    const r = await vscode(root, daemonFor(root), { user: { command: ASK, inputs: ["search doc apply"], onApprove: () => undefined } });
     assert.match(r.approvals[0], /step-1: searchDocPreview \(READ_ONLY\)\nstep-2: searchDocApply \(CONTROLLED_WRITE\)/);
-    assert.match(r.approvals[0], /You confirm: /);
     assert.equal(ran(root).length, 0);
+  });
+
+  test(`${via}: a step that ran but reported a failure is not shown as a success`, async () => {
+    // Unlock refuses, in its own output, while the audit ledger is damaged.
+    const makeLockedRepo = async () => {
+      const root = makeRepo();
+      await vscode(root, null); // seals the repo; a bad ledger with no seal trips Judgment
+      fs.rmSync(path.join(root, ".auernyx", "receipts"), { recursive: true });
+      fs.writeFileSync(path.join(root, "logs", "governance.lock.json"), JSON.stringify({ locked: true, reason: "test" }));
+      fs.writeFileSync(path.join(root, "logs", "ledger.ndjson"), '{"not":"a ledger entry"}\n');
+      return root;
+    };
+    const unlock = (root: string, typed: string) =>
+      vscode(root, daemonFor(root), { user: { command: APPLY, inputs: ["governance unlock", ...TYPED.slice(1), typed] } });
+
+    const untyped = await makeLockedRepo();
+    assert.match((await unlock(untyped, "apply")).dialogs[0], /User did not approve/);
+    assert.equal(ran(untyped).length, 0);
+
+    const root = await makeLockedRepo();
+    const r = await unlock(root, "APPLY");
+    const outputs = ran(root).map((x) => JSON.parse(fs.readFileSync(path.join(x.dir, "outputs.json"), "utf8")).outputs[0]?.output);
+    assert.equal(outputs[0]?.ok, false, JSON.stringify([outputs, r.dialogs]));
+    assert.deepEqual([r.titles, r.infos], [["CHECK THE RECEIPT"], []]);
+    assert.ok(r.dialogs[0].includes(outputs[0].error));
+  });
+
+  test(`${via}: Apply refuses a write whose details VS Code can't pass on, before asking`, async () => {
+    for (const intent of ["rollback restore KGS-1", "skjoldr restore baseline --snapshot x.json", "search doc apply"]) {
+      const root = makeRepo();
+      const r = await vscode(root, daemonFor(root), { user: { command: APPLY, inputs: [intent, ...TYPED.slice(1)] } });
+      assert.match(r.dialogs[0], /needs_cli[\s\S]*Nothing ran/);
+      assert.deepEqual(r.approvals, []);
+      assert.equal(ran(root).length, 0);
+    }
   });
 }
 

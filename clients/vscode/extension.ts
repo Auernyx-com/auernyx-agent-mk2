@@ -6,7 +6,7 @@ import { DAEMON_BUSY, DAEMON_CHANGED, tryRunViaDaemon } from "../../core/daemonC
 import { Approval, createHumanApproval } from "../../core/approvals";
 import { loadConfig } from "../../core/config";
 import { Plan, planForIntent } from "../../core/planner";
-import { getCapabilityMeta } from "../../core/policy";
+import { CapabilityName, getCapabilityMeta } from "../../core/policy";
 import { runLifecycle } from "../../core/runLifecycle";
 import { isJudgmentActive } from "../../core/provenance";
 
@@ -86,6 +86,33 @@ function isReadOnlyPlan(plan: Plan): boolean {
     );
 }
 
+// VS Code sends only the typed words, so a write that takes details (which
+// snapshot, which suggestion) would silently ignore them. Only these take none.
+const WRITES_WITHOUT_DETAILS: ReadonlySet<CapabilityName> = new Set<CapabilityName>([
+    "baselinePre",
+    "governanceSelfTest",
+    "governanceUnlock",
+    "skjoldrFirewallExportBaseline"
+]);
+const NEEDS_CLI = "needs_cli";
+
+function needsCli(plan: Plan): boolean {
+    return plan.steps.some((s) => s.type !== "READ_ONLY" && !WRITES_WITHOUT_DETAILS.has(s.tool.name));
+}
+
+// A step can finish and still report failure in its own output.
+function reportedFailure(outputs: unknown): string | undefined {
+    if (!Array.isArray(outputs)) return undefined;
+    for (const { stepId, output } of outputs) {
+        if (output?.ok !== false && output?.approved !== false) continue;
+        const why = [output.error, output.reasoning, output.notes, output.warnings, output.whatWouldBeRequired]
+            .flat()
+            .filter((v) => typeof v === "string" && v.trim());
+        return `${stepId} ran but reported a failure: ${why.join("; ") || "no reason given"}`;
+    }
+    return undefined;
+}
+
 function isSameFolder(a: string, b: string): boolean {
     const real = (p: string) => {
         try {
@@ -149,6 +176,16 @@ async function getPlanApproval(
         if (!identity) return null;
     }
 
+    // The audit record of a governance unlock says APPLY was typed, so it must be.
+    if (plan.riskClass === "HIGH") {
+        const typed = await vscode.window.showInputBox({
+            prompt: "High risk: type APPLY to go ahead",
+            ignoreFocusOut: true,
+            validateInput: (v) => (v === "APPLY" ? null : "Type APPLY, in capitals")
+        });
+        if (typed !== "APPLY") return null;
+    }
+
     return {
         ...createHumanApproval(reason.trim(), { identity, apply: true, confirm: "APPLY" }),
         // The rollback notes were shown in the box above.
@@ -190,6 +227,7 @@ function nextValidStateForRefusal(code: string, reason: string, mayHaveRun: bool
     if (code === "obsidian_judgment" || reason === "obsidian_judgment_active") return "Monitor-only: run Scan/Memory; fix provenance or enable write to create genesis.";
     if (code === "approval_required" || code === "step_approval_required") return "Provide explicit approval (human) for the requested capability.";
     if (code === DAEMON_CHANGED || code === DAEMON_GONE) return "Nothing ran. Try again.";
+    if (code === NEEDS_CLI) return "Run it with the CLI (see OPERATOR_FLOW.md), which can pass those details.";
     if (code === DAEMON_OTHER_REPO) return "Stop that daemon, or start one for this repo, then try again.";
     if (code === "REFUSE_WRITE_GATE_MISSING") return "Set AUERNYX_WRITE_ENABLED=1 and use an Apply command/flag.";
     if (code === "REFUSE_CANON_NOT_IGNORED") return "Add .canon/ and var/canon/ to .gitignore, then retry Apply.";
@@ -353,6 +391,23 @@ export async function activate(context: vscode.ExtensionContext) {
                 renderStatus();
                 await showRefused(root, rails, { code: "approval_required", reason: "User did not approve" });
             };
+            const refuseNeedsCli = async () => {
+                uiState.status = "REFUSED";
+                uiState.lastReasonCode = NEEDS_CLI;
+                renderStatus();
+                await showRefused(root, rails, { code: NEEDS_CLI, reason: "VS Code can't pass on the details this command takes, such as which item to change. Nothing ran." });
+            };
+            // True if a step reported a failure, which is then shown.
+            const showReportedFailure = async (outputs: unknown, receiptDirPath?: string): Promise<boolean> => {
+                const reason = reportedFailure(outputs);
+                if (!reason) return false;
+                uiState.status = "REFUSED";
+                uiState.lastReasonCode = "reported_failure";
+                renderStatus();
+                appendStepOutputs(rails, outputs);
+                await showRefused(root, rails, { code: "reported_failure", reason }, receiptDirPath, true);
+                return true;
+            };
             const sayRan = (name: string, plan: Plan | undefined) => {
                 const previewOnly = plan !== undefined && !apply && !isReadOnlyPlan(plan);
                 const message = previewOnly ? `Preview only, nothing changed (${name}).` : `Ran ${name}.`;
@@ -374,6 +429,7 @@ export async function activate(context: vscode.ExtensionContext) {
                         reason: `The daemon works on ${daemonRepoRoot ?? "an unknown repo"}, but VS Code has ${root} open. Nothing ran.`
                     };
                 } else {
+                    if (apply && needsCli(daemonPlan)) return await refuseNeedsCli();
                     const approval = await getPlanApproval(daemonPlan, { repoRoot: root, via: "daemon", apply });
                     if (!approval) return await notApproved();
                     daemon = await tryRunViaDaemon(
@@ -414,6 +470,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 rails.appendLine("Step 3: Receipt");
                 rails.appendLine("Via: daemon");
                 if (daemon.receiptDirPath) rails.appendLine(`Receipt: ${daemon.receiptDirPath}`);
+                if (await showReportedFailure((daemon.result as { outputs?: unknown } | undefined)?.outputs, daemon.receiptDirPath)) return;
                 sayRan(daemon.capability ?? "capability", daemonPlan);
                 uiState.status = "READY";
                 renderStatus();
@@ -428,6 +485,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 return;
             }
 
+            if (apply && needsCli(localPlan)) return await refuseNeedsCli();
             const approval = await getPlanApproval(localPlan, { repoRoot: root, via: "local", apply });
             if (!approval) return await notApproved();
 
@@ -451,6 +509,8 @@ export async function activate(context: vscode.ExtensionContext) {
                 await showRefused(root, rails, lifecycle.refusal, lifecycle.receipt?.dirPath, Boolean(lifecycle.writesStarted));
                 return;
             }
+
+            if (await showReportedFailure(lifecycle.result, lifecycle.receipt?.dirPath)) return;
 
             uiState.status = "READY";
             renderStatus();

@@ -17,6 +17,13 @@ the approver identity or the rollback acknowledgement.
   stops or changes while the person is approving, nothing runs. In these cases
   only a read-only command offers "Run locally".
 - An unarmed write says "Preview only, nothing changed", not "Ran baselinePre".
+- A step that ran but reported a failure in its own output (a governance unlock
+  that stayed locked, for example) is shown as such, not as "Ran governanceUnlock".
+- High-risk plans need APPLY typed in full; their audit record says it was.
+- Apply refuses a write whose details VS Code can't pass on (which snapshot,
+  which suggestion) and points to the CLI. It would have ignored the details.
+  Apply works for `baseline pre`, `governance self-test`, `governance unlock` and
+  `skjoldr export baseline`.
 - "CHECK THE RECEIPT" and daemon refusals have an Open Receipt button, and a
   successful daemon run prints its receipt folder.
 - `core/daemonClient.ts`, `core/server.ts`: a daemon refusal carries its reason

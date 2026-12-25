@@ -386,7 +386,7 @@ setTimeout(() => process.stdout.write(JSON.stringify({ ok: ${!failed}, path: ${J
     const daemon = await startTestDaemon(repoRoot, { writeEnabled: true });
     try {
       const r = await runVsCode(repoRoot, (run) => withPort(daemon.port, run), "Open Receipt",
-        { command: "auernyx.askApply", inputs: ["skjoldr export baseline", "test", "Test Approver"] });
+        { command: "auernyx.askApply", inputs: ["skjoldr export baseline", "test", "Test Approver", "APPLY"] });
       assert.equal(fs.readFileSync(log, "utf8"), "export\n");
       assert.equal(/Daemon is still working\. Closing this won't stop the run\./.test(r.log), !failed);
       assert.deepEqual(r.titles, failed ? ["CHECK THE RECEIPT"] : []);
