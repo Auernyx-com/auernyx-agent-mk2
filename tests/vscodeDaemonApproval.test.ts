@@ -4,7 +4,6 @@ import * as fs from "fs";
 import * as http from "http";
 import * as path from "path";
 import { execFileSync } from "child_process";
-import { marketAt, todaysMarketIndex } from "../capabilities/skadiLeadScan";
 import { appendInfraction, infractionStorePath } from "../core/feneris";
 import { getKintsugiPolicy } from "../core/kintsugi/memory";
 import { runVsCode } from "./helpers/fakeVsCode";
@@ -199,39 +198,23 @@ for (const via of ["daemon", "local"] as const) {
     assert.match(r.dialogs[0], /damaged at line 2[\s\S]*Infractions may be open/);
   });
 
-  test(`${via}: Skadi says it is a live scan and which market it uses, before it runs`, async () => {
+  test(`${via}: Docker and Skadi are refused before asking, because they aren't connected`, async () => {
     const realFetch = globalThis.fetch;
-    const realGetDay = Date.prototype.getDay;
-    const calls: unknown[] = [];
-    globalThis.fetch = (async (_url: unknown, init: any) => { calls.push(JSON.parse(init.body)); return new Response("{}"); }) as typeof fetch;
+    let calls = 0;
+    globalThis.fetch = (async () => { calls++; return new Response("{}"); }) as typeof fetch;
     try {
-      const inputs = ["skadi Montrose", ...TYPED.slice(1)];
-      const no = makeRepo();
-      const refused = await vscode(no, daemonFor(no), { user: { command: APPLY, inputs, onApprove: () => undefined } });
-      assert.ok(refused.approvals[0].includes(`live lead scan. Market: ${marketAt(todaysMarketIndex())}, picked by weekday. A market typed in the command is ignored.`), refused.approvals[0]);
-      assert.equal(calls.length, 0);
-
-      const yes = makeRepo();
-      const market = todaysMarketIndex();
-      // The day changes while the box is open: the market that was shown still runs.
-      const onApprove = () => { Date.prototype.getDay = () => (market + 1) % 7; return "Approve"; };
-      const r = await vscode(yes, daemonFor(yes), { user: { command: APPLY, inputs, onApprove } });
-      assert.deepEqual([r.dialogs, r.infos], [[], ["Auernyx: Ran skadiLeadScan."]]);
-      assert.ok(r.approvals[0].includes(`Market: ${marketAt(market)},`));
-      assert.deepEqual(calls, [{ market }]);
+      for (const [intent, reason] of [["docker", /not_connected[\s\S]*Docker isn't connected[\s\S]*Nothing ran/], ["skadi", /not_connected[\s\S]*Skadi isn't connected[\s\S]*admin token[\s\S]*Nothing ran/]] as const) {
+        for (const command of [ASK, APPLY]) {
+          const root = makeRepo();
+          const r = await vscode(root, daemonFor(root), { user: { command, inputs: [intent, ...TYPED.slice(1), "APPLY"] } });
+          assert.match(r.dialogs[0], reason);
+          assert.deepEqual([r.titles, r.approvals], [["REFUSED"], []]);
+          assert.equal(ran(root).length, 0);
+        }
+      }
+      assert.equal(calls, 0);
     } finally {
-      Date.prototype.getDay = realGetDay;
       globalThis.fetch = realFetch;
-    }
-  });
-
-  test(`${via}: Docker is refused before asking, because it isn't connected`, async () => {
-    for (const command of [ASK, APPLY]) {
-      const root = makeRepo();
-      const r = await vscode(root, daemonFor(root), { user: { command, inputs: ["docker", ...TYPED.slice(1), "APPLY"] } });
-      assert.match(r.dialogs[0], /not_connected[\s\S]*Docker isn't connected[\s\S]*Nothing ran/);
-      assert.deepEqual([r.titles, r.approvals], [["REFUSED"], []]);
-      assert.equal(ran(root).length, 0);
     }
   });
 

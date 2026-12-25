@@ -81,7 +81,7 @@ Most common intents:
 | `write_disabled` | Writes are disabled by config/env | Set `AUERNYX_WRITE_ENABLED=1` (or config writeEnabled) |
 | `preflight_git_dirty` | Uncommitted changes in the repo | Commit or stash, then retry |
 | `needs_details` | VS Code can't pass on the details this command takes; nothing ran | `rollback`, `propose`, `skjoldr`: use the CLI. Others: send `input` through the daemon API |
-| `not_connected` | VS Code: `docker` has no Docker module yet; nothing ran | None: a module has to be added first |
+| `not_connected` | VS Code: `docker` has no module yet, and `skadi` doesn't send the token its worker requires; nothing ran | None: Auernyx has to be changed first |
 | `reported_failure` | VS Code: a step ran but reported a failure | Read the reason shown, then check the receipt |
 | `daemon_other_repo` | VS Code: the daemon was started for another repo; nothing ran | Stop it or start one for this repo |
 | `daemon_outdated` | VS Code: the daemon is an older version that doesn't say which repo it works on; nothing ran | Restart the daemon |

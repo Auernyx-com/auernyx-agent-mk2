@@ -6,16 +6,13 @@
   now locked, and why.
 - `infraction review`, `skadi` and `docker` were refused for needing details they
   don't need. With Apply, infraction review now runs and lists what is open in the
-  Auernyx panel, saying no decisions were recorded. Skadi runs, and its approval
-  box says it is a live scan, which market it uses (picked by weekday) and that a
-  typed market is ignored. Docker is refused before asking, with the real reason:
-  no Docker module is connected.
+  Auernyx panel, saying no decisions were recorded. Docker and Skadi are refused
+  before asking, with the real reason: no Docker module is connected, and Skadi's
+  worker requires an admin token that Auernyx doesn't send yet.
 - A daemon too old to say which repo it works on is said to need a restart, not
   to be for another repo. Still nothing runs unless a read-only command is picked
   to run locally.
 - A typo with a daemon running says "Unroutable intent", as it does without one.
-- The Skadi market is picked once and sent with the plan, so the market shown in
-  the approval box is the one scanned, even if the day changes in between.
 - `capabilities/mondayInfractionReview.ts`: a damaged infraction log is reported
   as a failure. It used to read as "No open infractions. System is clear."
 - `docs/mk2-capabilities.md`: `fenerisPrep` and `baselinePost` are listed as

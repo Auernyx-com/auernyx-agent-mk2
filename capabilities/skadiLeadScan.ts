@@ -7,15 +7,6 @@ const MARKETS = [
     "Rifle", "Fruita", "Palisade",
 ];
 
-// The market a scan uses when none is given.
-export function todaysMarketIndex(): number {
-    return new Date().getDay() % MARKETS.length;
-}
-
-export function marketAt(index: number): string | undefined {
-    return MARKETS[index];
-}
-
 interface SkadiLeadScanInput {
     market?: number; // 0–6 index; omit to use current day rotation
 }
@@ -41,7 +32,7 @@ export async function skadiLeadScan(ctx: RouterContext, input?: unknown): Promis
 
     const marketIdx = typeof data.market === "number"
         ? Math.max(0, Math.min(6, data.market))
-        : todaysMarketIndex();
+        : new Date().getDay() % MARKETS.length;
 
     const marketName = MARKETS[marketIdx];
 

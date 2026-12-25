@@ -158,7 +158,7 @@ How the configured Skjoldr command is launched (`buildSkjoldrSpawnSpec` in `core
 
 ### 16) Skadi — lead scan
 - `skadiLeadScan` — triggers one lead-generation scan against a Western Slope CO market via the Skadi CF Worker (mutating)
-- Notes: market index is clamped to the valid 0–6 range regardless of input; defaults to the day-of-week rotation if omitted. `hil_gate.status` is `BYPASSED_POC`.
+- Notes: market index is clamped to the valid 0–6 range regardless of input; defaults to the day-of-week rotation if omitted. The worker has required an `x-admin-token` header since 2026-08-29 (docs/SECURITY_INCIDENT_2026-08-29.md) and this capability doesn't send one, so scans are expected to fail with HTTP 401. `hil_gate.status` is `BYPASSED_POC`.
 
 ### 17) Feneris — security status
 - `fenerisSecurityStatus` — reads current state from the host-level Feneris daemon over its local Unix socket (`/run/feneris/feneris.sock`) (read-only)
@@ -416,7 +416,7 @@ The VS Code extension acts as a thin wrapper:
 - If the daemon was started for another repo, nothing runs. A read-only command offers "Run locally".
 - If the daemon is too old to say which repo it works on, nothing runs and VS Code says to restart it. A read-only command offers "Run locally".
 - Read-only plans are approved automatically, except `feneris`, which can add to the infraction log. Any other plan is shown first (command, repo, steps, risk, how to undo it), then needs a reason and, for Apply commands, the approver identity.
-- `infraction review` lists the open infractions in the Auernyx panel; it can't record decisions from VS Code. `skadi` starts a live scan of the market picked by weekday; the approval box names it, and a market typed in the command is ignored. `docker` is refused before asking, because no Docker module is connected.
+- `infraction review` lists the open infractions in the Auernyx panel; it can't record decisions from VS Code. `docker` and `skadi` are refused before asking: no Docker module is connected, and Skadi's worker requires an admin token that Auernyx doesn't send yet.
 
 Commands:
 - `Ask Auernyx`
