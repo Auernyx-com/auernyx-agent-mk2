@@ -12,7 +12,8 @@ as a daemon that failed to start. The shipped config hits it on every run: the
   daemon running; it now stops its own daemon on every exit. It refuses to start
   if something already answers on port 43117, instead of testing that one.
 - `tools/smoke-topdown.ps1`: a 503 counts as ready and is logged as `[WARN]`. No
-  answer still fails. NOT TESTED: PowerShell is not installed on the dev machine.
+  answer still fails. Tested with PowerShell 7.7.1 on Linux, NOT TESTED in
+  Windows PowerShell, which is what launches it.
 - `docs/SMOKE_TOPDOWN.md`: explains the new warning.
 
 ## 2026-12-24 — A damaged infraction log no longer reads as "all clear"
