@@ -288,3 +288,38 @@ test("a saved secret still works when the git rule can't be added", async () => 
     daemon.close();
   }
 });
+
+test("a saved secret that is committed to git is not trusted", async () => {
+  const repoRoot = makeGitRepoRoot();
+  fs.mkdirSync(path.join(repoRoot, ".auernyx"), { recursive: true });
+  fs.writeFileSync(secretFile(repoRoot), "a".repeat(43) + "\n", { mode: 0o600 });
+  execFileSync("git", ["add", "-f", ".auernyx/daemon.secret"], { cwd: repoRoot });
+  await assert.rejects(startTestDaemon(repoRoot), /daemon\.secret is committed to git/);
+});
+
+test("no secret is saved where git would still pick it up after adding the rule", async () => {
+  const repoRoot = makeGitRepoRoot();
+  fs.writeFileSync(path.join(repoRoot, ".gitignore"), "");
+  fs.mkdirSync(path.join(repoRoot, ".auernyx"), { recursive: true });
+  fs.writeFileSync(path.join(repoRoot, ".auernyx", ".gitignore"), "/daemon.secret*\n!/daemon.secret\n");
+  await assert.rejects(startTestDaemon(repoRoot), /git would still pick it up/);
+  assert.equal(fs.existsSync(secretFile(repoRoot)), false);
+});
+
+test("git is never started from inside the repo, which could hold its own git program", async () => {
+  const repoRoot = makeGitRepoRoot();
+  const cp = require("child_process");
+  const real = cp.spawnSync;
+  const folders: string[] = [];
+  cp.spawnSync = (cmd: string, args: string[], opts: any) => {
+    if (args.includes("check-ignore") || args.includes("ls-files")) folders.push(String(opts?.cwd));
+    return real(cmd, args, opts);
+  };
+  try {
+    (await startTestDaemon(repoRoot)).close();
+  } finally {
+    cp.spawnSync = real;
+  }
+  assert.ok(folders.length > 0);
+  assert.ok(folders.every((f) => f === path.dirname(process.execPath)), folders.join());
+});

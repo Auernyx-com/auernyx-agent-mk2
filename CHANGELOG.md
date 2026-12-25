@@ -11,8 +11,8 @@
 - The CLI and VS Code read the file themselves. On `/ui`, paste it into the Secret
   field once; the browser remembers it. The daemon prints where the file is, never
   what is in it.
-- It won't start if the secret can't be saved, is damaged, or can be opened by
-  other users, and says what to do. A refused start no longer leaves its lock behind.
+- It won't start if the secret can't be saved, is damaged, is committed to git, or
+  can be opened by other users, and says what to do. A refused start no longer leaves its lock behind.
 - If the repo the daemon is started for doesn't already ignore the secret file, the
   daemon adds a rule to `.auernyx/.gitignore`, so git doesn't pick it up.
 - An empty `AUERNYX_SECRET` counts as not set, so it no longer hides `daemon.secret`.

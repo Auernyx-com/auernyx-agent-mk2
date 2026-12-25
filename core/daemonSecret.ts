@@ -54,12 +54,19 @@ function readSavedSecret(file: string): string | null {
     return text;
 }
 
+// Exit code of a git command about this repo; null if git couldn't run. Started
+// from Node's own folder: Windows looks for git.exe in the starting folder first,
+// and a repo could hold its own.
+function gitExit(repoRoot: string, args: string[]): number | null {
+    return spawnSync("git", ["-C", path.resolve(repoRoot), ...args], { cwd: path.dirname(process.execPath), timeout: 5000 }).status;
+}
+
 // --root can point at a repo that doesn't ignore .auernyx/, and the secret must
 // never be committed there. Adds a rule only when git doesn't already ignore it:
 // an edited .gitignore would make the repo dirty and block approved writes.
 function keepOutOfGit(repoRoot: string) {
-    const git = spawnSync("git", ["check-ignore", "-q", ".auernyx/daemon.secret"], { cwd: repoRoot, timeout: 5000 });
-    if (git.status === 0) return;
+    const checkIgnored = () => gitExit(repoRoot, ["check-ignore", "-q", ".auernyx/daemon.secret"]);
+    if (checkIgnored() === 0) return;
 
     const file = path.join(repoRoot, ".auernyx", ".gitignore");
     let text = "";
@@ -70,10 +77,13 @@ function keepOutOfGit(repoRoot: string) {
     } catch (e) {
         if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e;
     }
-    if (text.split(/\r?\n/).includes("/daemon.secret*")) return;
-    // Added at the end, never rewritten, so a crash can't lose the rules there.
-    const start = text === "" ? "/.gitignore\n" : text.endsWith("\n") ? "" : "\n";
-    fs.appendFileSync(file, `${start}/daemon.secret*\n`, "utf8");
+    if (!text.split(/\r?\n/).includes("/daemon.secret*")) {
+        // Added at the end, never rewritten, so a crash can't lose the rules there.
+        const start = text === "" ? "/.gitignore\n" : text.endsWith("\n") ? "" : "\n";
+        fs.appendFileSync(file, `${start}/daemon.secret*\n`, "utf8");
+    }
+    // 1 = git answered "not ignored". Anything else: not a git repo, or no git.
+    if (checkIgnored() === 1) throw new Error(`git would still pick it up, check the rules in ${file}`);
 }
 
 // For the daemon. Throws rather than ever running without a secret.
@@ -84,11 +94,17 @@ export function loadOrCreateDaemonSecret(repoRoot: string): { secret: string; sa
     const file = daemonSecretPath(repoRoot);
     const saved = readSavedSecret(file);
     if (saved !== null) {
+        if (gitExit(repoRoot, ["ls-files", "--error-unmatch", ".auernyx/daemon.secret"]) === 0) {
+            throw new Error(
+                `refusing to start: ${file} is committed to git, so others may have it. Run ` +
+                `"git rm --cached .auernyx/daemon.secret", delete the file and start again to make a new one.`
+            );
+        }
         try {
             keepOutOfGit(repoRoot);
         } catch (e) {
             // eslint-disable-next-line no-console
-            console.error(`[daemon] Make sure git ignores ${file}: the rule for it can't be added (${(e as Error).message}).`);
+            console.error(`[daemon] Make sure git ignores ${file} (${(e as Error).message}).`);
         }
         return { secret: saved, savedAt: file };
     }
