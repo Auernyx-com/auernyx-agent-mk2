@@ -2,9 +2,12 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import * as fs from "fs";
 import * as path from "path";
+import { execFile } from "child_process";
+import { promisify } from "util";
 import { governanceSelfTest } from "../capabilities/governanceSelfTest";
 import { governanceUnlock } from "../capabilities/governanceUnlock";
 import { memoryCheck } from "../capabilities/memoryCheck";
+import { mondayInfractionReview } from "../capabilities/mondayInfractionReview";
 import { mondayOnboarding } from "../capabilities/mondayOnboarding";
 import { mondayTier2Review } from "../capabilities/mondayTier2Review";
 import { provenanceReseal } from "../capabilities/provenanceReseal";
@@ -151,6 +154,7 @@ test("a policy with a snapshot but no approval record fails the self-test, and u
   assert.equal(getKintsugiPolicy(root).riskTolerance, "WITHIN_TOLERANCE");
   assert.equal(getKintsugiPolicy(root).strictPreflightForArtifactWrites, true);
   assert.equal(((await governanceSelfTest(ctx(root))) as any).ok, true);
+  assert.deepEqual(readOpenInfractions(root).map((i) => i.rule_id), ["FENERIS.KINTSUGI.POLICY_NOT_RECORDED"]);
 });
 
 test("unlock never repairs over a damaged record chain", async () => {
@@ -237,6 +241,12 @@ test("unlock puts a tampered policy in the infraction log before repairing it", 
   const root = sealedRepo();
   breakPolicy["edited by hand"](root);
   await governanceUnlock(ctx(root));
+  const [infraction] = readOpenInfractions(root);
+  await withHealth(root, async (health) => {
+    assert.equal((await health()).tree.branch.critical_error_infractions, 1);
+    await mondayInfractionReview(ctx(root), { dispositions: [{ infraction_id: infraction.infraction_id, decision: "closed", rationale: "test" }] });
+    assert.equal((await health()).tree.branch.critical_error_infractions, 0, "a reviewed one no longer counts");
+  });
   assert.deepEqual(readOpenInfractions(root).map((i) => i.rule_id), ["FENERIS.KINTSUGI.POLICY_NOT_RECORDED"]);
 });
 
@@ -259,6 +269,83 @@ test("deleting .auernyx doesn't undo FAILED_CLOSED while the audit ledger is the
   fs.writeFileSync(path.join(root, "logs", "ledger.ndjson"), "{}\n");
   fs.rmSync(path.join(root, ".auernyx"), { recursive: true });
   await assert.rejects(() => runCap(root, "scanRepo"), /kintsugi_failed_closed/);
+});
+
+test("a policy change whose active file can't be replaced leaves the old policy in force", async (t) => {
+  const root = sealedRepo();
+  const rename = fs.renameSync;
+  t.mock.method(require("fs"), "renameSync", (from: any, to: any) => {
+    if (String(to).endsWith("active.policy.json")) throw new Error("EPERM");
+    rename(from, to);
+  });
+  await assert.rejects(() => approvedChange(root, "enable-riskTolerance-controlled"), /EPERM/);
+  t.mock.restoreAll();
+  assert.equal(await runCap(root, "scanRepo"), "ran");
+  assert.equal(fs.readdirSync(historyDir(root)).length, 1);
+});
+
+test("policy changes from several processes at once leave the policy readable", async () => {
+  const root = sealedRepo();
+  const memory = path.join(__dirname, "..", "core", "kintsugi", "memory.js");
+  const code = `const m = require(${JSON.stringify(memory)}); (async () => { for (let i = 0; i < 15; i++)
+    await m.snapshotPolicyAndActivate(process.argv[1], { ...m.getKintsugiPolicy(process.argv[1]), riskTolerance: "WITHIN_TOLERANCE", rollbackMaxDepth: Number(process.argv[2]) * 100 + i },
+      { suggestionId: "t", reason: "t", approvedBy: "t", riskLevel: "CONTROLLED", blastRadius: [] }); })();`;
+  await Promise.all([1, 2, 3, 4].map((n) => promisify(execFile)(process.execPath, ["-e", code, root, String(n)])));
+  assert.equal(fs.readdirSync(historyDir(root)).length, 61);
+  assert.equal(await runCap(root, "scanRepo"), "ran");
+});
+
+test("a policy lock left by a crash is taken over", async () => {
+  const root = sealedRepo();
+  const lock = path.join(path.dirname(activePolicyPath(root)), ".policy.lock");
+  fs.writeFileSync(lock, "");
+  fs.utimesSync(lock, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
+  await approvedChange(root, "enable-riskTolerance-controlled");
+  assert.equal(getKintsugiPolicy(root).riskTolerance, "CONTROLLED");
+});
+
+test("a copy with another name in the policy history is not taken for the newest snapshot", async () => {
+  const root = sealedRepo();
+  const [first] = fs.readdirSync(historyDir(root));
+  await approvedChange(root, "enable-riskTolerance-controlled");
+  fs.copyFileSync(path.join(historyDir(root), first), path.join(historyDir(root), "backup.policy.json"));
+  assert.equal(getKintsugiPolicy(root).riskTolerance, "CONTROLLED");
+});
+
+test("a damaged newest snapshot: the refusal names the file, and moving it out lets unlock work", async () => {
+  const root = sealedRepo();
+  await baselinePre(ctx(root));
+  const newest = fs.readdirSync(historyDir(root)).sort().pop()!;
+  fs.writeFileSync(path.join(historyDir(root), newest), "garbage");
+  await assert.rejects(() => runCap(root, "scanRepo"), new RegExp(`snapshot is damaged .*${newest}.*moved out`));
+  assert.equal(((await governanceUnlock(ctx(root))) as any).ok, false);
+  fs.renameSync(path.join(historyDir(root), newest), path.join(root, "evidence.json"));
+  assert.equal(((await governanceUnlock(ctx(root))) as any).ok ?? true, true);
+  assert.equal(await runCap(root, "scanRepo"), "ran");
+});
+
+test("a policy that can't be written while sealing still seals, closed, and unlock repairs it", async () => {
+  const root = makeServerRepoRoot(CAPS);
+  fs.writeFileSync(path.join(root, "config", "auernyx.config.json"), JSON.stringify({ governance: { approverIdentity: "Test Approver" } }));
+  fs.mkdirSync(path.join(root, ".auernyx"), { recursive: true });
+  fs.writeFileSync(path.join(root, ".auernyx", "kintsugi"), "in the way");
+  assert.equal(ensureGenesisRecord(root, { writeEnabled: true }).created, true);
+  await assert.rejects(() => runCap(root, "scanRepo"), /kintsugi_failed_closed/);
+  fs.rmSync(path.join(root, ".auernyx", "kintsugi"));
+  assert.equal(((await governanceUnlock(ctx(root))) as any).ok, true);
+  assert.equal(await runCap(root, "scanRepo"), "ran");
+});
+
+test("a provenance folder that can't be read counts as sealed", { skip: process.platform === "win32" || process.getuid?.() === 0 }, () => {
+  const root = sealedRepo();
+  const dir = path.join(root, ".auernyx", "provenance");
+  fs.rmSync(path.join(root, "logs"), { recursive: true });
+  fs.chmodSync(dir, 0);
+  try {
+    assert.equal(readGovernanceLock(root).locked, true);
+  } finally {
+    fs.chmodSync(dir, 0o755);
+  }
 });
 
 // ─── Git ────────────────────────────────────────────────────────────────────

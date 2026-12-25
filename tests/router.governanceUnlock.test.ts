@@ -117,8 +117,8 @@ test("governanceUnlock is still blocked while locked if ledger integrity fails",
 
 // A long ledger is checked from its first entry, so a busy install can unlock and
 // damage before the last 10,000 entries (the usual window) is still caught.
-for (const damaged of [false, true]) {
-  test(`governanceUnlock checks a ledger of 10,001 entries in full (${damaged ? "damaged near the start: refused" : "intact: unlocks"})`, async () => {
+for (const damaged of ["", "damaged near the start", "first entries cut off"]) {
+  test(`governanceUnlock checks a ledger of 10,001 entries in full (${damaged || "intact"})`, async () => {
     const repoRoot = makeTempRepoRoot();
     writeGovernanceLock(repoRoot, { locked: true, reason: "test lock" });
 
@@ -131,7 +131,8 @@ for (const damaged of [false, true]) {
       lines.push(JSON.stringify({ ...entry, hash }));
       prevHash = hash;
     }
-    if (damaged) lines[0] = lines[0].replace("event.0", "event.X");
+    if (damaged === "damaged near the start") lines[0] = lines[0].replace("event.0", "event.X");
+    if (damaged === "first entries cut off") lines.splice(0, 5);
     fs.writeFileSync(path.join(repoRoot, "logs", "ledger.ndjson"), lines.join("\n") + "\n");
 
     const router = createRouter(createPolicy(repoRoot), { governanceUnlock } as any);

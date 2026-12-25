@@ -18,7 +18,7 @@ export function sealTraces(repoRoot: string): { genesisLogged: boolean; auditLed
 }
 
 export function hasBeenSealed(repoRoot: string): boolean {
-    if (fs.existsSync(path.join(repoRoot, ".auernyx", "provenance", "genesis.json"))) return true;
+    if (mayExist(path.join(repoRoot, ".auernyx", "provenance", "genesis.json"))) return true;
     const traces = sealTraces(repoRoot);
     return traces.genesisLogged || [traces.auditLedger, traces.sealRecords, traces.sealedCopies].some((t) => t !== undefined);
 }
@@ -28,7 +28,7 @@ function genesisWasLogged(auditPath: string): boolean {
     try {
         audit = fs.readFileSync(auditPath, "utf8");
     } catch {
-        return false;
+        return mayExist(auditPath); // there, but not readable
     }
     return audit.includes("genesis.created") && audit.split("\n").some((line) => {
         try {
@@ -42,17 +42,28 @@ function genesisWasLogged(auditPath: string): boolean {
 // Only written to after a write-enabled run has sealed.
 function auditLedgerTrace(p: string): string | undefined {
     try {
-        return fs.existsSync(p) && fs.statSync(p).size > 0 ? "audit_ledger_entries" : undefined;
-    } catch {
-        return "audit_ledger_unreadable";
+        return fs.statSync(p).size > 0 ? "audit_ledger_entries" : undefined;
+    } catch (e) {
+        return isAbsent(e) ? undefined : "audit_ledger_unreadable";
     }
 }
 
 function numberedFiles(dir: string, label: string): string | undefined {
     try {
-        if (!fs.existsSync(dir)) return undefined;
         return fs.readdirSync(dir).some((n) => /^\d{6}\.json$/.test(n)) ? label : undefined;
-    } catch {
-        return `${label}_unreadable`;
+    } catch (e) {
+        return isAbsent(e) ? undefined : `${label}_unreadable`;
+    }
+}
+
+const isAbsent = (e: unknown) => (e as NodeJS.ErrnoException).code === "ENOENT";
+
+// existsSync says false for "no permission" too; that must not read as absent.
+function mayExist(p: string): boolean {
+    try {
+        fs.statSync(p);
+        return true;
+    } catch (e) {
+        return !isAbsent(e);
     }
 }

@@ -89,7 +89,7 @@ export async function governanceUnlock(ctx: RouterContext, _input?: unknown): Pr
     if (replacePolicy) {
         // The Feneris scan is refused in FAILED_CLOSED and would find nothing after
         // the repair, so what was wrong goes in the infraction log here.
-        const infraction = problem ? checkKintsugiPolicy(ctx.repoRoot, checks.timestamp) : null;
+        const infraction = policyProblem ? checkKintsugiPolicy(ctx.repoRoot, checks.timestamp, policyProblem) : null;
         if (infraction) appendInfraction(ctx.repoRoot, infraction);
 
         const recorded = policyProblem ? await lastRecordedPolicy(ctx.repoRoot) : policy;

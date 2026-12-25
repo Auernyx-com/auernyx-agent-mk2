@@ -100,7 +100,7 @@ export function createRouter(policy: Policy, capabilities: Record<CapabilityName
         // checks), which drops only to WITHIN_TOLERANCE.
         const { policy: kintsugiPolicy, problem: policyProblem } = readKintsugiPolicy(ctx.repoRoot);
         if (isRiskToleranceFailClosed(kintsugiPolicy.riskTolerance) && !allowedWhileClosed.includes(capability)) {
-            throw new Error(`kintsugi_failed_closed: riskTolerance=${JSON.stringify(kintsugiPolicy.riskTolerance) ?? "missing"}${policyProblem ? `. ${policyProblem.detail}. Run governanceUnlock with typed APPLY to put the last recorded one back` : ""}`);
+            throw new Error(`kintsugi_failed_closed: riskTolerance=${JSON.stringify(kintsugiPolicy.riskTolerance) ?? "missing"}${policyProblem ? `. ${policyProblem.detail}. The way out is governanceUnlock with typed APPLY` : ""}`);
         }
 
         // Risk tolerance gate: Tier 2 operations require the policy to be explicitly

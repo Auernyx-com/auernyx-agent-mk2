@@ -137,7 +137,7 @@ export function readKintsugiPolicy(repoRoot: string): PolicyReading {
     let reading = readPolicyOnce(repoRoot);
     // Another process may be between its history write and the active file.
     for (let i = 0; i < 2 && reading.problem?.code === "not_recorded"; i++) {
-        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+        sleepSync(20);
         reading = readPolicyOnce(repoRoot);
     }
     return reading;
@@ -179,6 +179,13 @@ function readPolicyOnce(repoRoot: string): PolicyReading {
     }
 
     const active = found as Record<string, unknown>;
+    if (history.damagedFile) {
+        return closed({
+            code: "not_recorded",
+            detail: `The newest Kintsugi policy snapshot is damaged (${POLICY_HISTORY_DIR}/${history.damagedFile}). ` +
+                "governanceUnlock can't pass until it is restored from a backup, or moved out of the history folder and kept as evidence",
+        }, active);
+    }
     if (!history.newest || policyHash(history.newest) !== policyHash(active as KintsugiPolicy)) {
         return closed({ code: "not_recorded", detail: "The active Kintsugi policy is not the last one recorded in the policy history" }, active);
     }
@@ -193,9 +200,12 @@ export function getKintsugiPolicy(repoRoot: string): KintsugiPolicy {
     return readKintsugiPolicy(repoRoot).policy;
 }
 
+// A copy saved under another name is not a snapshot, and would sort as the newest.
+const SNAPSHOT_NAME = /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)_(\d{3})Z_.+\.policy\.json$/;
+
 function policyHistoryFiles(repoRoot: string): string[] {
     try {
-        return fs.readdirSync(path.join(repoRoot, POLICY_HISTORY_DIR)).filter((f) => f.endsWith(".policy.json")).sort();
+        return fs.readdirSync(path.join(repoRoot, POLICY_HISTORY_DIR)).filter((f) => SNAPSHOT_NAME.test(f)).sort();
     } catch (e) {
         if ((e as NodeJS.ErrnoException).code === "ENOENT") return [];
         throw e;
@@ -213,7 +223,7 @@ function readPolicySnapshot(repoRoot: string, file: string): KintsugiPolicy | un
 }
 
 // newest: undefined if the newest snapshot is damaged. lastGood: the newest one that isn't.
-function readPolicyHistory(repoRoot: string): { newest?: KintsugiPolicy; lastGood?: KintsugiPolicy } {
+function readPolicyHistory(repoRoot: string): { newest?: KintsugiPolicy; lastGood?: KintsugiPolicy; damagedFile?: string } {
     let files: string[];
     try {
         files = policyHistoryFiles(repoRoot);
@@ -223,7 +233,7 @@ function readPolicyHistory(repoRoot: string): { newest?: KintsugiPolicy; lastGoo
     const newest = files.length ? readPolicySnapshot(repoRoot, files[files.length - 1]) : undefined;
     let lastGood = newest;
     for (let i = files.length - 2; !lastGood && i >= 0; i--) lastGood = readPolicySnapshot(repoRoot, files[i]);
-    return { newest, lastGood };
+    return { newest, lastGood, ...(files.length && !newest ? { damagedFile: files[files.length - 1] } : {}) };
 }
 
 // Sealing creates the policy, and nothing is written to Kintsugi before it
@@ -717,12 +727,47 @@ export function initializePolicyIfNew(repoRoot: string): void {
 // within one millisecond or after the clock is set back.
 function nextSnapshotTime(repoRoot: string): Date {
     const files = policyHistoryFiles(repoRoot);
-    const m = /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)_(\d{3})Z_/.exec(files[files.length - 1] ?? "");
+    const m = SNAPSHOT_NAME.exec(files[files.length - 1] ?? "");
     const last = m ? Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6], +m[7]) : 0;
     return new Date(Math.max(Date.now(), last + 1));
 }
 
-function writePolicySnapshotAndActivate(
+// One policy change at a time: a second process in between would leave the active
+// file and the newest snapshot disagreeing. Held for milliseconds, so a lock
+// older than 10 seconds was left by a crash and is taken over.
+function withPolicyLock<T>(repoRoot: string, fn: () => T): T {
+    const lockPath = path.join(repoRoot, POLICY_DIR, ".policy.lock");
+    fs.mkdirSync(path.dirname(lockPath), { recursive: true });
+    const deadline = Date.now() + 15_000;
+    for (;;) {
+        try {
+            fs.closeSync(fs.openSync(lockPath, "wx"));
+            break;
+        } catch (e) {
+            const code = (e as NodeJS.ErrnoException).code;
+            if (code !== "EEXIST" && code !== "EPERM") throw e; // EPERM: Windows, while it is being deleted
+            const heldSince = fs.statSync(lockPath, { throwIfNoEntry: false })?.mtimeMs;
+            if (heldSince !== undefined && Math.abs(Date.now() - heldSince) > 10_000) fs.rmSync(lockPath, { force: true });
+            else if (Date.now() > deadline) throw new Error("kintsugi_policy_lock_timeout: another process is changing the policy");
+            else sleepSync(15);
+        }
+    }
+    try {
+        return fn();
+    } finally {
+        fs.rmSync(lockPath, { force: true });
+    }
+}
+
+function sleepSync(ms: number): void {
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
+function writePolicySnapshotAndActivate(...args: Parameters<typeof writePolicyFiles>): ReturnType<typeof writePolicyFiles> {
+    return withPolicyLock(args[0], () => writePolicyFiles(...args));
+}
+
+function writePolicyFiles(
     repoRoot: string,
     policy: KintsugiPolicy,
     meta: {
@@ -753,21 +798,20 @@ function writePolicySnapshotAndActivate(
         blast_radius: meta.blastRadius,
     };
 
-    // Rename into place: a half-written snapshot would count as damaged history.
+    // Both files are complete before either counts, and the history snapshot goes
+    // again if the active file can't be replaced: the two must always agree.
+    const activePath = path.join(repoRoot, ACTIVE_POLICY_FILE);
     const snapshotTmp = `${snapshotPath}.tmp`;
+    const activeTmp = path.join(base, `active.policy.json.tmp_${randomUUID()}`);
     try {
         fs.writeFileSync(snapshotTmp, stableStringify(snapshotPayload) + "\n", { encoding: "utf8", flag: "wx" });
+        fs.writeFileSync(activeTmp, stableStringify(policy) + "\n", { encoding: "utf8" });
         fs.renameSync(snapshotTmp, snapshotPath);
+        fs.renameSync(activeTmp, activePath);
     } catch (e) {
-        fs.rmSync(snapshotTmp, { force: true });
+        for (const f of [snapshotTmp, activeTmp, snapshotPath]) fs.rmSync(f, { force: true });
         throw e;
     }
-
-    const activePath = path.join(repoRoot, ACTIVE_POLICY_FILE);
-    const tmpPath = path.join(base, `active.policy.json.tmp_${randomUUID()}`);
-    fs.mkdirSync(base, { recursive: true });
-    fs.writeFileSync(tmpPath, stableStringify(policy) + "\n", { encoding: "utf8" });
-    fs.renameSync(tmpPath, activePath);
 
     return { snapshotPath, hash };
 }

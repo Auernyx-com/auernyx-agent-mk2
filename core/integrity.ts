@@ -92,8 +92,11 @@ export function verifyLedgerIntegrity(repoRoot: string, options?: { maxEntries?:
         }
 
         if (checked === 1) {
-            // For the first entry in our slice, we can’t validate linkage unless it’s the first ever.
-            // We only enforce linkage for subsequent entries.
+            // Only the first entry ever has nothing before it.
+            if (!truncated && entryPrevHash !== undefined && entryPrevHash !== null) {
+                warnings.push("The start of the ledger is missing: its first entry points to an earlier one.");
+                return { ok: false, warnings, checkedEntries: checked, truncated };
+            }
         } else {
             if (entryPrevHash !== prevHash) {
                 warnings.push("Ledger chain prevHash mismatch.");

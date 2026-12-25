@@ -48,7 +48,8 @@ import { ensureGenesisRecord, verifyProvenance, activateJudgment, clearJudgment,
 import { configuredDaemonSecret, loadOrCreateDaemonSecret } from "./daemonSecret";
 import { checkRequestSource } from "./requestSource";
 import { readGovernanceLock } from "./governanceLock";
-import { infractionLogProblem, readOpenInfractions } from "./feneris";
+import { infractionLogProblem } from "./feneris";
+import { getTrulyOpenInfractions } from "./monday";
 import { getModuleHealthStatus, moduleRegistryProblem } from "./moduleRegistry";
 
 export function daemonLockPathForRepo(repoRoot: string): string {
@@ -974,7 +975,7 @@ interface TreeHealth {
 async function computeTreeHealth(repoRoot: string): Promise<TreeHealth> {
     const judgment = judgmentInForce(repoRoot);
     const lock = readGovernanceLock(repoRoot);
-    const openInfractions = readOpenInfractions(repoRoot);
+    const openInfractions = getTrulyOpenInfractions(repoRoot); // reviewed ones no longer count
     // A damaged log reads as empty. Both counts are then unknown (null), not 0.
     const logProblem = infractionLogProblem(repoRoot);
     const kintsugi = await verifyKintsugiIntegrity(repoRoot, { initializePolicy: false });

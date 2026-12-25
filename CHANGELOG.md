@@ -7,6 +7,8 @@ locked until you run `governanceUnlock` once.** With no Kintsugi policy file
 either, that unlock needs typed `APPLY`. An install sealed without an
 `approverIdentity` has nobody who can approve the unlock, so it stays locked:
 restore its `logs/` from a backup, or on a test install wipe `.auernyx/` and `logs/`.
+Unlock also needs a working git repo: in a copy without git, run `git init` first and
+unlock with `--allow-dirty`.
 
 - **Governance lock:** only a file that clearly says `locked: false` is unlocked.
   A damaged file is locked, and so is a missing one on a sealed install. Sealing
@@ -14,18 +16,20 @@ restore its `logs/` from a backup, or on a test install wipe `.auernyx/` and `lo
 - **Kintsugi policy:** the active policy must be the last one in the policy
   history. Damaged, deleted, edited by hand, or an older one put back is
   `FAILED_CLOSED`, and it is never quietly recreated. Sealing creates the policy.
+  If the newest history file itself is damaged, the refusal names it and says what to do.
   Feneris has an infraction for each case, and unlock logs it before the repair.
 - **`governanceUnlock`** repairs such a policy with typed `APPLY`: the last recorded
   one goes back, at `WITHIN_TOLERANCE`. Every other check must still pass.
   `provenanceReseal` works with a broken policy too, and leaves `FAILED_CLOSED` on.
 - **No more dead ends:** unlock and re-seal check the whole audit ledger, where more
-  than 10,000 entries used to refuse. Records out of time order (clock set back) are
+  than 10,000 entries used to refuse. A ledger whose first entries were cut off or
+  moved elsewhere now fails: put them back in front. Records out of time order (clock set back) are
   reported but no longer count as a broken chain; the hash links prove the order. A
   rollback to the same policy no longer breaks the records.
 - **Git:** a write is refused (`preflight_git_unavailable`) when git can't answer,
   even with `--allow-dirty`. A copy of Mk2 without git can't write. The
   `require_repo_root_detection` setting, which turned this off, is gone.
-- **`/health`:** the trunk is out of tolerance in `FAILED_CLOSED`. `/health/detail`
+- **`/health`:** infractions a person has reviewed no longer count. The trunk is out of tolerance in `FAILED_CLOSED`. `/health/detail`
   says why.
 - **Module registry:** a damaged one is reported by `/health`, onboarding and the
   Tier 2 review instead of reading as "no modules".

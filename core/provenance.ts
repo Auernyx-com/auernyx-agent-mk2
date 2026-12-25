@@ -465,8 +465,15 @@ export function ensureGenesisRecord(repoRoot: string, options?: { writeEnabled?:
         };
 
         // Before genesis: once sealed, a missing lock or policy file means closed.
-        createGovernanceLockIfMissing(repoRoot);
-        initializePolicyIfNew(repoRoot);
+        // One that can't be written doesn't stop the sealing: it then reads as
+        // closed, and governanceUnlock repairs it.
+        for (const create of [createGovernanceLockIfMissing, initializePolicyIfNew]) {
+            try {
+                create(repoRoot);
+            } catch (e) {
+                appendProvenanceAudit(repoRoot, { kind: "seal.state_file_failed", data: { step: create.name, error: e instanceof Error ? e.message : String(e) } });
+            }
+        }
 
         fs.writeFileSync(p, JSON.stringify(record, null, 2) + "\n", { encoding: "utf8", flag: "wx" });
         appendProvenanceAudit(repoRoot, { kind: "genesis.created", data: { project_id: projectId } });

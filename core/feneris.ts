@@ -386,8 +386,10 @@ function checkReceiptChain(repoRoot: string, ts: string): FenerisInfraction | nu
     };
 }
 
-export function checkKintsugiPolicy(repoRoot: string, ts: string): FenerisInfraction | null {
-    const { policy, problem, foundRiskTolerance } = readKintsugiPolicy(repoRoot);
+// unapproved: the caller found, from the approval records, that the policy was never approved.
+export function checkKintsugiPolicy(repoRoot: string, ts: string, unapproved?: string): FenerisInfraction | null {
+    const { policy, problem: readProblem, foundRiskTolerance } = readKintsugiPolicy(repoRoot);
+    const problem = readProblem ?? (unapproved ? { code: "not_recorded" as const, detail: unapproved } : undefined);
     const infraction = (id: string, rule: string, observed: Record<string, unknown>, rationale: string, notes: string): FenerisInfraction => ({
         schema: "aesir.governance.infraction.v1",
         infraction_id: makeId(id, ts),
