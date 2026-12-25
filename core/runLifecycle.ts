@@ -36,6 +36,8 @@ export type RunLifecycleResult = {
     receipt?: { runId: string; dirPath: string };
     // Set when the receipt is missing or incomplete; ok is then always false.
     receiptFailure?: { file: string; code: string };
+    // Set when the audit ledger could not take the entry for this run.
+    ledgerProblem?: string;
     // Set when ok is false but these writing steps had started, so they may
     // have changed something. A gate refusal never sets it.
     writesStarted?: string[];
@@ -60,6 +62,9 @@ type RunLifecycleArgs = {
     evidence?: EvidenceInput[];
     // The client's id for this request, saved in the receipt before any step.
     requestId?: string;
+    // Only the plan is wanted (/plan): nothing runs, so nothing goes in the ledger
+    // unless the plan itself is refused.
+    planOnly?: boolean;
 };
 
 // What the run had done, kept outside executeRun so a receipt failure can say so.
@@ -75,7 +80,40 @@ type RunProgress = {
 // runLifecycle replaces it with the details.
 const RECEIPT_STOP = "receipt_stop";
 
+// Every client comes through here, so this is the one place a run or a refusal
+// goes into the audit ledger.
 export async function runLifecycle(args: RunLifecycleArgs): Promise<RunLifecycleResult> {
+    const result = await runWithReceipt(args);
+    const planGiven = args.planOnly && (result.ok || Boolean(result.missingStepIds));
+    // A broken receipt already has its own entry.
+    if (planGiven || result.receiptFailure) return result;
+    return recordInLedger(args, result.ok ? "lifecycle.run" : "lifecycle.refused", {
+        intent: args.intent,
+        capability: result.capability,
+        ...(args.executeStepId ? { stepId: args.executeStepId } : {}),
+        ...(args.requestId ? { requestId: args.requestId } : {}),
+        ...(result.ok ? {} : { refusal: result.refusal }),
+        ...(result.writesStarted ? { writesStarted: result.writesStarted } : {}),
+        receipt: result.receipt,
+    }, result);
+}
+
+// Not saved is said in the reply; the run itself already happened.
+function recordInLedger(args: RunLifecycleArgs, event: string, data: unknown, result: RunLifecycleResult): RunLifecycleResult {
+    let problem: string | undefined;
+    try {
+        const entry = args.ctx.ledger?.append(args.ctx.sessionId, event, data) as { persisted?: boolean } | undefined;
+        if (entry?.persisted === false) problem = "the entry was not saved";
+    } catch (err) {
+        problem = err instanceof Error ? err.message : String(err);
+    }
+    if (!problem) return result;
+    // eslint-disable-next-line no-console
+    console.error(`[ledger] ${event} NOT in the audit ledger (run ${result.receipt?.runId ?? "none"}): ${problem}`);
+    return { ...result, ledgerProblem: `This run is not in the audit ledger: ${problem}. Its receipt has the record.` };
+}
+
+async function runWithReceipt(args: RunLifecycleArgs): Promise<RunLifecycleResult> {
     // Loaded first: a broken config throws before a receipt folder is made.
     const cfg = loadConfig(args.ctx.repoRoot);
     const vscodePolicy = loadVsCodePolicy(args.ctx.repoRoot);
@@ -149,19 +187,13 @@ function reportReceiptFailure(
     // eslint-disable-next-line no-console
     console.error(`[receipts] ${refusal.code}: ${refusal.reason} (run ${result.receipt?.runId ?? "none"}): ${failure.detail}`);
     const receiptFailure = { file: failure.file, code: failure.code };
-    try {
-        args.ctx.ledger?.append(args.ctx.sessionId, "lifecycle.receipt_failed", {
-            intent: args.intent,
-            capability: result.capability,
-            refusal,
-            receipt: result.receipt,
-            receiptFailure,
-        });
-    } catch (err) {
-        // eslint-disable-next-line no-console
-        console.error(`[receipts] ledger entry not written: ${err instanceof Error ? err.message : String(err)}`);
-    }
-    return { ...result, refusal, receiptFailure };
+    return recordInLedger(args, "lifecycle.receipt_failed", {
+        intent: args.intent,
+        capability: result.capability,
+        refusal,
+        receipt: result.receipt,
+        receiptFailure,
+    }, { ...result, refusal, receiptFailure });
 }
 
 async function executeRun(

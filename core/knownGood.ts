@@ -8,6 +8,8 @@ export type KnownGoodEntry = {
     kgsId: string;
     timestamp: string;
     createdBy: string;
+    // A name the caller gave. Nobody checked it.
+    unverifiedCreatedBy?: string;
     reason: string;
 
     allowlistPath: string;
@@ -73,7 +75,7 @@ export function listKnownGood(repoRoot: string, options?: { limit?: number }): K
 
 export function recordKnownGood(
     repoRoot: string,
-    params: { createdBy: string; reason: string; ledgerHeadHash?: string }
+    params: { createdBy: string; unverifiedCreatedBy?: string; reason: string; ledgerHeadHash?: string }
 ): KnownGoodEntry {
     const allowlistFile = path.join(repoRoot, "config", "allowlist.json");
     const configFile = path.join(repoRoot, "config", "auernyx.config.json");
@@ -104,6 +106,7 @@ export function recordKnownGood(
         kgsId,
         timestamp: iso,
         createdBy: params.createdBy,
+        ...(params.unverifiedCreatedBy ? { unverifiedCreatedBy: params.unverifiedCreatedBy } : {}),
         reason: params.reason,
         allowlistPath: allowlistSnap,
         allowlistHash: sha256FileHex(allowlistSnap),

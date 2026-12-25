@@ -60,11 +60,11 @@ test(
   { timeout: 5000 },
   () => {
     const repoRoot = makeRepoRoot();
-    const ledger = new Ledger(repoRoot);
+    const ledger = new Ledger(repoRoot, { lockWaitMs: 200 });
     ledger.append("s1", "event.one"); // real, on-disk entry, establishes logs/ dir + lock path
 
     const lockPath = path.join(repoRoot, "logs", "ledger.ndjson.lock");
-    // Simulate a concurrent writer holding the lock for the whole 2s deadline
+    // Simulate a concurrent writer holding the lock for as long as
     // append() waits before giving up.
     fs.writeFileSync(lockPath, "");
 
@@ -140,6 +140,7 @@ test("a lock file that can't be created for another reason is not waited on", ()
   const repoRoot = makeRepoRoot();
   const ledger = new Ledger(repoRoot);
   fs.rmdirSync(path.join(repoRoot, "logs"));
+  fs.writeFileSync(path.join(repoRoot, "logs"), "a file where the folder belongs");
   const originalWarn = console.warn;
   console.warn = () => {};
   const started = Date.now();

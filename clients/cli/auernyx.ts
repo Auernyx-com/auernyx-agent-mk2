@@ -70,7 +70,7 @@ function usageAndExit(): never {
             "  auernyx propose [--limit <n>]",
             "  auernyx propose apply <SUGGESTION_ID>",
             "  auernyx governance self-test",
-            "  auernyx governance unlock",
+            "  auernyx governance unlock [--accept-loss <hash>]",
             "  auernyx skjoldr status",
             "  auernyx skjoldr apply-profile <NAME>",
             "  auernyx skjoldr apply-ruleset <FILE>",
@@ -208,6 +208,8 @@ function buildStructuredInput(argv: string[]): { daemonInput: unknown; daemonInt
             daemonIntent = "governance self-test";
         } else if (sub === "unlock") {
             daemonIntent = "governance unlock";
+            const i = argv.indexOf("--accept-loss");
+            if (i >= 0) daemonInput = { acceptLoss: String(argv[i + 1] ?? "") };
         }
         return { daemonInput, daemonIntent, controlled };
     }
@@ -415,6 +417,8 @@ async function main() {
         }
 
         if (daemonResp !== null) {
+            // eslint-disable-next-line no-console
+            if (daemonResp.ledgerProblem) console.error(daemonResp.ledgerProblem);
             if (!daemonResp.ok) {
                 // eslint-disable-next-line no-console
                 console.error(daemonResp.error ?? "daemon error");
@@ -503,8 +507,6 @@ async function main() {
         }
         process.exit(lifecycle.writesStarted ? 5 : 3);
     }
-
-    core.ledger.append(core.sessionId, "cli.intent", { input: raw, capability: lifecycle.capability, result: lifecycle.result });
 
     // eslint-disable-next-line no-console
     console.log(JSON.stringify({ capability: lifecycle.capability, result: lifecycle.result, receipt: lifecycle.receipt }, null, 2));

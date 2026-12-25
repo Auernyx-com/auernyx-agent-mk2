@@ -35,3 +35,11 @@ test("sha256Hex is deterministic and sensitive to any input change", () => {
   assert.notEqual(h1, h3);
   assert.equal(h1.length, 64);
 });
+
+test("stableStringify accepts one object used twice, and still refuses a loop", () => {
+  const shared = { x: 1 };
+  assert.equal(stableStringify({ a: shared, b: shared, c: [shared, shared] }), '{"a":{"x":1},"b":{"x":1},"c":[{"x":1},{"x":1}]}');
+  const loop: any = { a: [] };
+  loop.a.push(loop);
+  assert.throws(() => stableStringify(loop), /circular_json/);
+});

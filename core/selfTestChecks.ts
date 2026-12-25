@@ -37,11 +37,13 @@ function illegalTarget(repoRoot: string): string {
 
 // ignoreActivePolicy: for the two ways out. governanceUnlock is about to put the
 // last recorded policy back, and provenanceReseal leaves FAILED_CLOSED on for it,
-// so a bad active policy file must not stop either. Every other check still counts.
-export async function runSelfTestChecks(ctx: RouterContext, options?: { ignoreActivePolicy?: boolean }): Promise<SelfTestChecks> {
+// so a bad active policy file must not stop either. ignoreLostRecords: for
+// provenanceReseal only, which then turns the lock on. Every other check still counts.
+export async function runSelfTestChecks(ctx: RouterContext, options?: { ignoreActivePolicy?: boolean; ignoreLostRecords?: boolean }): Promise<SelfTestChecks> {
     const checkIntegrity = async () => {
         const r = await verifyKintsugiIntegrity(ctx.repoRoot);
-        return options?.ignoreActivePolicy ? { ...r, ok: r.okExceptActivePolicy } : r;
+        const recordsOk = r.okExceptActivePolicy || options?.ignoreLostRecords === true;
+        return { ...r, ok: recordsOk && (options?.ignoreActivePolicy === true || !r.activePolicyProblem) };
     };
     const beforeIntegrity = await checkIntegrity();
     const timestamp = new Date().toISOString();

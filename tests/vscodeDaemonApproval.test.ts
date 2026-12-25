@@ -8,6 +8,7 @@ import { appendInfraction, infractionStorePath } from "../core/feneris";
 import { getKintsugiPolicy } from "../core/kintsugi/memory";
 import { runVsCode } from "./helpers/fakeVsCode";
 import { httpRequest, makeGitRepoRoot, startTestDaemon, TestDaemon } from "./helpers/testDaemon";
+import { ensureGenesisRecord } from "../core/provenance";
 import { seedPolicy } from "./helpers/kintsugiPolicy";
 
 // With a daemon running, every normal VS Code command ended as REFUSED
@@ -23,6 +24,7 @@ const TYPED = ["baseline pre", "a reason", "Test Approver"];
 
 function makeRepo(): string {
   const root = makeGitRepoRoot(CAPS);
+  ensureGenesisRecord(root, { writeEnabled: true }); // a record before the seal reads as a deleted seal
   seedPolicy(root, { riskTolerance: "CONTROLLED" });
   return root;
 }
@@ -403,7 +405,7 @@ test("a read-only daemon, too low a risk tolerance and a missing approver each g
   const r = await vscode(lowRisk, null, { user: { command: APPLY, inputs: ["skjoldr export baseline", ...TYPED.slice(1), "APPLY"] } });
   assert.match(r.dialogs[0], /risk_tolerance_insufficient[\s\S]*enable-riskTolerance-controlled/);
 
-  const noApprover = makeRepo();
+  const noApprover = makeGitRepoRoot(CAPS); // not sealed yet, so the config may still change
   fs.writeFileSync(path.join(noApprover, "config", "auernyx.config.json"), "{}");
   execFileSync("git", ["commit", "-qam", "no approver"], { cwd: noApprover });
   const n = await vscode(noApprover, null, { user: { command: APPLY, inputs: TYPED.slice(0, 2) } });

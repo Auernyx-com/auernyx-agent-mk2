@@ -1,0 +1,9 @@
+{
+  "governance_record": "2026-12-25-branch-fix-audit-records",
+  "authorization_logic": "Ghostwolf101 authorized via allowlist for branch fix/audit-records: fix: missing, cut or damaged audit records are noticed (record committed by the author in the PR's first push, tools/open-pr.sh)",
+  "signature": "Ghostwolf101-2026-12-25-fix/audit-records",
+  "authorizedBy": "Ghostwolf101",
+  "authorizedAt": "2026-12-25",
+  "reason": "fix/audit-records: fix: missing, cut or damaged audit records are noticed",
+  "branch": "fix/audit-records"
+}

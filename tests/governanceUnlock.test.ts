@@ -72,8 +72,8 @@ test("unlock refuses while the Kintsugi ledger is still tampered (the cause of t
   const result = (await governanceUnlock(makeCtx(repoRoot))) as any;
 
   assert.equal(result.ok, false);
-  assert.equal(result.error, "PRECONDITIONS_NOT_MET");
-  assert.ok(result.failedChecks.includes("kintsugi_integrity"));
+  assert.equal(result.error, "KINTSUGI_RECORDS_LOST");
+  assert.match(result.problems[0], /hash mismatch/);
   const after = readGovernanceLock(repoRoot);
   assert.equal(after.locked, true);
   assert.equal(after.reason, lockedWith.reason, "the original lock reason is kept");
@@ -171,7 +171,7 @@ test("FAILED_CLOSED: unlock without typed APPLY refuses (HIL_REQUIRED) and write
   assert.equal(result.error, "HIL_REQUIRED");
   assert.equal(getKintsugiPolicy(repoRoot).riskTolerance, "FAILED_CLOSED");
   assert.equal(policyHistoryFiles(repoRoot).length, 1, "only the seeded one");
-  assert.deepEqual(kintsugiRecords(repoRoot), [], "refused before any check ran: no evidence records either");
+  assert.equal(kintsugiRecords(repoRoot).length, 1, "refused before any check ran: only the seeded change, no evidence records");
 });
 
 test("FAILED_CLOSED: unlock with typed APPLY and every check passing drops to WITHIN_TOLERANCE, never CONTROLLED, and records the change", async () => {

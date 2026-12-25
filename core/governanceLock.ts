@@ -1,7 +1,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import { randomUUID } from "crypto";
-import { hasBeenSealed } from "./sealState";
+import { auditLedgerLost, hasBeenSealed } from "./sealState";
 
 export type GovernanceLock = {
     locked: boolean;
@@ -30,7 +30,12 @@ export function readGovernanceLock(repoRoot: string): GovernanceLock {
     }
     try {
         const lock = JSON.parse(raw) as GovernanceLock | null;
-        if (typeof lock?.locked === "boolean") return lock;
+        if (lock?.locked === true) return lock;
+        if (lock?.locked === false) {
+            return auditLedgerLost(repoRoot)
+                ? { ...lock, locked: true, reason: `The audit ledger (logs/ledger.ndjson) is missing on a sealed install, so the system treats itself as locked. ${WAY_OUT}` }
+                : lock;
+        }
     } catch {
         // damaged, handled below
     }
@@ -49,6 +54,13 @@ export function writeGovernanceLock(repoRoot: string, lock: GovernanceLock): voi
         fs.rmSync(tmp, { force: true });
         throw e;
     }
+}
+
+// Turns the lock on and keeps the reason of one that is already on.
+export function tripGovernanceLock(repoRoot: string, reason: string): void {
+    const now = readGovernanceLock(repoRoot);
+    const earlier = now.locked && now.reason && now.reason !== reason ? `${now.reason} | ` : "";
+    writeGovernanceLock(repoRoot, { ...now, locked: true, reason: `${earlier}${reason}` });
 }
 
 // For sealing. An existing file, damaged or not, is left as it is.

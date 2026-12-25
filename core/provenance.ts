@@ -2,9 +2,11 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { sha256Hex, stableStringify } from "./crypto";
+import { withFileLock } from "./fileLock";
+import { createLedgerIfMissing } from "./ledger";
 import { createGovernanceLockIfMissing } from "./governanceLock";
 import { initializePolicyIfNew } from "./kintsugi/memory";
-import { sealTraces } from "./sealState";
+import { hasBeenSealed, sealTraces } from "./sealState";
 import { buildSealedCopy, parseSealedCopy, SEALED_FILE_REFS, type SealedCopy, type SealedFileRaw } from "./sealedCopy";
 
 export type ProvenanceFailureCode =
@@ -410,23 +412,110 @@ function computeGenesisRecordHash(payload: Omit<GenesisRecord, "record_hash">): 
     return sha256Hex(stableStringify({ ...payload, record_hash: undefined }));
 }
 
+type AuditEntry = { ts: string; kind: string; data?: unknown; coversOldLines?: string; prevHash?: string; hash?: string };
+
+const auditEntryHash = (entry: AuditEntry) => sha256Hex(stableStringify({ ...entry, hash: undefined }));
+
+// Per install: why the last entry of this process could not be written.
+const auditWriteFailures = new Map<string, string>();
+
+// Each entry carries the hash of the one before it, like the audit ledger. Lines
+// from before that have no hash; the first chained entry covers them all with one.
 export function appendProvenanceAudit(repoRoot: string, event: { kind: string; data?: unknown }) {
+    const p = auditPath(repoRoot);
     try {
-        const dir = provenanceDir(repoRoot);
-        ensureDir(dir);
-        const entry = { ts: new Date().toISOString(), ...event };
-        fs.appendFileSync(auditPath(repoRoot), JSON.stringify(entry) + "\n", "utf8");
-    } catch {
-        // ignore
+        ensureDir(path.dirname(p));
+        withFileLock(`${p}.lock`, () => {
+            const raw = fs.existsSync(p) ? fs.readFileSync(p, "utf8") : "";
+            const entries: AuditEntry[] = [];
+            const add = (e: { kind: string; data?: unknown; coversOldLines?: string }, prevHash?: string) => {
+                const entry: AuditEntry = { ts: new Date().toISOString(), ...e, ...(prevHash ? { prevHash } : {}) };
+                entries.push({ ...entry, hash: auditEntryHash(entry) });
+            };
+            // Sealing itself writes genesis.created, so after that a missing log was lost.
+            if (!raw.trim() && event.kind !== "genesis.created" && hasBeenSealed(repoRoot)) add({ kind: "audit.restarted" });
+
+            const lines = raw.split("\n").filter((l) => l.trim());
+            const hashes = lines.map(auditLineHash);
+            const prev = entries[0]?.hash ?? hashes[hashes.length - 1];
+            const allOld = lines.length > 0 && !hashes.some(Boolean);
+            // After a damaged line prev is unset, so the check keeps reporting it.
+            add({ ...event, ...(allOld ? { coversOldLines: sha256Hex(lines.join("\n")) } : {}) }, prev);
+
+            const separator = raw && !raw.endsWith("\n") ? "\n" : "";
+            fs.appendFileSync(p, separator + entries.map((e) => JSON.stringify(e) + "\n").join(""), "utf8");
+        }, { timeoutMessage: "another process holds the provenance audit log" });
+        auditWriteFailures.delete(repoRoot);
+    } catch (e) {
+        const reason = e instanceof Error ? e.message : String(e);
+        auditWriteFailures.set(repoRoot, reason);
+        // eslint-disable-next-line no-console
+        console.error(`[provenance] audit entry NOT written (${event.kind}): ${reason}`);
     }
 }
 
+function auditLineHash(line: string): string | undefined {
+    try {
+        const hash = JSON.parse(line)?.hash;
+        return typeof hash === "string" ? hash : undefined;
+    } catch {
+        return undefined;
+    }
+}
+
+// problem: what is wrong with the log, reported and never blocking. note: a loss
+// that is already on record in it.
+export function checkProvenanceAudit(repoRoot: string): { problem?: string; note?: string } {
+    const failed = auditWriteFailures.get(repoRoot);
+    if (failed) return { problem: `The provenance audit log could not be written (${failed}).` };
+
+    let raw = "";
+    try {
+        raw = fs.readFileSync(auditPath(repoRoot), "utf8");
+    } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "ENOENT") return { problem: `The provenance audit log could not be read (${(e as Error).message}).` };
+    }
+    const lines = raw.split("\n").filter((l) => l.trim());
+    if (!lines.length) return hasBeenSealed(repoRoot) ? { problem: "The provenance audit log is missing on a sealed install." } : {};
+
+    const firstChained = lines.findIndex((l) => auditLineHash(l));
+    if (firstChained < 0) return {}; // written before entries were chained
+    const damaged = (i: number) => ({ problem: `The provenance audit log is damaged or edited at line ${i + 1}. Put it back from a backup, or move it aside and keep it: a new one then starts and says so.` });
+    let prev: string | undefined;
+    for (let i = firstChained; i < lines.length; i++) {
+        let entry: AuditEntry;
+        try {
+            entry = JSON.parse(lines[i]) as AuditEntry;
+        } catch {
+            return damaged(i);
+        }
+        const covers = i === firstChained && i > 0 ? sha256Hex(lines.slice(0, i).join("\n")) : undefined;
+        if (!entry?.hash || entry.hash !== auditEntryHash(entry) || entry.prevHash !== prev || entry.coversOldLines !== covers) return damaged(i);
+        prev = entry.hash;
+    }
+    if (firstChained > 0) return {}; // the first line is an old one, already covered
+    const first = JSON.parse(lines[0]) as AuditEntry;
+    return first.kind === "audit.restarted" ? { note: `The provenance audit log was lost and started again at ${first.ts}.` } : {};
+}
+
+// Sealing writes several files. Between the first and the last, a second process
+// would take the missing ones for deleted, so it waits.
 export function ensureGenesisRecord(repoRoot: string, options?: { writeEnabled?: boolean }): { created: boolean } {
     const writeEnabled = options?.writeEnabled ?? (process.env.AUERNYX_WRITE_ENABLED === "1");
-    const p = genesisPath(repoRoot);
+    const lock = path.join(provenanceDir(repoRoot), "sealing.lock");
+    if (!writeEnabled || (fs.existsSync(genesisPath(repoRoot)) && !fs.existsSync(lock))) return { created: false };
+    try {
+        ensureDir(path.dirname(lock));
+        return withFileLock(lock, () => sealIfNew(repoRoot), { timeoutMessage: "another process is still sealing this install" });
+    } catch (e) {
+        appendProvenanceAudit(repoRoot, { kind: "genesis.create_failed", data: { error: e instanceof Error ? e.message : String(e) } });
+        return { created: false };
+    }
+}
 
+function sealIfNew(repoRoot: string): { created: boolean } {
+    const p = genesisPath(repoRoot);
     if (fs.existsSync(p)) return { created: false };
-    if (!writeEnabled) return { created: false };
 
     // Already sealed once: a missing genesis is a deletion, not a fresh start.
     // Never re-seal silently; Judgment stays active (verifyProvenance reports
@@ -479,6 +568,12 @@ export function ensureGenesisRecord(repoRoot: string, options?: { writeEnabled?:
         appendProvenanceAudit(repoRoot, { kind: "genesis.created", data: { project_id: projectId } });
         // Sealed copy 0: what genesis sealed, from the same bytes it hashed.
         writeSealedCopy(repoRoot, 0, createdAt, govHash, files);
+        // After genesis: a ledger without one would look like a deleted seal.
+        try {
+            createLedgerIfMissing(repoRoot);
+        } catch (e) {
+            appendProvenanceAudit(repoRoot, { kind: "seal.state_file_failed", data: { step: "createLedgerIfMissing", error: e instanceof Error ? e.message : String(e) } });
+        }
         return { created: true };
     } catch (e) {
         appendProvenanceAudit(repoRoot, { kind: "genesis.create_failed", data: { error: e instanceof Error ? e.message : String(e) } });

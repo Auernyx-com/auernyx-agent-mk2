@@ -20,6 +20,8 @@ export interface DaemonRunResponse {
     daemonRepoRoot?: string;
     // Something ran, or may have: running it again could repeat a write.
     mayHaveRun?: boolean;
+    // Steps ran, but the daemon could not save their audit ledger entries.
+    ledgerProblem?: string;
 }
 
 // Connected, but no answer to a request that runs nothing. Nothing ran.
@@ -314,6 +316,7 @@ export async function tryRunViaDaemon(
         // not a per-step evidenceRefs list, so reusing one approval across
         // steps is not a gap for anything that exists today.
         let lastStepJson: any = null;
+        let ledgerProblem: string | undefined;
         let lastCapability = capability;
         if (opts.onSlowStep) slowTimer = setTimeout(opts.onSlowStep, SLOW_STEP_MS);
         for (const stepId of stepIds) {
@@ -321,6 +324,7 @@ export async function tryRunViaDaemon(
             const stepResp = await post("/step", { intent, input, stepId, approval, requestId }, opts.stepTimeoutMs ?? STEP_TIMEOUT_MS);
             const stepJson = stepResp.json as any;
             lastStepJson = stepJson;
+            if (typeof stepJson?.ledgerProblem === "string") ledgerProblem = stepJson.ledgerProblem;
             lastCapability = typeof stepJson?.capability === "string" ? stepJson.capability : lastCapability;
 
             if (stepResp.status >= 400) {
@@ -338,6 +342,7 @@ export async function tryRunViaDaemon(
                     ...(typeof stepJson?.hints?.reason === "string" ? { reason: stepJson.hints.reason } : {}),
                     ...(stepResp.status === 401 ? { reason: unauthorizedReason(opts.repoRoot, doneStepIds) } : {}),
                     ...receiptDirIn(stepJson?.hints),
+                    ...(ledgerProblem ? { ledgerProblem } : {}),
                     ...(writes.length ? {
                         mayHaveRun: true,
                         reason: `${stepId} failed${why}. These steps may have changed something, and it was not undone: ${writes.join(",")}. Check the receipt before running this again.\n${receiptLines(receiptsDir, requestId)}`
@@ -353,6 +358,7 @@ export async function tryRunViaDaemon(
             capability: lastCapability,
             result: lastStepJson?.result,
             ...receiptDirIn(lastStepJson?.result),
+            ...(ledgerProblem ? { ledgerProblem } : {}),
             error: typeof lastStepJson?.error === "string" ? lastStepJson.error : undefined
         };
     } catch (err) {

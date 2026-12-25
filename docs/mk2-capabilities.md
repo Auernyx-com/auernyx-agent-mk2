@@ -65,6 +65,7 @@ Important: `.auernyx/kintsugi/` is a protected path. Governed mutations must ref
 - Includes:
   - Mk2 ledger integrity check summary (`logs/ledger.ndjson`).
   - Kintsugi integrity + active policy summary (`.auernyx/kintsugi/*`).
+  - Provenance audit log check (`.auernyx/provenance/audit.ndjson`).
   - Count of recorded Known Good Snapshots (both).
 
 ### 7) proposeFixes
@@ -87,6 +88,8 @@ Important: `.auernyx/kintsugi/` is a protected path. Governed mutations must ref
 ### 9) governanceUnlock
 - Purpose: Clear governance lock only if integrity checks pass. Also the one way out of Kintsugi `FAILED_CLOSED`.
 - Repairs the active Kintsugi policy when it is damaged, missing, or not the last recorded one (typed APPLY): the last recorded policy goes back at `WITHIN_TOLERANCE`.
+- Lost or damaged Kintsugi records (`KINTSUGI_RECORDS_LOST`): lists them with `confirm.acceptLoss`. Put the files back from a backup, or send `{ "acceptLoss": "<that hash>" }` with typed APPLY (CLI: `governance unlock --accept-loss <hash>`). That writes a `RECORD_LOSS_ACCEPTED` record naming exactly what was accepted, starts a new chain there, deletes nothing, and puts the policy at `WITHIN_TOLERANCE`. New damage is noticed again.
+- A lost audit ledger is recorded (`ledger.restarted`) before the checks run.
 - Writes:
   - `logs/governance.lock.json`
   - Kintsugi evidence records from the re-run self-test checks (tripwire MRR, Ghost MFR)
@@ -103,7 +106,7 @@ Important: `.auernyx/kintsugi/` is a protected path. Governed mutations must ref
   - the hash still matches the config (`PREVIEW_STALE` if the config changed after the preview; `CONFIRM_HASH_REQUIRED` if no hash was sent),
   - typed APPLY (`HIL_REQUIRED`),
   - the approval's identity is the approver named in the **seal**, not in the edited config (`SEALED_APPROVER_MISMATCH`). Nobody can write their own name into the config and approve themselves; a handover is the current approver approving a config that names the new one,
-  - the audit ledger verifies from genesis and every self-test check passes (same bar as `governanceUnlock`).
+  - the audit ledger verifies from genesis and every self-test check passes (same bar as `governanceUnlock`). One exception: lost or damaged Kintsugi records don't stop the re-seal of a damaged seal, but it turns the governance lock on, and only `governanceUnlock` can accept the loss.
 - Writes (apply only): `.auernyx/provenance/seals/NNNNNN.json` (append-only, chained by `previous_record_hash`; `genesis.json` is never rewritten), a sealed copy in `.auernyx/provenance/sealed/`, a Kintsugi record (`PROVENANCE_RESEAL`), the receipt and a provenance audit line. The seal record's `restoration_proof` and `hitl_approval` use the field layout of the canon judgment schema.
 - Seal damage (`genesis_deleted`, `genesis_parse_error`, `genesis_hash_mismatch`, `seal_chain_broken`): re-sealable with approval (Justin, 2026-11-27). The approver is checked against the last surviving sealed copy; if none survived it refuses (`NO_SEALED_COPY`). The new seal is an anchor: verification restarts there, and it pins `genesis.json` as it is (sha256) or as absent.
 - Router: the 4th recovery capability. It runs under Judgment, the governance lock and Kintsugi `FAILED_CLOSED`, and skips the Tier 2 `CONTROLLED` gate (like `governanceUnlock`, it would otherwise have no way to run). It never clears the lock or `FAILED_CLOSED`. The router doesn't check the config's `approverIdentity` for it; the capability checks the sealed one before writing anything.

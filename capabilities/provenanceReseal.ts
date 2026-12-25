@@ -2,8 +2,10 @@ import type { RouterContext } from "../core/router";
 import { approvalIdentity } from "../core/approvals";
 import { sha256Hex, stableStringify } from "../core/crypto";
 import { verifyLedgerIntegrity } from "../core/integrity";
+import { recordLostLedger } from "../core/ledger";
 import { runSelfTestChecks } from "../core/selfTestChecks";
-import { makeMfr, makeSnapshotHash, recordFailure } from "../core/kintsugi/memory";
+import { tripGovernanceLock } from "../core/governanceLock";
+import { makeMfr, makeSnapshotHash, recordFailure, verifyKintsugiIntegrity } from "../core/kintsugi/memory";
 import { appendSealRecord, clearJudgment, planReseal, verifyProvenance } from "../core/provenance";
 import { describeChanges } from "../core/sealedCopy";
 
@@ -133,6 +135,7 @@ export async function provenanceReseal(ctx: RouterContext, input?: unknown): Pro
         );
     }
 
+    recordLostLedger(ctx);
     const integrity = verifyLedgerIntegrity(ctx.repoRoot, { maxEntries: Infinity });
     if (!integrity.ok) {
         const reason = "AUDIT_INVARIANT_VIOLATION";
@@ -143,7 +146,11 @@ export async function provenanceReseal(ctx: RouterContext, input?: unknown): Pro
         );
     }
 
-    const checks = await runSelfTestChecks(ctx, { ignoreActivePolicy: true });
+    // Lost Kintsugi records don't stop the repair of a damaged seal: only
+    // governanceUnlock can accept them, and Judgment refuses that until the seal is
+    // good again. After a config edit, putting the config back is the way instead.
+    const lost = plan.mode !== "seal_damage" ? undefined : (await verifyKintsugiIntegrity(ctx.repoRoot, { initializePolicy: false })).recordProblems;
+    const checks = await runSelfTestChecks(ctx, { ignoreActivePolicy: true, ignoreLostRecords: lost !== undefined });
     if (!checks.ok) {
         return refuse(
             "PRECONDITIONS_NOT_MET",
@@ -157,6 +164,9 @@ export async function provenanceReseal(ctx: RouterContext, input?: unknown): Pro
     const approvalId = `sha256:${sha256Hex(stableStringify(ctx.approval))}`;
     const damage = plan.mode === "seal_damage";
     const changedFiles = changes.filter((c) => c.status !== "unchanged").map((c) => c.file);
+
+    // First of all, so lifting Judgment never opens an install with records missing.
+    if (lost) tripGovernanceLock(ctx.repoRoot, "Kintsugi records are lost or damaged (found during a re-seal). Run governanceUnlock: it lists them and how to accept the loss");
 
     // The human decision is recorded first (same order as governanceUnlock):
     // if the seal write then fails, Judgment stays on.
@@ -228,6 +238,7 @@ export async function provenanceReseal(ctx: RouterContext, input?: unknown): Pro
 
     return {
         ok: after.ok,
+        ...(lost ? { lockedBecause: "Kintsugi records are lost or damaged. Run governanceUnlock next", recordProblems: lost.list } : {}),
         resealed: {
             seq: written.record.seq,
             kind: damage ? "anchor" : "reseal",
