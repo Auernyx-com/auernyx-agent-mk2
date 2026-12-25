@@ -158,7 +158,7 @@ How the configured Skjoldr command is launched (`buildSkjoldrSpawnSpec` in `core
 
 ### 16) Skadi — lead scan
 - `skadiLeadScan` — triggers one lead-generation scan against a Western Slope CO market via the Skadi CF Worker (mutating)
-- Notes: market index is clamped to the valid 0–6 range regardless of input; defaults to the day-of-week rotation if omitted. `hil_gate.status` is `BYPASSED_POC`.
+- Notes: market index is clamped to the valid 0–6 range regardless of input; defaults to the day-of-week rotation if omitted. The worker has required an `x-admin-token` header since 2026-08-29 (docs/SECURITY_INCIDENT_2026-08-29.md) and this capability doesn't send one, so scans are expected to fail with HTTP 401. `hil_gate.status` is `BYPASSED_POC`.
 
 ### 17) Feneris — security status
 - `fenerisSecurityStatus` — reads current state from the host-level Feneris daemon over its local Unix socket (`/run/feneris/feneris.sock`) (read-only)
@@ -414,7 +414,9 @@ The VS Code extension acts as a thin wrapper:
 - It attempts to call the daemon first.
 - If the daemon isn’t running, it falls back to local execution. A daemon that is reached but slow never triggers a local run.
 - If the daemon was started for another repo, nothing runs. A read-only command offers "Run locally".
+- If the daemon is too old to say which repo it works on, nothing runs and VS Code says to restart it. A read-only command offers "Run locally".
 - Read-only plans are approved automatically, except `feneris`, which can add to the infraction log. Any other plan is shown first (command, repo, steps, risk, how to undo it), then needs a reason and, for Apply commands, the approver identity.
+- `infraction review` lists the open infractions in the Auernyx panel; it can't record decisions from VS Code. `docker` and `skadi` are refused before asking: no Docker module is connected, and Skadi's worker requires an admin token that Auernyx doesn't send yet.
 
 Commands:
 - `Ask Auernyx`
@@ -531,10 +533,11 @@ Notes:
 Current tiers (policy metadata, `core/policy.ts` — ground truth as of 2026-11-27):
 
 - Tier 0 (read-only): `scanRepo`, `searchDocPreview`, `memoryCheck`, `skjoldrFirewallStatus`, `skjoldrFirewallAdviseInboundRuleSets`, `analyzeDependency`, `mondaySystemStatus`, `mondayTier2Review`, `kennrDesignDiff`, `fenerisSecurityStatus`
-- Tier 1 (mutating, approval required): `searchDocApply`, `fenerisPrep`, `baselinePre`, `baselinePost`, `proposeFixes`, `governanceSelfTest`, `mondayInfractionReview`, `mondayOnboarding`, `wyerdTraderTradingCycle`, `kennrDesignExtract`, `kennrDesignDnaSynthesize`, `skadiLeadScan`
+- Tier 1 (mutating, approval required): `searchDocApply`, `baselinePre`, `proposeFixes`, `governanceSelfTest`, `mondayInfractionReview`, `mondayOnboarding`, `wyerdTraderTradingCycle`, `kennrDesignExtract`, `kennrDesignDnaSynthesize`, `skadiLeadScan`
+- Tier 1 (read-only, `readOnly: true`): `fenerisPrep`, `baselinePost`
 - Tier 2 (high-risk, approval required): `docker`, `rollbackKnownGood`, `governanceUnlock`, `provenanceReseal`, `skjoldrFirewallApplyProfile`, `skjoldrFirewallApplyRulesetFile`, `skjoldrFirewallExportBaseline`, `skjoldrFirewallRestoreBaseline`
 
-Note: `fenerisPrep` and `baselinePost` are marked `readOnly: true` in policy metadata despite sitting at tier 1 — tier reflects operational risk classification, not strictly read/write status.
+Note: tier is a risk class, not read/write status, so `fenerisPrep` and `baselinePost` sit at tier 1 although they are read-only. The clients approve read-only commands automatically, with one exception: VS Code still asks for `fenerisPrep`, because it can add to the infraction log. The CLI does not ask.
 
 ---
 

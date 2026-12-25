@@ -4,6 +4,7 @@
 
 import type { RouterContext } from "../core/router";
 import { loadConfig } from "../core/config";
+import { infractionLogProblem } from "../core/feneris";
 import {
     loadMondayPersona,
     loadMondayConfig,
@@ -34,6 +35,18 @@ export async function mondayInfractionReview(ctx: RouterContext, input?: unknown
     const mondayConfig = loadMondayConfig(ctx.repoRoot);
     const provider = createMondayProvider(mondayConfig);
     void provider;
+
+    // A damaged log reads as empty; never report that as "System is clear".
+    const problem = infractionLogProblem(ctx.repoRoot);
+    if (problem) {
+        return {
+            ok: false,
+            monday: persona.member,
+            status: "infraction_log_unreadable",
+            error: `${problem} Infractions may be open. No decisions were recorded.`,
+            dispositions_written: 0
+        };
+    }
 
     // Reconciled against recorded dispositions, not the raw Feneris feed — a
     // properly-dispositioned infraction must not keep coming back for review.

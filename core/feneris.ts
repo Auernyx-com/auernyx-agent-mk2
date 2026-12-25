@@ -109,6 +109,29 @@ export function appendInfraction(repoRoot: string, infraction: FenerisInfraction
     );
 }
 
+// readOpenInfractions returns [] if any line is damaged, which looks the same as
+// "nothing open". Says what is wrong with the log, or undefined if it reads fine.
+export function infractionLogProblem(repoRoot: string): string | undefined {
+    const p = infractionStorePath(repoRoot);
+    if (!fs.existsSync(p)) return undefined;
+    let lines: string[];
+    try {
+        lines = fs.readFileSync(p, "utf8").split("\n");
+    } catch (e) {
+        return `The infraction log could not be read (${e instanceof Error ? e.message : String(e)}).`;
+    }
+    const damaged = lines.flatMap((line, i) => {
+        if (!line) return [];
+        try {
+            const entry: unknown = JSON.parse(line);
+            return typeof entry === "object" && entry !== null ? [] : [i + 1];
+        } catch {
+            return [i + 1];
+        }
+    });
+    return damaged.length ? `The infraction log is damaged at line ${damaged.join(", ")} (${p}).` : undefined;
+}
+
 export function readOpenInfractions(repoRoot: string): FenerisInfraction[] {
     const p = infractionStorePath(repoRoot);
     if (!fs.existsSync(p)) return [];

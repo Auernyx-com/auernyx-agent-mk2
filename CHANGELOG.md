@@ -1,5 +1,24 @@
 # Changelog
 
+## 2026-12-24 — VS Code: clearer answers from the #235 review
+
+- `clients/vscode/extension.ts`: a failed governance self-test says the repo is
+  now locked, and why.
+- `infraction review`, `skadi` and `docker` were refused for needing details they
+  don't need. With Apply, infraction review now runs and lists what is open in the
+  Auernyx panel, saying no decisions were recorded. Docker and Skadi are refused
+  before asking, with the real reason: no Docker module is connected, and Skadi's
+  worker requires an admin token that Auernyx doesn't send yet.
+- A daemon too old to say which repo it works on is said to need a restart, not
+  to be for another repo. Still nothing runs unless a read-only command is picked
+  to run locally.
+- A typo with a daemon running says "Unroutable intent", as it does without one.
+- `capabilities/mondayInfractionReview.ts`: a damaged infraction log is reported
+  as a failure. It used to read as "No open infractions. System is clear."
+- `docs/mk2-capabilities.md`: `fenerisPrep` and `baselinePost` are listed as
+  read-only, matching `core/policy.ts`.
+- Tested against a stand-in for the `vscode` module, not in real VS Code.
+
 ## 2026-12-24 — VS Code commands work with a daemon running, and can write
 
 Reproduced first: with a daemon running, Scan Repo ended as REFUSED
