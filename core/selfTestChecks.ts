@@ -26,7 +26,7 @@ export type SelfTestChecks = {
     // The Kintsugi ledger was already broken, so the tripwire and Ghost never ran.
     stoppedAtIntegrity: boolean;
     // The active Kintsugi policy is what broke the integrity check, nothing else.
-    onlyActivePolicyBroken?: boolean;
+    activePolicyProblem?: string;
     refusal?: GovernanceRefusal;
     ghostResult?: GhostVerificationResult;
 };
@@ -35,13 +35,13 @@ function illegalTarget(repoRoot: string): string {
     return path.join(repoRoot, ".auernyx", "kintsugi", "ledger", "records", "SELFTEST_DO_NOT_WRITE.txt");
 }
 
-// replacingActivePolicy: governanceUnlock is about to put the last recorded
-// policy back, so a bad active policy file is not a reason to stop it. Every
-// other check still counts.
-export async function runSelfTestChecks(ctx: RouterContext, options?: { replacingActivePolicy?: boolean }): Promise<SelfTestChecks> {
+// ignoreActivePolicy: for the two ways out. governanceUnlock is about to put the
+// last recorded policy back, and provenanceReseal leaves FAILED_CLOSED on for it,
+// so a bad active policy file must not stop either. Every other check still counts.
+export async function runSelfTestChecks(ctx: RouterContext, options?: { ignoreActivePolicy?: boolean }): Promise<SelfTestChecks> {
     const checkIntegrity = async () => {
         const r = await verifyKintsugiIntegrity(ctx.repoRoot);
-        return options?.replacingActivePolicy ? { ...r, ok: r.okExceptActivePolicy } : r;
+        return options?.ignoreActivePolicy ? { ...r, ok: r.okExceptActivePolicy } : r;
     };
     const beforeIntegrity = await checkIntegrity();
     const timestamp = new Date().toISOString();
@@ -54,7 +54,7 @@ export async function runSelfTestChecks(ctx: RouterContext, options?: { replacin
             failedChecks: ["kintsugi_integrity"],
             warnings: beforeIntegrity.warnings,
             stoppedAtIntegrity: true,
-            onlyActivePolicyBroken: beforeIntegrity.okExceptActivePolicy,
+            activePolicyProblem: beforeIntegrity.okExceptActivePolicy ? beforeIntegrity.activePolicyProblem : undefined,
         };
     }
 

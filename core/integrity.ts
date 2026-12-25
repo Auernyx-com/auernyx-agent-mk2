@@ -56,9 +56,10 @@ function readLinesSafe(filePath: string): string[] {
         .filter((l) => l.length > 0);
 }
 
+// maxEntries: Infinity checks the whole ledger, for decisions that depend on it.
 export function verifyLedgerIntegrity(repoRoot: string, options?: { maxEntries?: number }): LedgerIntegrityResult {
     const ledgerPath = path.join(repoRoot, "logs", "ledger.ndjson");
-    const maxEntries = Math.max(1, Math.min(options?.maxEntries ?? 10_000, 200_000));
+    const maxEntries = Math.max(1, options?.maxEntries === Infinity ? Infinity : Math.min(options?.maxEntries ?? 10_000, 200_000));
 
     const warnings: string[] = [];
     const lines = readLinesSafe(ledgerPath);

@@ -157,7 +157,8 @@ export async function rollbackKnownGood(ctx: RouterContext, input?: unknown): Pr
 
         const before = getKintsugiPolicy(ctx.repoRoot);
         const after = snap.policy;
-        await recordHumanApprovedPolicyChange(ctx.repoRoot, {
+        // Same policy: the rollback record below is enough, there is no change to record.
+        if (policyHash(before) !== policyHash(after)) await recordHumanApprovedPolicyChange(ctx.repoRoot, {
             suggestionId: `rollback:${kgsId}`,
             reason: `Rollback to Known Good Snapshot (${kgsId})`,
             before,

@@ -7,8 +7,12 @@ import { governanceUnlock } from "../capabilities/governanceUnlock";
 import { memoryCheck } from "../capabilities/memoryCheck";
 import { mondayOnboarding } from "../capabilities/mondayOnboarding";
 import { mondayTier2Review } from "../capabilities/mondayTier2Review";
+import { provenanceReseal } from "../capabilities/provenanceReseal";
+import { baselinePre } from "../capabilities/baselinePre";
+import { rollbackKnownGood } from "../capabilities/rollbackKnownGood";
 import { proposeFixes } from "../capabilities/proposeFixes";
-import { runSentinelScan } from "../core/feneris";
+import { readOpenInfractions, runSentinelScan } from "../core/feneris";
+import { gitStatusPorcelain } from "../core/git";
 import { governanceLockPath, readGovernanceLock, writeGovernanceLock } from "../core/governanceLock";
 import { getKintsugiPolicy, recordRefusal, verifyKintsugiIntegrity } from "../core/kintsugi/memory";
 import { createPolicy } from "../core/policy";
@@ -196,6 +200,67 @@ test("memory reports a riskTolerance left in the config", async () => {
   assert.match(((await memoryCheck(ctx(root))) as any).config.ignoredSettings[0], /does nothing/);
 });
 
+// ─── The ways out stay open ─────────────────────────────────────────────────
+
+test("a config change can be re-sealed while the policy is broken; FAILED_CLOSED stays for unlock", async () => {
+  const root = sealedRepo();
+  handEditPolicy(root, "garbage");
+  fs.writeFileSync(path.join(root, "config", "auernyx.config.json"), JSON.stringify({ governance: { approverIdentity: "Test Approver" }, writeEnabled: true }));
+  const preview = (await provenanceReseal(ctx(root), {})) as any;
+  const sealed = (await provenanceReseal(ctx(root), { apply: true, governanceHash: preview.confirm.governanceHash })) as any;
+  assert.equal(sealed.ok, true, JSON.stringify(sealed));
+  await assert.rejects(() => runCap(root, "scanRepo"), /kintsugi_failed_closed.*damaged.*governanceUnlock/);
+  assert.equal(((await governanceUnlock(ctx(root))) as any).ok, true);
+});
+
+test("a clock set back between two records is reported but doesn't block unlock", async (t) => {
+  const root = sealedRepo();
+  const refusal = { system: "t", requested_action: "a", refusal_reason: "HIL_REQUIRED" as const, policy_refs: [], risk_level: "LOW" as const, what_would_be_required: "x" };
+  await recordRefusal(root, refusal);
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() - 3_600_000 });
+  await recordRefusal(root, refusal);
+  const integrity = await verifyKintsugiIntegrity(root);
+  assert.equal(integrity.ok, true);
+  assert.match(integrity.warnings[0], /Timestamp out of order/);
+  writeGovernanceLock(root, { locked: true, reason: "test" });
+  assert.equal(((await governanceUnlock(ctx(root))) as any).ok, true);
+});
+
+test("a rollback to the same policy leaves the records intact", async () => {
+  const root = sealedRepo();
+  const { entry } = (await baselinePre(ctx(root))) as any;
+  assert.equal(((await rollbackKnownGood(ctx(root), { action: "restore", kgsId: entry.kgsId })) as any).kgsId, entry.kgsId);
+  assert.deepEqual((await verifyKintsugiIntegrity(root)).warnings, []);
+});
+
+test("unlock puts a tampered policy in the infraction log before repairing it", async () => {
+  const root = sealedRepo();
+  breakPolicy["edited by hand"](root);
+  await governanceUnlock(ctx(root));
+  assert.deepEqual(readOpenInfractions(root).map((i) => i.rule_id), ["FENERIS.KINTSUGI.POLICY_NOT_RECORDED"]);
+});
+
+test("a policy change that can't be written leaves the old policy in force", async (t) => {
+  const root = sealedRepo();
+  const write = fs.writeFileSync;
+  t.mock.method(require("fs"), "writeFileSync", (p: any, data: any, o: any) => {
+    if (!String(p).includes("history")) return write(p, data, o);
+    write(p, String(data).slice(0, 20), o); // disk full halfway
+    throw new Error("ENOSPC");
+  });
+  await assert.rejects(() => approvedChange(root, "enable-riskTolerance-controlled"), /ENOSPC/);
+  t.mock.restoreAll();
+  assert.equal(await runCap(root, "scanRepo"), "ran");
+  assert.deepEqual((await verifyKintsugiIntegrity(root)).warnings, []);
+});
+
+test("deleting .auernyx doesn't undo FAILED_CLOSED while the audit ledger is there", async () => {
+  const root = sealedRepo();
+  fs.writeFileSync(path.join(root, "logs", "ledger.ndjson"), "{}\n");
+  fs.rmSync(path.join(root, ".auernyx"), { recursive: true });
+  await assert.rejects(() => runCap(root, "scanRepo"), /kintsugi_failed_closed/);
+});
+
 // ─── Git ────────────────────────────────────────────────────────────────────
 
 async function applyStep(root: string, allowDirty?: boolean) {
@@ -218,6 +283,24 @@ test("a write is refused when git can't answer, --allow-dirty included", async (
   for (const allowDirty of [undefined, true]) {
     assert.deepEqual(await applyStep(root, allowDirty), { ran: false, reason: "preflight_git_unavailable" });
   }
+});
+
+test("git status kept out of the receipt still guards writes", async () => {
+  const root = makeGitRepoRoot(["searchDocPreview", "searchDocApply"]);
+  fs.writeFileSync(path.join(root, "config", "vscode-policy.json"), JSON.stringify({ git_rules: { capture_status_porcelain_pre: false } }));
+  assert.deepEqual(await applyStep(root), { ran: false, reason: "preflight_git_dirty" });
+  assert.deepEqual(await applyStep(root, true), { ran: true, reason: undefined });
+});
+
+test("a git status longer than 1 MiB is dirty, not unavailable", () => {
+  const root = makeGitRepoRoot();
+  const dir = path.join(root, "d");
+  fs.mkdirSync(dir);
+  for (let i = 0; i < 5000; i++) fs.writeFileSync(path.join(dir, `${"n".repeat(220)}${i}`), "");
+  require("child_process").execFileSync("git", ["add", "-A"], { cwd: root });
+  const status = gitStatusPorcelain(root);
+  assert.equal(status.ok, true);
+  assert.ok(status.porcelain!.length > 1024 * 1024);
 });
 
 // ─── What people are shown ──────────────────────────────────────────────────

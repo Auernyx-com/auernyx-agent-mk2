@@ -6,6 +6,7 @@ import * as path from "path";
 import { scanRepo } from "../capabilities/scanRepo";
 import { memoryCheck } from "../capabilities/memoryCheck";
 import { Ledger } from "../core/ledger";
+import { ensureGenesisRecord } from "../core/provenance";
 import { recordKnownGood } from "../core/knownGood";
 
 function makeRepoRoot(): string {
@@ -80,6 +81,7 @@ test("memoryCheck aggregates both mk2 and kintsugi integrity/policy/knownGood st
   fs.writeFileSync(path.join(repoRoot, "config", "allowlist.json"), JSON.stringify({ allowedCapabilities: [] }));
   fs.writeFileSync(path.join(repoRoot, "config", "auernyx.config.json"), JSON.stringify({}));
 
+  ensureGenesisRecord(repoRoot, { writeEnabled: true }); // a run seals before it logs
   const ledger = new Ledger(repoRoot);
   ledger.append("s1", "e1");
   recordKnownGood(repoRoot, { createdBy: "x", reason: "x" });

@@ -1,5 +1,6 @@
 import type { RouterContext } from "../core/router";
 import { verifyLedgerIntegrity } from "../core/integrity";
+import { appendInfraction, checkKintsugiPolicy } from "../core/feneris";
 import { readGovernanceLock, writeGovernanceLock } from "../core/governanceLock";
 import { runSelfTestChecks } from "../core/selfTestChecks";
 import { isRiskToleranceFailClosed, lastRecordedPolicy, policyHash, readKintsugiPolicy, recordHumanApprovedPolicyChange, verifyKintsugiIntegrity } from "../core/kintsugi/memory";
@@ -43,18 +44,9 @@ export async function governanceUnlock(ctx: RouterContext, _input?: unknown): Pr
         };
     }
 
-    const integrity = verifyLedgerIntegrity(ctx.repoRoot);
-    // Independent-audit finding (2026-09-08, round 10, medium): verifyLedgerIntegrity()
-    // only checks the last maxEntries lines when the ledger is longer than
-    // that -- the boundary entry's own linkage is never verified, so a
-    // tampered or fabricated prefix ahead of the checked window went
-    // completely undetected (integrity.ok === true, checkedEntries equal to
-    // the window size, no indication the earlier history was never looked
-    // at). This is the one caller in the whole codebase where that check's
-    // result actually gates a real governance decision -- fail closed
-    // rather than unlock on a check that only covers recent history.
-    if (!integrity.ok || integrity.truncated) {
-        const reason = integrity.ok ? "AUDIT_LEDGER_UNVERIFIED_PREFIX" : "AUDIT_INVARIANT_VIOLATION";
+    const integrity = verifyLedgerIntegrity(ctx.repoRoot, { maxEntries: Infinity });
+    if (!integrity.ok) {
+        const reason = "AUDIT_INVARIANT_VIOLATION";
         ctx.ledger?.append(ctx.sessionId, "governance.unlock.refused", {
             reason,
             warnings: integrity.warnings,
@@ -62,10 +54,7 @@ export async function governanceUnlock(ctx: RouterContext, _input?: unknown): Pr
         return {
             ok: false,
             error: reason,
-            whatWouldBeRequired: integrity.truncated
-                ? "Ledger has grown beyond what can be fully verified from genesis in one check " +
-                  "(see integrity.warnings) -- archive/rotate older ledger entries before unlocking"
-                : "Ledger integrity must validate (hash chain)",
+            whatWouldBeRequired: "Ledger integrity must validate (hash chain)",
             warnings: integrity.warnings,
         };
     }
@@ -76,7 +65,7 @@ export async function governanceUnlock(ctx: RouterContext, _input?: unknown): Pr
     // Ghost deviation) live in the audit ledger, so unlock cleared every one
     // of them while the cause was still there. Re-run the self-test's own
     // checks and stay locked if any still fails.
-    const checks = await runSelfTestChecks(ctx, { replacingActivePolicy: replacePolicy });
+    const checks = await runSelfTestChecks(ctx, { ignoreActivePolicy: replacePolicy });
     if (!checks.ok) {
         ctx.ledger?.append(ctx.sessionId, "governance.unlock.refused", {
             reason: "PRECONDITIONS_NOT_MET",
@@ -98,6 +87,11 @@ export async function governanceUnlock(ctx: RouterContext, _input?: unknown): Pr
 
     // Policy first: if the Kintsugi write fails, the lock is left untouched.
     if (replacePolicy) {
+        // The Feneris scan is refused in FAILED_CLOSED and would find nothing after
+        // the repair, so what was wrong goes in the infraction log here.
+        const infraction = problem ? checkKintsugiPolicy(ctx.repoRoot, checks.timestamp) : null;
+        if (infraction) appendInfraction(ctx.repoRoot, infraction);
+
         const recorded = policyProblem ? await lastRecordedPolicy(ctx.repoRoot) : policy;
         const after = { ...recorded, riskTolerance: "WITHIN_TOLERANCE" as const };
         // A change record must show a change, so when the policy in force already

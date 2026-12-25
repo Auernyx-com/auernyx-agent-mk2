@@ -134,6 +134,16 @@ export type PolicyReading = {
 // deleted, edited by hand, an older one put back) is FAILED_CLOSED until
 // governanceUnlock restores the last recorded policy.
 export function readKintsugiPolicy(repoRoot: string): PolicyReading {
+    let reading = readPolicyOnce(repoRoot);
+    // Another process may be between its history write and the active file.
+    for (let i = 0; i < 2 && reading.problem?.code === "not_recorded"; i++) {
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+        reading = readPolicyOnce(repoRoot);
+    }
+    return reading;
+}
+
+function readPolicyOnce(repoRoot: string): PolicyReading {
     const history = readPolicyHistory(repoRoot);
     const closed = (problem: PolicyProblem, found?: Record<string, unknown>): PolicyReading => ({
         policy: {
@@ -743,7 +753,15 @@ function writePolicySnapshotAndActivate(
         blast_radius: meta.blastRadius,
     };
 
-    fs.writeFileSync(snapshotPath, stableStringify(snapshotPayload) + "\n", { encoding: "utf8", flag: "wx" });
+    // Rename into place: a half-written snapshot would count as damaged history.
+    const snapshotTmp = `${snapshotPath}.tmp`;
+    try {
+        fs.writeFileSync(snapshotTmp, stableStringify(snapshotPayload) + "\n", { encoding: "utf8", flag: "wx" });
+        fs.renameSync(snapshotTmp, snapshotPath);
+    } catch (e) {
+        fs.rmSync(snapshotTmp, { force: true });
+        throw e;
+    }
 
     const activePath = path.join(repoRoot, ACTIVE_POLICY_FILE);
     const tmpPath = path.join(base, `active.policy.json.tmp_${randomUUID()}`);
@@ -769,6 +787,7 @@ function writePolicySnapshotAndActivate(
 // record_hash links themselves) rather than trusting listing order.
 async function validateLedgerChain(records: KintsugiLedgerRecord[]): Promise<{ ok: boolean; warnings: string[] }> {
     const warnings: string[] = [];
+    let clockNotes = 0;
     if (!records.length) return { ok: true, warnings };
 
     const byHash = new Map<string, KintsugiLedgerRecord>();
@@ -821,6 +840,9 @@ async function validateLedgerChain(records: KintsugiLedgerRecord[]): Promise<{ o
             reached++;
             const t = Date.parse((current as any).timestamp);
             if (prevTime !== undefined && Number.isFinite(t) && t < prevTime) {
+                // The hash links prove the order; the clock was set back, or two
+                // processes wrote at once. Said, but not a broken chain.
+                clockNotes++;
                 warnings.push(`Timestamp out of order at ${ledgerRecordId(current)}`);
             }
             if (Number.isFinite(t)) prevTime = t;
@@ -832,7 +854,7 @@ async function validateLedgerChain(records: KintsugiLedgerRecord[]): Promise<{ o
         }
     }
 
-    return { ok: warnings.length === 0, warnings };
+    return { ok: warnings.length === clockNotes, warnings };
 }
 
 async function validatePolicySnapshots(
@@ -870,7 +892,9 @@ async function validatePolicySnapshots(
     const policyRecords = records.filter(isPolicyChange);
 
     for (const rec of policyRecords) {
-        if (!rec.change_set || Object.keys(rec.change_set).length === 0) {
+        // Older rollbacks to the same policy recorded a change of nothing.
+        const unchanged = rec.policy_before_hash === rec.policy_after_hash;
+        if (!unchanged && (!rec.change_set || Object.keys(rec.change_set).length === 0)) {
             warnings.push(`Policy change record missing change_set: ${rec.failure_id}`);
         }
         if (!rec.approved_by || !rec.approval_timestamp) {

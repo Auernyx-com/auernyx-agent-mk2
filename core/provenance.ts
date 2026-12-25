@@ -155,12 +155,7 @@ export function priorSealEvidence(repoRoot: string): string[] {
         evidence.push("kintsugi_ledger_records_unreadable");
     }
 
-    try {
-        const ledger = path.join(repoRoot, "logs", "ledger.ndjson");
-        if (fs.existsSync(ledger) && fs.statSync(ledger).size > 0) evidence.push("audit_ledger_entries");
-    } catch {
-        evidence.push("audit_ledger_unreadable");
-    }
+    if (traces.auditLedger) evidence.push(traces.auditLedger);
 
     // Re-seal records and sealed copies are only ever written on a sealed
     // install (2026-11-27).

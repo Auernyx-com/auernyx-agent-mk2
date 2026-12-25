@@ -6,7 +6,7 @@ import { Approval, ApprovalRequiredError, approvalIdentity, isValidApproval, isV
 import { loadConfig } from "./config";
 import { readGovernanceLock } from "./governanceLock";
 import { judgmentInForce } from "./provenance";
-import { getKintsugiPolicy, isRiskToleranceFailClosed } from "./kintsugi/memory";
+import { isRiskToleranceFailClosed, readKintsugiPolicy } from "./kintsugi/memory";
 import type { PlanStep } from "./planner";
 
 export interface Intent {
@@ -98,9 +98,9 @@ export function createRouter(policy: Policy, capabilities: Record<CapabilityName
         // WITHIN_TOLERANCE. An unknown value counts as FAILED_CLOSED. The way
         // out is governanceUnlock (typed APPLY + audit ledger + self-test
         // checks), which drops only to WITHIN_TOLERANCE.
-        const kintsugiPolicy = getKintsugiPolicy(ctx.repoRoot);
+        const { policy: kintsugiPolicy, problem: policyProblem } = readKintsugiPolicy(ctx.repoRoot);
         if (isRiskToleranceFailClosed(kintsugiPolicy.riskTolerance) && !allowedWhileClosed.includes(capability)) {
-            throw new Error(`kintsugi_failed_closed: riskTolerance=${JSON.stringify(kintsugiPolicy.riskTolerance) ?? "missing"}`);
+            throw new Error(`kintsugi_failed_closed: riskTolerance=${JSON.stringify(kintsugiPolicy.riskTolerance) ?? "missing"}${policyProblem ? `. ${policyProblem.detail}. Run governanceUnlock with typed APPLY to put the last recorded one back` : ""}`);
         }
 
         // Risk tolerance gate: Tier 2 operations require the policy to be explicitly

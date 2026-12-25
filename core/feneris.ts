@@ -386,7 +386,7 @@ function checkReceiptChain(repoRoot: string, ts: string): FenerisInfraction | nu
     };
 }
 
-function checkKintsugiPolicy(repoRoot: string, ts: string): FenerisInfraction | null {
+export function checkKintsugiPolicy(repoRoot: string, ts: string): FenerisInfraction | null {
     const { policy, problem, foundRiskTolerance } = readKintsugiPolicy(repoRoot);
     const infraction = (id: string, rule: string, observed: Record<string, unknown>, rationale: string, notes: string): FenerisInfraction => ({
         schema: "aesir.governance.infraction.v1",
