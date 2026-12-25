@@ -47,6 +47,7 @@ jobs:
       is_allowed: ${{ steps.check-allowlist.outputs.is_allowed }}
       record_commit_sha: ${{ steps.record-commit.outputs.record_commit_sha }}
       backfill_verified: ${{ steps.verify-backfill.outputs.backfill_verified }}
+      head_sha: ${{ steps.judged-commit.outputs.head_sha }}
     steps:
       # MK2_RECORD_PUSH_TOKEN: a fine-grained PAT (this repo only, Contents
       # read/write). A push made with the built-in GITHUB_TOKEN cannot start
@@ -67,12 +68,25 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.MK2_RECORD_PUSH_TOKEN || github.token }}
 
-      - name: Checkout PR head branch
+      # The exact commit this run was started for, not whatever the branch
+      # holds by now. A newer push starts its own run.
+      - name: Checkout the PR's commit
         env:
-          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          git fetch origin "$HEAD_REF"
-          git checkout "$HEAD_REF"
+          git fetch origin "$HEAD_SHA"
+          git checkout --detach "$HEAD_SHA"
+
+      # The allowlist and the review rules come from main, never from the PR,
+      # so a PR can't change who may authorize it. Kept outside the checkout:
+      # nothing here may end up in the record commit.
+      - name: Take the allowlist and rules from main
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/gate-rules"
+          git show "$BASE_SHA:governance/alteration-program/authorization/allowlist.json" > "$RUNNER_TEMP/gate-rules/allowlist.json"
+          git show "$BASE_SHA:.github/scripts/avrs-dependabot.js" > "$RUNNER_TEMP/gate-rules/avrs-dependabot.js"
 
       - name: Fetch base ref for diff
         env:
@@ -80,29 +94,39 @@ jobs:
         run: |
           git fetch origin "$BASE_REF"
 
+      # Only each allowlisted login's LATEST review counts, and an approval
+      # only for the exact commit it was given on: a new push cancels it.
+      # (Dependabot PRs differ on purpose, see the dependabot-approval job.)
       - name: Fetch approved reviews
         id: fetch-reviews
         uses: actions/github-script@v7
         with:
           script: |
-            const reviews = await github.rest.pulls.listReviews({
-              owner: context.repo.owner,
-              repo: context.repo.repo,
-              pull_number: context.issue.number,
-            });
-            const approved = reviews.data
-              .filter(r => r.state === 'APPROVED')
-              .map(r => ({ login: r.user.login }));
-            core.setOutput('approved_reviewers', JSON.stringify(approved));
+            const fs = require('fs');
+            const dir = `${process.env.RUNNER_TEMP}/gate-rules`;
+            const rules = require(`${dir}/avrs-dependabot.js`);
+            const allowlist = JSON.parse(fs.readFileSync(`${dir}/allowlist.json`, 'utf8')).authorizedLogins || [];
+            const pr = context.payload.pull_request;
+            const reviews = await rules.octokitApi(github, context.repo.owner, context.repo.repo).listReviews(pr.number);
+            const latest = [...rules.latestReviewByUser(reviews).values()].filter((r) => allowlist.includes(r.user.login));
+            const logins = (list) => JSON.stringify(list.map((r) => ({ login: r.user.login })));
+            const approvals = latest.filter((r) => r.state === 'APPROVED');
+            for (const r of approvals.filter((r) => r.commit_id !== pr.head.sha)) {
+              core.info(`Approval by ${r.user.login} was for ${r.commit_id}, not ${pr.head.sha}: approve again.`);
+            }
+            core.setOutput('approved_reviewers', logins(approvals.filter((r) => r.commit_id === pr.head.sha)));
+            core.setOutput('changes_requested_by', logins(latest.filter((r) => r.state === 'CHANGES_REQUESTED')));
 
       - name: Determine authorized login
         id: check-allowlist
+        # python3 -I: never load a module from the PR's own files.
         run: |
-          python3 - <<'PYEOF'
+          python3 -I - <<'PYEOF'
           import json, os, sys
 
           actor = os.environ["ACTOR"]
-          allowlist_path = "governance/alteration-program/authorization/allowlist.json"
+          author = os.environ["PR_AUTHOR"]
+          allowlist_path = os.path.join(os.environ["RUNNER_TEMP"], "gate-rules", "allowlist.json")
           try:
               with open(allowlist_path, encoding="utf-8") as f:
                   data = json.load(f)
@@ -128,6 +152,7 @@ jobs:
           assignee_logins = parse_logins("ASSIGNEES_JSON")
           reviewer_logins = parse_logins("REVIEWERS_JSON")
           approved_reviewer_logins = parse_logins("APPROVED_REVIEWERS_JSON")
+          changes_requested_logins = parse_logins("CHANGES_REQUESTED_JSON")
 
           # Being merely assigned or requested as a reviewer is not
           # involvement -- either can happen with zero action from that
@@ -136,16 +161,22 @@ jobs:
           # SQUAD's squad-alteration-gate.yml (this workflow's own source
           # pattern), applied here after an independent audit found the
           # same bug in this copy.
+          #
+          # Self-authorship needs the PR's author AND whoever started this
+          # run on the allowlist: pushing to or reopening someone else's PR
+          # is not writing it. An allowlisted request for changes blocks.
+          self_authored = [author] if actor in logins else []
           authorized_by = None
-          for login in approved_reviewer_logins + [actor]:
-              if login in logins:
-                  authorized_by = login
-                  break
+          if not changes_requested_logins:
+              for login in approved_reviewer_logins + self_authored:
+                  if login in logins:
+                      authorized_by = login
+                      break
 
           is_allowed = authorized_by is not None
-          print(f"Actor: {actor!r}")
+          print(f"Author: {author!r}, actor: {actor!r}")
           print(f"Assignees (not authorizing): {assignee_logins}, Requested reviewers (not authorizing): {reviewer_logins}")
-          print(f"Approved reviewers: {approved_reviewer_logins}")
+          print(f"Approved this commit: {approved_reviewer_logins}, changes requested by: {changes_requested_logins}")
           print(f"authorizedLogins: {logins}")
           print(f"authorizedBy: {authorized_by!r}, allowed: {is_allowed}")
 
@@ -160,9 +191,11 @@ jobs:
           # as self-authorship. Use the PR author there; approvals still count
           # through APPROVED_REVIEWERS_JSON.
           ACTOR:                  ${{ github.event_name == 'pull_request_review' && github.event.pull_request.user.login || github.actor }}
+          PR_AUTHOR:              ${{ github.event.pull_request.user.login }}
           ASSIGNEES_JSON:         ${{ toJson(github.event.pull_request.assignees) }}
           REVIEWERS_JSON:         ${{ toJson(github.event.pull_request.requested_reviewers) }}
           APPROVED_REVIEWERS_JSON: ${{ steps.fetch-reviews.outputs.approved_reviewers }}
+          CHANGES_REQUESTED_JSON: ${{ steps.fetch-reviews.outputs.changes_requested_by }}
 
       - name: Check if authorization record already exists in this PR
         id: check-record
@@ -191,7 +224,7 @@ jobs:
           script: |
             const { execSync } = require('child_process');
             const fs = require('fs');
-            const rules = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/avrs-dependabot.js`);
+            const rules = require(`${process.env.RUNNER_TEMP}/gate-rules/avrs-dependabot.js`);
             const files = execSync(`git diff --name-only --diff-filter=AM "${process.env.BASE_SHA}...HEAD"`).toString()
               .split('\n').filter((f) => f.startsWith(rules.RECORD_DIR + '/') && /-dependabot-pr-\d+\.json$/.test(f));
             if (!files.length) { core.setOutput('backfill_verified', 'none'); return; }
@@ -211,7 +244,7 @@ jobs:
           steps.check-allowlist.outputs.is_allowed == 'true' &&
           steps.check-record.outputs.record_count == '0'
         run: |
-          python3 - <<'PYEOF'
+          python3 -I - <<'PYEOF'
           import json, os
           from datetime import date
 
@@ -264,6 +297,7 @@ jobs:
           steps.check-record.outputs.record_count == '0'
         env:
           HAS_PUSH_TOKEN: ${{ secrets.MK2_RECORD_PUSH_TOKEN != '' }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -282,8 +316,15 @@ jobs:
             echo "::warning::Record commit pushed with [skip ci]. Required checks won't run on it. Push one more commit whose message has no skip-ci marker (git commit --allow-empty), then checks run. Close+reopen does NOT work. To avoid this next time, open PRs with tools/open-pr.sh."
           fi
           git commit -m "$MSG"
-          git push
+          # Refused if the branch has moved on; the newer push has its own run.
+          git push origin "HEAD:refs/heads/$HEAD_REF"
           echo "pushed=true" >> "$GITHUB_OUTPUT"
+
+      # The gate job judges this commit: the PR's own, or the record commit
+      # just pushed on top of it.
+      - name: Report the commit to judge
+        id: judged-commit
+        run: echo "head_sha=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
 
       # The record commit above becomes the PR's new HEAD, but the pull_request
       # runs it triggers land in "action_required" and never report, so the
@@ -387,8 +428,6 @@ jobs:
                 '**No further action is needed.**'
             })
 
-  # Runs after auto-authorize (or after it is skipped). Checks out the latest
-  # branch HEAD so it sees any auth record auto-authorize may have just committed.
   # Dependabot PRs only. Read-only: this job pushes nothing. It checks out
   # main's copy of the rules and allowlist (not the PR's), reads the live
   # approval and the PR's commits/files, and hands the result to the gate
@@ -432,6 +471,8 @@ jobs:
             core.info(`AVRS record (filed in the repo after merge):\n${text}`);
             await core.summary.addHeading('AVRS record (filed after merge)').addCodeBlock(text, 'json').write();
 
+  # Runs after auto-authorize (or after it is skipped, as for a fork's PR,
+  # which has no vouched record and so can't pass).
   gate:
     needs: [auto-authorize, dependabot-approval]
     if: always() && github.event.pull_request.base.ref == 'main'
@@ -441,16 +482,25 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
-          # Use branch ref — not the event SHA — so we see commits auto-authorize
-          # may have added before this job started.
-          ref: ${{ github.event.pull_request.head.ref }}
+          ref: ${{ github.event.pull_request.base.sha }}
 
-      - name: Pull latest branch state
+      # By commit, never by branch name: a fork's branch can share a name with
+      # one of ours, and then the wrong branch would be judged. head_sha is
+      # the record commit if auto-authorize just pushed one.
+      - name: Checkout the PR's commit
         env:
-          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ needs.auto-authorize.outputs.head_sha || github.event.pull_request.head.sha }}
         run: |
-          git fetch origin "$HEAD_REF"
-          git reset --hard "origin/$HEAD_REF"
+          git fetch origin "$HEAD_SHA"
+          git checkout --detach "$HEAD_SHA"
+
+      # A PR can't change its own judge: the gate script and the allowlist are
+      # main's. A change to either one takes effect after it is merged.
+      - name: Use main's gate script and allowlist
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          git checkout "$BASE_SHA" -- tools/ci_gate.py governance/alteration-program/authorization/allowlist.json
 
       - name: Fetch Base Branch
         run: git fetch origin main:main
@@ -458,12 +508,14 @@ jobs:
       - name: Run Alteration Gate (Fail-Closed)
         env:
           MK2_BASE_REF: ${{ github.event.pull_request.base.sha || 'main' }}
+          MK2_HEAD_SHA: ${{ needs.auto-authorize.outputs.head_sha || github.event.pull_request.head.sha }}
           MK2_RECORD_COMMIT_SHA: ${{ needs.auto-authorize.outputs.record_commit_sha }}
           MK2_BACKFILL_VERIFIED: ${{ needs.auto-authorize.outputs.backfill_verified }}
           MK2_IS_DEPENDABOT_PR: ${{ github.event.pull_request.user.login == 'dependabot[bot]' }}
           MK2_DEPENDABOT_APPROVED_BY: ${{ needs.dependabot-approval.outputs.approved_by }}
           MK2_DEPENDABOT_REASON: ${{ needs.dependabot-approval.outputs.reason }}
-        run: python3 tools/ci_gate.py
+        # -I: never load a module from the PR's own files.
+        run: python3 -I tools/ci_gate.py
 
       # ── Permanent fix for HEAD-mismatch bug ─────────────────────────────────
       # auto-authorize commits the auth record AFTER the workflow was triggered,

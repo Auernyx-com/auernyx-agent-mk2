@@ -45,6 +45,12 @@ The "avars" ruleset also requires `gate`, linear history, and a pull request.
 
 A PR with zero changed files passes as a no-op.
 
+The gate judges the PR's exact commit, never a branch looked up by name. It
+uses main's copy of `ci_gate.py`, the allowlist and the review rules, so a
+change to any of those takes effect only after it is merged. A PR from a fork
+can't pass: `auto-authorize` doesn't run for it. To take that work, put it on
+a branch in this repo.
+
 ## How a PR gets authorized
 Normal path: open the PR with **`tools/open-pr.sh "<title>" [body-file]`**
 from your feature branch. It writes the authorization record
@@ -56,10 +62,13 @@ allowlist.
 
 The record only counts when `auto-authorize`, on that run, checks live that
 either:
-- the PR author is on the allowlist, or
-- an allowlisted login has **approved** the PR.
+- the PR author is on the allowlist (and so is whoever pushed or reopened it), or
+- an allowlisted login has **approved** the PR's current commit.
 
-Being assigned, or requested as a reviewer, does not count. A record written
+Only a login's latest review counts. A new push cancels the approval: approve
+again. While an allowlisted login's latest review requests changes, the PR is
+not authorized. Being assigned or requested as a reviewer does not count, and
+neither does pushing to or reopening someone else's PR. A record written
 by anyone else still fails the gate (forged-record check above).
 
 ## Dependabot PRs: authorized by approval, recorded after merge
@@ -99,7 +108,8 @@ too).
 
 **Workaround:** push one more commit on top whose message does not contain
 the skip-ci marker anywhere (an empty commit is fine). That starts a normal
-`pull_request` run and the required checks report.
+`pull_request` run and the required checks report. If the PR was authorized by
+an approval, that push cancels it: approve once more.
 
 Repo policy is no secrets stored on GitHub, so the optional push-token path
 in the workflow is intentionally not configured.

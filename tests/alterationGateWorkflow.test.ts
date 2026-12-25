@@ -62,9 +62,7 @@ test("head_ref and base_ref now flow through env", () => {
   const requiredSnippets = [
     "HEAD_REF: ${{ github.event.pull_request.head.ref }}",
     "BASE_REF: ${{ github.base_ref }}",
-    'git fetch origin "$HEAD_REF"',
-    'git checkout "$HEAD_REF"',
-    'git reset --hard "origin/$HEAD_REF"',
+    'git push origin "HEAD:refs/heads/$HEAD_REF"',
     'git fetch origin "$BASE_REF"',
   ];
   for (const snippet of requiredSnippets) {
@@ -79,10 +77,6 @@ test("authorization chain excludes assignees and requested reviewers", () => {
       "for login in assignee_logins + reviewer_logins + approved_reviewer_logins + [actor]:"
     ),
     "old, overly-permissive authorization chain is still present"
-  );
-  assert.ok(
-    content.includes("for login in approved_reviewer_logins + [actor]:"),
-    "expected the narrowed authorization chain"
   );
 });
 

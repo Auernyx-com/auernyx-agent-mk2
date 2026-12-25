@@ -294,7 +294,18 @@ def assert_append_only_trace_files(changed_files: list[str], base_ref: str | Non
         if base_bytes and not new_bytes.startswith(base_bytes):
             fail(f"trace file must be append-only (base content must be a prefix): {rel_norm}")
 
+def assert_judging_the_right_commit() -> None:
+    """The workflow says which commit it wants judged. Looking at any other one
+    (a same-named branch, a branch that moved) must stop, not pass."""
+    expected = os.environ.get("MK2_HEAD_SHA")
+    if expected is None:
+        return  # run by hand
+    actual = run(["git", "-C", str(GIT_ROOT), "rev-parse", "HEAD"]).strip()
+    if actual != expected.strip():
+        fail(f"looking at {actual}, which is not the commit to judge ({expected.strip() or 'none given'})")
+
 def main():
+    assert_judging_the_right_commit()
     assert_no_nested_updates_updates()
     assert_updates_inbox_clean()
 
