@@ -81,12 +81,12 @@ jobs:
       # so a PR can't change who may authorize it. Kept outside the checkout:
       # nothing here may end up in the record commit.
       - name: Take the allowlist and rules from main
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
+          # main as it is now; the event's base.sha can be older.
+          git fetch origin main
           mkdir -p "$RUNNER_TEMP/gate-rules"
-          git show "$BASE_SHA:governance/alteration-program/authorization/allowlist.json" > "$RUNNER_TEMP/gate-rules/allowlist.json"
-          git show "$BASE_SHA:.github/scripts/avrs-dependabot.js" > "$RUNNER_TEMP/gate-rules/avrs-dependabot.js"
+          git show "FETCH_HEAD:governance/alteration-program/authorization/allowlist.json" > "$RUNNER_TEMP/gate-rules/allowlist.json"
+          git show "FETCH_HEAD:.github/scripts/avrs-dependabot.js" > "$RUNNER_TEMP/gate-rules/avrs-dependabot.js"
 
       - name: Fetch base ref for diff
         env:
@@ -228,7 +228,7 @@ jobs:
             const files = execSync(`git diff --name-only --diff-filter=AM "${process.env.BASE_SHA}...HEAD"`).toString()
               .split('\n').filter((f) => f.startsWith(rules.RECORD_DIR + '/') && /-dependabot-pr-\d+\.json$/.test(f));
             if (!files.length) { core.setOutput('backfill_verified', 'none'); return; }
-            const allowlist = JSON.parse(execSync(`git show "${process.env.BASE_SHA}:governance/alteration-program/authorization/allowlist.json"`).toString()).authorizedLogins || [];
+            const allowlist = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/gate-rules/allowlist.json`, 'utf8')).authorizedLogins || [];
             const api = rules.octokitApi(github, context.repo.owner, context.repo.repo);
             for (const f of files) {
               const record = JSON.parse(fs.readFileSync(f, 'utf8'));
@@ -298,6 +298,7 @@ jobs:
         env:
           HAS_PUSH_TOKEN: ${{ secrets.MK2_RECORD_PUSH_TOKEN != '' }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           git config user.name  "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -313,11 +314,12 @@ jobs:
           if [ "$HAS_PUSH_TOKEN" != "true" ]; then
             MSG="$MSG [skip ci]"
             echo "fallback=true" >> "$GITHUB_OUTPUT"
-            echo "::warning::Record commit pushed with [skip ci]. Required checks won't run on it. Push one more commit whose message has no skip-ci marker (git commit --allow-empty), then checks run. Close+reopen does NOT work. To avoid this next time, open PRs with tools/open-pr.sh."
+            echo "::warning::Record commit pushed with [skip ci]. Required checks won't run on it. Push one more commit whose message has no skip-ci marker (git commit --allow-empty), then checks run. Close+reopen does NOT work. If an approval authorized this PR, approve again after that push. To avoid this next time, open PRs with tools/open-pr.sh."
           fi
           git commit -m "$MSG"
-          # Refused if the branch has moved on; the newer push has its own run.
-          git push origin "HEAD:refs/heads/$HEAD_REF"
+          # Only if the branch still holds the commit this run started from.
+          # Otherwise a removed commit would come back, or a newer one be lost.
+          git push --force-with-lease="refs/heads/$HEAD_REF:$HEAD_SHA" origin "HEAD:refs/heads/$HEAD_REF"
           echo "pushed=true" >> "$GITHUB_OUTPUT"
 
       # The gate job judges this commit: the PR's own, or the record commit
@@ -425,7 +427,8 @@ jobs:
                 'A governance authorization record has been automatically created for this PR ' +
                 `by ${byLine} from the authorized allowlist.\n\n` +
                 'The `gate` check will run after this job completes and should pass. ' +
-                '**No further action is needed.**'
+                'If an approval authorized this PR, it was for the commit before the record: ' +
+                'approve again after the next push.'
             })
 
   # Dependabot PRs only. Read-only: this job pushes nothing. It checks out
@@ -448,7 +451,7 @@ jobs:
       - name: Checkout main's rules
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
+          ref: main
 
       - name: Check the live approval
         id: check
@@ -459,6 +462,17 @@ jobs:
             const rules = require(`${process.env.GITHUB_WORKSPACE}/.github/scripts/avrs-dependabot.js`);
             const allowlist = JSON.parse(fs.readFileSync('governance/alteration-program/authorization/allowlist.json', 'utf8')).authorizedLogins || [];
             const api = rules.octokitApi(github, context.repo.owner, context.repo.repo);
+            // The commits checked must be the ones the gate job will judge.
+            const list = api.listCommits;
+            api.listCommits = async (n) => {
+              const commits = await list(n);
+              if (commits.at(-1)?.sha !== context.payload.pull_request.head.sha) {
+                const reason = 'the PR changed during this run; its newer commit gets its own run';
+                core.setOutput('reason', reason);
+                throw new Error(reason);
+              }
+              return commits;
+            };
             const res = await rules.checkDependabotApproval({
               api, prNumber: context.payload.pull_request.number, allowlist,
               today: new Date().toISOString().slice(0, 10),
@@ -494,13 +508,12 @@ jobs:
           git fetch origin "$HEAD_SHA"
           git checkout --detach "$HEAD_SHA"
 
-      # A PR can't change its own judge: the gate script and the allowlist are
-      # main's. A change to either one takes effect after it is merged.
+      # The gate script and the allowlist are main's, as main is now. A change
+      # to either one takes effect after it is merged.
       - name: Use main's gate script and allowlist
-        env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
-          git checkout "$BASE_SHA" -- tools/ci_gate.py governance/alteration-program/authorization/allowlist.json
+          git fetch origin main
+          git checkout FETCH_HEAD -- tools/ci_gate.py governance/alteration-program/authorization/allowlist.json
 
       - name: Fetch Base Branch
         run: git fetch origin main:main

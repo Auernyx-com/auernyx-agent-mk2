@@ -95,7 +95,9 @@ const context = { repo: { owner: "o", repo: "r" }, issue: { number: 1 }, actor: 
 const github = {
   paginate: async (fn, args) => (await fn({ ...args, everything: true })).data,
   rest: {
-    pulls: { listReviews: async (a) => ({ data: a.everything ? input.reviews : input.reviews.slice(0, 30) }) },
+    pulls: { listReviews: async (a) => ({ data: a.everything ? input.reviews : input.reviews.slice(0, 30) }),
+      get: async () => ({ data: input.pr }), listCommits: async () => ({ data: input.commits }),
+      listFiles: async () => ({ data: [{ filename: "package.json" }] }) },
     issues: { createComment: async () => {} },
     checks: { create: async (c) => console.log("REGISTERED " + c.name + " " + c.head_sha) },
   },
@@ -142,7 +144,7 @@ class Scenario {
     return sha;
   }
 
-  run(e: { ref: string; sha: string; author: string; actor?: string; event?: string; fork?: boolean; reviews?: Review[] }) {
+  run(e: { ref: string; sha: string; author: string; actor?: string; event?: string; fork?: boolean; reviews?: Review[]; liveCommit?: string }) {
     const event = e.event ?? "pull_request";
     const actor = e.actor ?? e.author;
     const pr = {
@@ -155,15 +157,18 @@ class Scenario {
       submitted_at: `2026-12-25T00:${String(i).padStart(2, "0")}:00Z`,
     }));
     const github = { event_name: event, actor, repository: "o/r", base_ref: event === "pull_request" ? "main" : "", token: "t", event: { pull_request: pr } };
-    const input = JSON.stringify({ actor, pr, reviews });
+    // What the API says the PR holds now; the event's commit unless told otherwise.
+    const commits = [{ sha: e.liveCommit ?? e.sha, author: { login: e.author }, commit: { verification: { verified: true } } }];
+    const input = JSON.stringify({ actor, pr, reviews, commits });
     this.log = "";
     const needs: any = {};
-    if (!e.fork) {
-      const auth = this.job("auto-authorize", { github, needs, secrets: {} }, input);
-      const outs = WORKFLOW.slice(WORKFLOW.indexOf("  auto-authorize:"), WORKFLOW.indexOf("    steps:"));
+    const before = e.author === "dependabot[bot]" ? "dependabot-approval" : e.fork ? "" : "auto-authorize";
+    if (before) {
+      const job = this.job(before, { github, needs, secrets: {} }, input);
+      const from = WORKFLOW.indexOf(`\n  ${before}:`);
       const outputs: any = {};
-      for (const m of outs.matchAll(/^ {6}([\w-]+): (\$\{\{.*\}\})$/gm)) outputs[m[1]] = fill(m[2], auth.ctx);
-      needs["auto-authorize"] = { outputs };
+      for (const m of WORKFLOW.slice(from, WORKFLOW.indexOf("    steps:", from)).matchAll(/^ {6}([\w-]+): (\$\{\{.*\}\})$/gm)) outputs[m[1]] = fill(m[2], job.ctx);
+      needs[before] = { outputs };
     }
     const gate = this.job("gate", { github, needs, secrets: {} }, input);
     return { pass: gate.ok, log: this.log };
@@ -269,6 +274,21 @@ scenario("a branch that moved during the run is not judged in place of the PR's 
   assert.equal(git(s.up, "rev-parse", "work"), second, "nothing may be pushed over the newer commit");
 });
 
+scenario("a commit removed from the branch during the run is not pushed back", (s) => {
+  const removed = s.branch("work", { "secret.txt": "s" });
+  git(s.up, "branch", "-f", "work", `${removed}^`);
+  const r = s.run({ ref: "work", sha: removed, author: OWNER });
+  assert.ok(!r.pass, r.log);
+  assert.equal(git(s.up, "rev-parse", "work"), git(s.up, "rev-parse", `${removed}^`));
+});
+
+scenario("a Dependabot PR passes on approval, but only for the commit whose contents were checked", (s) => {
+  const sha = s.branch("bump", { "package.json": "{}" });
+  const pr = { ref: "bump", sha, author: "dependabot[bot]", actor: OWNER, event: "pull_request_review", reviews: [{ state: "APPROVED", commit: s.base }] };
+  passes(s.run(pr));
+  blocked(s.run({ ...pr, liveCommit: s.base }), /Fail-closed: Dependabot PR not authorized: .*changed during this run/);
+});
+
 // ── Which approvals count ───────────────────────────────────────────────────
 
 scenario("an approval stops counting when changes are requested later", (s) => {
@@ -296,6 +316,14 @@ scenario("an approval stops counting when a new commit is pushed, until approved
 scenario("a PR can't authorize itself by adding its author to the allowlist", (s) => {
   const sha = s.branch("work", { [ALLOWLIST]: JSON.stringify({ authorizedLogins: [OWNER, "writer"] }) }, { record: true });
   blocked(s.run({ ref: "work", sha, author: "writer" }), NOT_VOUCHED);
+});
+
+scenario("a login taken off main's allowlist can't authorize a PR that was already open", (s) => {
+  const sha = s.branch("work", { "a.txt": "a" }, { record: true });
+  git(s.up, "checkout", "-q", "main");
+  write(s.up, ALLOWLIST, JSON.stringify({ authorizedLogins: ["new-owner"] }));
+  commit(s.up, "change the allowlist");
+  blocked(s.run({ ref: "work", sha, author: OWNER }), /Fail-closed: authorizedBy 'Ghostwolf101' is not in the allowlist/);
 });
 
 scenario("the owner pushing to or reopening someone else's PR doesn't authorize it", (s) => {

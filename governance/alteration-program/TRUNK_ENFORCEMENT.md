@@ -62,7 +62,7 @@ allowlist.
 
 The record only counts when `auto-authorize`, on that run, checks live that
 either:
-- the PR author is on the allowlist (and so is whoever pushed or reopened it), or
+- the PR author is on the allowlist, or
 - an allowlisted login has **approved** the PR's current commit.
 
 Only a login's latest review counts. A new push cancels the approval: approve

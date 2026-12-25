@@ -14,6 +14,10 @@ again after it. PRs by an allowlisted author work as before, and so does a Depen
 - **Who may authorize:** the allowlist, the gate script and the review rules come from main,
   not from the PR. A change to them takes effect after it is merged. Pushing to or reopening
   someone else's PR no longer counts as being its author.
+- **Record commit:** the gate adds a missing record only if the branch still holds the commit
+  the run started from, so it can't bring back a commit you just removed.
+- **Dependabot:** the commits checked must be the ones the gate judges. If the PR changes
+  during the run, that run fails and the newer commit gets its own.
 - **Tests:** the gate's real workflow steps now run against throwaway repos in the test suite.
 
 ## 2026-12-25 — Text and paths no longer change what runs
