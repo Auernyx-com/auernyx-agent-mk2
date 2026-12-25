@@ -80,7 +80,7 @@ Most common intents:
 | `confirm_required` | Mutating/controlled op requires explicit APPLY | Retry with confirm=APPLY |
 | `write_disabled` | Writes are disabled by config/env | Set `AUERNYX_WRITE_ENABLED=1` (or config writeEnabled) |
 | `preflight_git_dirty` | Uncommitted changes in the repo | Commit or stash, then retry |
-| `needs_cli` | VS Code can't pass on the details this write takes; nothing ran | Run it with the CLI |
+| `needs_details` | VS Code can't pass on the details this command takes; nothing ran | `rollback`, `propose`, `skjoldr`: use the CLI. Others: send `input` through the daemon API |
 | `reported_failure` | VS Code: a step ran but reported a failure | Read the reason shown, then check the receipt |
 | `daemon_other_repo` | VS Code: the daemon was started for another repo; nothing ran | Stop it or start one for this repo |
 | `daemon_changed` / `daemon_gone` | VS Code: the daemon changed or stopped while you were approving; nothing ran | Try again |

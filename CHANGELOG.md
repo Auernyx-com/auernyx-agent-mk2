@@ -22,10 +22,12 @@ the approver identity or the rollback acknowledgement.
   that stayed locked, for example) is shown as such, not as "Ran governanceUnlock".
 - High-risk plans need APPLY typed in full; their audit record says it was.
 - Apply refuses a write whose details VS Code can't pass on (which snapshot,
-  which suggestion) and points to the CLI. It would have ignored the details.
+  which suggestion) and says where to run it instead. It would have ignored the details.
   `search doc` is refused the same way, preview included.
   Apply works for `baseline pre`, `governance self-test`, `governance unlock` and
   `skjoldr export baseline`.
+- Refusal advice now fits the reason: uncommitted changes, no git, a read-only
+  daemon, a wrong or missing approver, and too low a risk tolerance.
 - "CHECK THE RECEIPT" and daemon refusals have an Open Receipt button, and a
   successful daemon run prints its receipt folder.
 - `core/daemonClient.ts`, `core/server.ts`: a daemon refusal carries its reason

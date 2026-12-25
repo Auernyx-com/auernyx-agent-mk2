@@ -71,6 +71,7 @@ async function tryOpenJudgmentArt(repoRoot: string, channel: vscode.OutputChanne
 // The daemon answered the plan, then went away before any step was sent.
 const DAEMON_GONE = "daemon_gone";
 const DAEMON_OTHER_REPO = "daemon_other_repo";
+const READ_ONLY_DAEMON = "write_disabled: the daemon was started without writes enabled";
 // Nothing ran, so a read-only command may still run here if the person says so.
 const NOTHING_RAN_TITLES: Record<string, string> = {
     [DAEMON_BUSY]: "DAEMON BUSY",
@@ -94,9 +95,9 @@ const WRITES_WITHOUT_DETAILS: ReadonlySet<CapabilityName> = new Set<CapabilityNa
     "governanceUnlock",
     "skjoldrFirewallExportBaseline"
 ]);
-const NEEDS_CLI = "needs_cli";
+const NEEDS_DETAILS = "needs_details";
 
-function needsCli(plan: Plan, apply: boolean): boolean {
+function needsDetails(plan: Plan, apply: boolean): boolean {
     return plan.steps.some((s) =>
         s.tool.name === "searchDocPreview" // can't even preview without a document
         || (apply && s.type !== "READ_ONLY" && !WRITES_WITHOUT_DETAILS.has(s.tool.name)));
@@ -213,15 +214,7 @@ type RefusalLike = { code?: string; reason?: string } | undefined;
 
 function refusalSummary(refusal: RefusalLike): { code: string; reason: string } {
     const code = String(refusal?.code ?? "refused");
-    let reason = String(refusal?.reason ?? code);
-
-    // UX: when a controlled op is routed to a read-only daemon, the backend returns write_disabled.
-    // Make the reason immediately actionable and non-technical.
-    if (code === "write_disabled" && (reason === code || reason.includes("write_disabled"))) {
-        reason = "Controlled operation routed to read-only daemon";
-    }
-
-    return { code, reason };
+    return { code, reason: String(refusal?.reason ?? code) };
 }
 
 function nextValidStateForRefusal(code: string, reason: string, mayHaveRun: boolean): string {
@@ -231,11 +224,15 @@ function nextValidStateForRefusal(code: string, reason: string, mayHaveRun: bool
     if (mayHaveRun) return "Open the receipt and check what ran before trying again.";
     if (code === DAEMON_BUSY) return "Wait for the daemon to finish, then try again.";
     if (reason === "preflight_git_dirty") return "Commit or stash your changes, then try again.";
+    if (reason === "preflight_git_unavailable") return "Make sure git is installed and this folder is a git repo, then try again.";
+    if (reason === READ_ONLY_DAEMON) return "Restart the daemon with AUERNYX_WRITE_ENABLED=1, or stop it to run this in VS Code.";
+    if (reason === "risk_tolerance_insufficient") return "High-risk commands need the Kintsugi risk tolerance at CONTROLLED. To propose that with the CLI: propose apply enable-riskTolerance-controlled --apply.";
+    if (reason.includes("approverIdentity not configured")) return "Set governance.approverIdentity in config/auernyx.config.json first. On a sealed repo that edit needs a re-seal.";
     if (reason.startsWith("no_authority")) return "Type the approver identity exactly as set in config/auernyx.config.json (governance.approverIdentity).";
     if (code === "obsidian_judgment" || reason === "obsidian_judgment_active") return "Monitor-only: run Scan/Memory; fix provenance or enable write to create genesis.";
     if (code === "approval_required" || code === "step_approval_required") return "Provide explicit approval (human) for the requested capability.";
     if (code === DAEMON_CHANGED || code === DAEMON_GONE) return "Nothing ran. Try again.";
-    if (code === NEEDS_CLI) return "Run it with the CLI (see OPERATOR_FLOW.md), which can pass those details.";
+    if (code === NEEDS_DETAILS) return "For rollback, propose and skjoldr, use the CLI. For anything else, send the details as input through the daemon API (/plan, then /step).";
     if (code === DAEMON_OTHER_REPO) return "Stop that daemon, or start one for this repo, then try again.";
     if (code === "REFUSE_WRITE_GATE_MISSING") return "Set AUERNYX_WRITE_ENABLED=1 and use an Apply command/flag.";
     if (code === "REFUSE_CANON_NOT_IGNORED") return "Add .canon/ and var/canon/ to .gitignore, then retry Apply.";
@@ -399,11 +396,11 @@ export async function activate(context: vscode.ExtensionContext) {
                 renderStatus();
                 await showRefused(root, rails, { code: "approval_required", reason: "User did not approve" });
             };
-            const refuseNeedsCli = async () => {
+            const refuseNeedsDetails = async () => {
                 uiState.status = "REFUSED";
-                uiState.lastReasonCode = NEEDS_CLI;
+                uiState.lastReasonCode = NEEDS_DETAILS;
                 renderStatus();
-                await showRefused(root, rails, { code: NEEDS_CLI, reason: "VS Code can't pass on the details this command takes, such as which item to change. Nothing ran." });
+                await showRefused(root, rails, { code: NEEDS_DETAILS, reason: "VS Code can't pass on the details this command takes, such as which item to change. Nothing ran." });
             };
             // True if a step reported a failure, which is then shown.
             const showReportedFailure = async (outputs: unknown, receiptDirPath?: string): Promise<boolean> => {
@@ -437,7 +434,7 @@ export async function activate(context: vscode.ExtensionContext) {
                         reason: `The daemon works on ${daemonRepoRoot ?? "an unknown repo"}, but VS Code has ${root} open. Nothing ran.`
                     };
                 } else {
-                    if (needsCli(daemonPlan, apply)) return await refuseNeedsCli();
+                    if (needsDetails(daemonPlan, apply)) return await refuseNeedsDetails();
                     const approval = await getPlanApproval(daemonPlan, { repoRoot: root, via: "daemon", apply });
                     if (!approval) return await notApproved();
                     daemon = await tryRunViaDaemon(
@@ -465,6 +462,8 @@ export async function activate(context: vscode.ExtensionContext) {
                 daemon = null;
             }
             if (daemon !== null) {
+                // VS Code may have writes enabled; it is the daemon that doesn't.
+                if (daemon.reason === "write_disabled") daemon.reason = READ_ONLY_DAEMON;
                 uiState.lastReceiptPath = daemon.receiptDirPath;
                 if (!daemon.ok) {
                     uiState.status = "REFUSED";
@@ -493,7 +492,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 return;
             }
 
-            if (needsCli(localPlan, apply)) return await refuseNeedsCli();
+            if (needsDetails(localPlan, apply)) return await refuseNeedsDetails();
             const approval = await getPlanApproval(localPlan, { repoRoot: root, via: "local", apply });
             if (!approval) return await notApproved();
 

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import * as fs from "fs";
 import * as path from "path";
+import { execFileSync } from "child_process";
 import { getKintsugiPolicy } from "../core/kintsugi/memory";
 import { runVsCode } from "./helpers/fakeVsCode";
 import { makeGitRepoRoot, startTestDaemon, TestDaemon } from "./helpers/testDaemon";
@@ -12,7 +13,7 @@ import { makeGitRepoRoot, startTestDaemon, TestDaemon } from "./helpers/testDaem
 
 process.setMaxListeners(200);
 
-const CAPS = ["scanRepo", "memoryCheck", "baselinePre", "fenerisPrep", "governanceUnlock", "rollbackKnownGood", "skjoldrFirewallRestoreBaseline", "searchDocPreview", "searchDocApply"];
+const CAPS = ["scanRepo", "memoryCheck", "baselinePre", "fenerisPrep", "governanceUnlock", "skjoldrFirewallExportBaseline", "rollbackKnownGood", "skjoldrFirewallRestoreBaseline", "searchDocPreview", "searchDocApply"];
 const APPLY = "auernyx.askApply";
 const ASK = "auernyx.ask";
 const TYPED = ["baseline pre", "a reason", "Test Approver"];
@@ -175,7 +176,7 @@ for (const via of ["daemon", "local"] as const) {
     ]) {
       const root = makeRepo();
       const r = await vscode(root, daemonFor(root), { user: { command, inputs: [intent, ...TYPED.slice(1)] } });
-      assert.match(r.dialogs[0], /needs_cli[\s\S]*Nothing ran/);
+      assert.match(r.dialogs[0], /needs_details[\s\S]*Nothing ran/);
       assert.deepEqual(r.approvals, []);
       assert.equal(ran(root).length, 0);
     }
@@ -244,4 +245,30 @@ test("a daemon with receipts turned off still names its repo", async () => {
   fs.writeFileSync(path.join(root, "config", "auernyx.config.json"), JSON.stringify({ receiptsEnabled: false }));
   const r = await vscode(root, root);
   assert.deepEqual([r.dialogs, r.infos], [[], ["Auernyx: Ran scanRepo."]]);
+});
+
+test("a read-only daemon, too low a risk tolerance and a missing approver each get advice that fits", async () => {
+  // The daemon reads the write setting per request, so turn it off once the repo is sealed.
+  const sealed = makeRepo();
+  const daemon = await startTestDaemon(sealed, { writeEnabled: true });
+  const saved = process.env.AUERNYX_PORT;
+  process.env.AUERNYX_PORT = String(daemon.port);
+  try {
+    const r = await runVsCode(sealed, (run) => { process.env.AUERNYX_WRITE_ENABLED = "0"; return run(); }, "Dismiss", { command: APPLY, inputs: TYPED });
+    assert.match(r.dialogs[0], /daemon was started without writes enabled[\s\S]*Restart the daemon/);
+  } finally {
+    daemon.close();
+    if (saved === undefined) delete process.env.AUERNYX_PORT;
+    else process.env.AUERNYX_PORT = saved;
+  }
+
+  const lowRisk = makeGitRepoRoot(CAPS); // default policy: WITHIN_TOLERANCE
+  const r = await vscode(lowRisk, null, { user: { command: APPLY, inputs: ["skjoldr export baseline", ...TYPED.slice(1), "APPLY"] } });
+  assert.match(r.dialogs[0], /risk_tolerance_insufficient[\s\S]*enable-riskTolerance-controlled/);
+
+  const noApprover = makeRepo();
+  fs.writeFileSync(path.join(noApprover, "config", "auernyx.config.json"), "{}");
+  execFileSync("git", ["commit", "-qam", "no approver"], { cwd: noApprover });
+  const n = await vscode(noApprover, null, { user: { command: APPLY, inputs: TYPED.slice(0, 2) } });
+  assert.match(n.dialogs[0], /approverIdentity not configured[\s\S]*Set governance\.approverIdentity/);
 });
