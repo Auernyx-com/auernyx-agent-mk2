@@ -5,7 +5,7 @@ import * as os from "os";
 import * as path from "path";
 import { mondaySystemStatus } from "../capabilities/mondaySystemStatus";
 import { mondayInfractionReview } from "../capabilities/mondayInfractionReview";
-import { appendInfraction, type FenerisInfraction } from "../core/feneris";
+import { appendInfraction, infractionStorePath, type FenerisInfraction } from "../core/feneris";
 import { recordHilDisposition, readDispositions } from "../core/monday";
 import { writeGovernanceLock } from "../core/governanceLock";
 import { activateJudgment } from "../core/provenance";
@@ -102,6 +102,21 @@ test("mondaySystemStatus surfaces an active Obsidian judgment as an alert", asyn
   assert.equal(result.status, "ATTENTION_REQUIRED");
   assert.ok(result.alerts.includes("OBSIDIAN_JUDGMENT"));
   assert.equal(result.obsidian_judgment.active, true);
+});
+
+test("mondaySystemStatus never reports CLEAR when the infraction log is damaged", async () => {
+  const repoRoot = makeRepoRoot();
+  appendInfraction(repoRoot, makeInfraction({ infraction_id: "inf-hidden" }));
+  fs.appendFileSync(infractionStorePath(repoRoot), "{not json\n");
+  const before = fs.readFileSync(infractionStorePath(repoRoot), "utf8");
+
+  const result = (await mondaySystemStatus(ctx(repoRoot))) as any;
+  assert.equal(result.status, "ATTENTION_REQUIRED");
+  assert.deepEqual(result.alerts, ["INFRACTION_LOG_UNREADABLE"]);
+  assert.equal(result.open_infractions.count, null);
+  assert.match(result.open_infractions.problem, /damaged at line 2 .*Infractions may be open/);
+  assert.doesNotMatch(result.message, /System is clear/);
+  assert.equal(fs.readFileSync(infractionStorePath(repoRoot), "utf8"), before);
 });
 
 // ─── mondayInfractionReview ────────────────────────────────────────────────
