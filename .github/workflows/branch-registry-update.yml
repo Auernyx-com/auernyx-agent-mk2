@@ -57,6 +57,8 @@ jobs:
             --title "Update connected branch registry (auto-discovery)" \
             --body "Automated update of branches/compat-matrix.generated.json from handshake discovery." || {
               echo "PR creation blocked — branch pushed: $BR"
-              echo "Open PR manually: https://github.com/${{ github.repository }}/pull/new/$BR"
+              echo "A bot pushed it, so the gate won't count it as yours. Check it, then open a PR from a new branch:"
+              echo "  git fetch origin && git switch --no-track -c registry-update-$(date -u +%F) origin/$BR"
+              echo "  tools/open-pr.sh \"Update connected branch registry\""
               exit 0
             }

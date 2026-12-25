@@ -54,6 +54,32 @@ PY
 
 git fetch -q origin main
 
+# A record that came along with someone else's work (or from another PR) is not
+# this branch's. Take out every record the branch adds, Dependabot's too: the
+# steps below write them all again, in one commit.
+ADDED="$(git diff --name-only --diff-filter=A origin/main...HEAD | grep -E "^${RECORD_DIR}/.*\.json$" || true)"
+FOREIGN="$(printf '%s\n' "$ADDED" | python3 -c '
+import json, re, sys
+for f in sys.stdin.read().split("\n"):
+    if not f or re.search(r"-dependabot-pr-[0-9]+\.json$", f):
+        continue
+    try:
+        rec = json.load(open(f, encoding="utf-8"))
+        own = rec.get("authorizedBy") == sys.argv[1] and rec.get("branch") == sys.argv[2]
+    except (OSError, ValueError, AttributeError):
+        own = False
+    if not own:
+        print(f)
+' "$LOGIN" "$BRANCH")"
+if [ -n "$FOREIGN" ]; then
+  echo "taking out record(s) that aren't this branch's:"
+  printf '%s\n' "$FOREIGN"
+  echo "If such a record reaches main later and you rebase onto it, put it back:"
+  echo "  git checkout origin/main -- <file>"
+  printf '%s\n' "$ADDED" | while IFS= read -r f; do git rm -q -- "$f"; done
+  git commit -q -m "chore: take out authorization records from another branch"
+fi
+
 # File the AVRS record for any Dependabot merge on main that lacks one. The
 # gate blocks this PR until they exist, and they must land in the SAME commit
 # as this PR's own record: auto-authorize vouches for exactly one commit.
