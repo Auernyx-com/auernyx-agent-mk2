@@ -178,7 +178,12 @@ test("a run whose ledger entry can't be saved says so", async () => {
 
 // ─── Kintsugi records ───────────────────────────────────────────────────────
 
-const newest = (root: string) => path.join(recordsDir(root), fs.readdirSync(recordsDir(root)).filter((f) => f.endsWith(".json")).sort().pop()!);
+// By the chain, not by name: names can tie within a millisecond.
+function newest(root: string): string {
+  const files = fs.readdirSync(recordsDir(root)).filter((f) => f.endsWith(".json")).map((f) => path.join(recordsDir(root), f));
+  const tip = JSON.parse(fs.readFileSync(tipFile(root), "utf8")).lastRecordHash;
+  return files.find((f) => fs.readFileSync(f, "utf8").includes(`"record_hash":"${tip}"`))!;
+}
 const tipFile = (root: string) => path.join(path.dirname(recordsDir(root)), "chain-tip.json");
 
 const loseRecords: Record<string, (root: string) => void> = {
@@ -236,13 +241,19 @@ for (const [what, lose] of Object.entries(loseRecords)) {
 }
 
 test("a loss accepted earlier doesn't cover new damage to the old records", async () => {
-  const root = sealedRepo();
-  for (let i = 0; i < 4; i++) await refusal(root);
-  const files = fs.readdirSync(recordsDir(root)).filter((f) => f.endsWith(".json")).sort();
-  fs.rmSync(newest(root));
-  assert.equal((await unlock(root, (await unlock(root)).confirm)).ok, true);
-  fs.rmSync(path.join(recordsDir(root), files.find((f) => fs.existsSync(path.join(recordsDir(root), f)))!));
-  assert.equal((await verifyKintsugiIntegrity(root)).ok, false);
+  // Each of the old records in turn, the last one before the loss included.
+  for (let which = 0; which < 3; which++) {
+    const root = sealedRepo();
+    const ids: string[] = [];
+    for (let i = 0; i < 4; i++) ids.push((await refusal(root)).refusal_id);
+    const file = (id: string) => path.join(recordsDir(root), fs.readdirSync(recordsDir(root)).find((f) => f.includes(id))!);
+    fs.rmSync(file(ids[3]));
+    assert.equal((await unlock(root, (await unlock(root)).confirm)).ok, true);
+    fs.rmSync(file(ids[which]));
+    assert.equal((await verifyKintsugiIntegrity(root)).ok, false, `record ${which}`);
+    assert.equal((await unlock(root, (await unlock(root)).confirm)).ok, true);
+    assert.equal((await verifyKintsugiIntegrity(root)).ok, true);
+  }
 });
 
 test("a chain tip that was missing stays noticed after the next record", async () => {

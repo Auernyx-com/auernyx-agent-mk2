@@ -64,6 +64,9 @@ export type KintsugiRecord = MandatoryFailureRecord & {
     accepted_problems?: string[];
     // The accepted-loss record before this one, if any.
     earlier_restart?: string;
+    // Hashes of the records that were still there. Nothing later links to the last
+    // of them, so this is what shows if one goes missing.
+    surviving_records?: string[];
     chain_tip_was_missing?: true;
 };
 
@@ -439,7 +442,7 @@ function findRecordProblems(repoRoot: string): ReturnType<typeof readRecordProbl
 function readRecordProblems(repoRoot: string): { problems: string[]; notes: string[]; records: KintsugiLedgerRecord[] } {
     const { records, problems: unreadable } = readRecords(repoRoot);
     const chain = validateLedgerChain(records);
-    const found = [...unreadable, ...tipWasMissing(records), ...chain.warnings, ...validatePolicySnapshots(repoRoot, records)];
+    const found = [...unreadable, ...tipWasMissing(records), ...missingSurvivors(records), ...chain.warnings, ...validatePolicySnapshots(repoRoot, records)];
 
     const losses = acceptedLosses(records);
     const accepted = new Set(losses.flatMap((r) => r.accepted_problems ?? []));
@@ -486,6 +489,7 @@ export function acceptRecordLoss(repoRoot: string, expectedHash: string, reason:
             approval_timestamp: new Date().toISOString(),
             risk_level: "CRITICAL",
             accepted_problems: problems,
+            surviving_records: records.map((r) => String(r.record_hash)),
             ...(earlier ? { earlier_restart: String(earlier.record_hash) } : {}),
         }, undefined);
         return { accepted: problems };
@@ -504,6 +508,12 @@ function newestAcceptedLoss(records: KintsugiLedgerRecord[]): KintsugiRecord | u
 
 function recordIntact(rec: KintsugiLedgerRecord): boolean {
     return rec.record_hash === sha256Hex(stableStringify({ ...rec, record_hash: undefined }));
+}
+
+function missingSurvivors(records: KintsugiLedgerRecord[]): string[] {
+    const here = new Set(records.map((r) => String(r.record_hash)));
+    const gone = acceptedLosses(records).flatMap((r) => r.surviving_records ?? []).filter((hash) => !here.has(hash));
+    return [...new Set(gone)].map((hash) => `Record ${hash.slice(0, 8)} is missing or damaged; it was still there when an earlier loss was accepted`);
 }
 
 function tipWasMissing(records: KintsugiLedgerRecord[]): string[] {
