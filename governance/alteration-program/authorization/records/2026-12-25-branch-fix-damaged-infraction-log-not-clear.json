@@ -1,0 +1,9 @@
+{
+  "governance_record": "2026-12-25-branch-fix-damaged-infraction-log-not-clear",
+  "authorization_logic": "Ghostwolf101 authorized via allowlist for branch fix/damaged-infraction-log-not-clear: fix: a damaged infraction log no longer reads as all clear (record committed by the author in the PR's first push, tools/open-pr.sh)",
+  "signature": "Ghostwolf101-2026-12-25-fix/damaged-infraction-log-not-clear",
+  "authorizedBy": "Ghostwolf101",
+  "authorizedAt": "2026-12-25",
+  "reason": "fix/damaged-infraction-log-not-clear: fix: a damaged infraction log no longer reads as all clear",
+  "branch": "fix/damaged-infraction-log-not-clear"
+}
