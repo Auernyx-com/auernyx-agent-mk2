@@ -70,7 +70,7 @@ test("a read-only tier-0 capability produces a single READ_ONLY step with no rol
 
 test("a non-readonly tier-1 capability produces a single CONTROLLED_WRITE step with one generic rollback point, MEDIUM risk", () => {
   const router = makeRouter(makeRepoRoot());
-  const plan = planForIntent(router, "run a governance self test");
+  const plan = planForIntent(router, "governance self test");
 
   assert.equal(plan.steps.length, 1);
   assert.equal(plan.steps[0].type, "CONTROLLED_WRITE");

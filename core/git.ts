@@ -1,4 +1,5 @@
 import { execFileSync } from "child_process";
+import * as path from "path";
 
 export type GitStatus = {
     ok: boolean;
@@ -7,8 +8,12 @@ export type GitStatus = {
     error?: string;
 };
 
+// Where to start a helper program from: Node's own folder. Windows looks for
+// git.exe in the starting folder first, and a repo could hold its own.
+export const TRUSTED_CWD = path.dirname(process.execPath);
+
 function runGit(cwd: string, args: string[]): string {
-    return execFileSync("git", args, { cwd, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 256 * 1024 * 1024 });
+    return execFileSync("git", ["-C", path.resolve(cwd), ...args], { cwd: TRUSTED_CWD, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 256 * 1024 * 1024 });
 }
 
 export function detectGitRepoRoot(cwd: string): GitStatus {

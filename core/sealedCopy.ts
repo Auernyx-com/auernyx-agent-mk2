@@ -70,9 +70,9 @@ function isPrimitive(v: unknown): boolean {
     return v === null || ["string", "number", "boolean"].includes(typeof v);
 }
 
+// Any part of the path counts: what sits below "secret" is secret too.
 function isSecretPath(keyPath: string): boolean {
-    const last = keyPath.replace(/\[\d+\]/g, "").split(".").pop() ?? "";
-    return SECRET_KEY_PATTERN.test(last);
+    return SECRET_KEY_PATTERN.test(keyPath);
 }
 
 function isEmptySecret(v: unknown): boolean {
@@ -157,9 +157,10 @@ export function parseSealedCopy(raw: string): SealedCopy | null {
 
 type Token = { key: string; show: unknown };
 
-function sealedToken(file: SealedFileCopy, keyPath: string): Token {
+function sealedToken(file: SealedFileCopy, keyPath: string, salt: string): Token {
     if (keyPath in file.redacted) return { key: `secret:${file.redacted[keyPath]}`, show: REDACTED };
-    return { key: `plain:${stableStringify(file.values?.[keyPath])}`, show: file.values?.[keyPath] };
+    // Older copies can hold a nested secret as it was: hide it here as well.
+    return currentToken(salt, keyPath, file.values?.[keyPath]);
 }
 
 function currentToken(salt: string, keyPath: string, value: unknown): Token {
@@ -175,7 +176,7 @@ function diffValues(sealed: SealedFileCopy, now: Record<string, unknown>, salt: 
         const inWas = p in was;
         const inNow = p in now;
         if (inWas && !inNow) {
-            out.push({ path: p, change: "removed", from: sealedToken(sealed, p).show });
+            out.push({ path: p, change: "removed", from: sealedToken(sealed, p, salt).show });
             continue;
         }
         const after = currentToken(salt, p, now[p]);
@@ -183,7 +184,7 @@ function diffValues(sealed: SealedFileCopy, now: Record<string, unknown>, salt: 
             out.push({ path: p, change: "added", to: after.show });
             continue;
         }
-        const before = sealedToken(sealed, p);
+        const before = sealedToken(sealed, p, salt);
         if (before.key === after.key) continue;
 
         if (Array.isArray(before.show) && Array.isArray(after.show)) {

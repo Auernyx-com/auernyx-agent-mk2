@@ -64,16 +64,30 @@ function TryStep([string]$label, [scriptblock]$fn) {
   }
 }
 
-function StopProcessById([int]$processId) {
+# Only a node process: the daemon's number, or its port, can belong to another
+# program by now.
+function StopNodeProcessById([int]$processId) {
   try {
     $p = Get-Process -Id $processId -ErrorAction SilentlyContinue
-    if ($p) {
+    # By its file: outside Windows, node's process name is its thread's name.
+    if ($p -and [IO.Path]::GetFileNameWithoutExtension([string]$p.Path) -ne 'node') {
+      Log "[NOTE] pid=$processId is $($p.ProcessName), not the daemon; left running"
+    }
+    elseif ($p) {
       Stop-Process -Id $processId -Force -ErrorAction SilentlyContinue
     }
   }
   catch {
     # best-effort
   }
+}
+
+# The lock holds "<pid> <start time>". 0 = no usable number in it.
+function ReadLockPid([string]$path) {
+  $first = ([string](Get-Content -LiteralPath $path -ErrorAction SilentlyContinue | Select-Object -First 1)).Trim() -split '\s+' | Select-Object -First 1
+  $number = 0
+  if ([int]::TryParse($first, [ref]$number)) { return $number }
+  return 0
 }
 
 function GetDaemonLockPath([string]$root) {
@@ -120,8 +134,7 @@ function StopOwnDaemon($proc) {
 
   $daemonLock = GetDaemonLockPath $repoRoot
   if (Test-Path -LiteralPath $daemonLock) {
-    $lockPid = ([string](Get-Content -LiteralPath $daemonLock | Select-Object -First 1)).Trim() -split '\s+' | Select-Object -First 1
-    if ($lockPid -eq [string]$proc.Id) { RemoveIfExists $daemonLock }
+    if ((ReadLockPid $daemonLock) -eq $proc.Id) { RemoveIfExists $daemonLock }
   }
 }
 
@@ -130,7 +143,7 @@ function KillDaemonOnPort([int]$port) {
     $conns = Get-NetTCPConnection -LocalPort $port -State Listen -ErrorAction SilentlyContinue
     foreach ($c in $conns) {
       if ($c.OwningProcess -gt 0) {
-        StopProcessById $c.OwningProcess
+        StopNodeProcessById $c.OwningProcess
       }
     }
   }
@@ -142,7 +155,7 @@ function KillDaemonOnPort([int]$port) {
         $pidStr = ($line -split '\s+')[-1]
         $processId = 0
         if ([int]::TryParse($pidStr, [ref]$processId) -and $processId -gt 0) {
-          StopProcessById $processId
+          StopNodeProcessById $processId
         }
       }
     }
@@ -223,8 +236,7 @@ function RunCli([string]$label, [string]$cliArgs, [bool]$local, [bool]$writeEnab
       throw "exit $LASTEXITCODE"
     }
 
-    # The router matches words anywhere in the arguments, typed text included,
-    # so exit 0 alone does not prove the intended capability ran.
+    # Exit 0 alone does not prove the intended capability ran.
     if ($expectCapability -and $output -notmatch ('"capability":\s*"' + $expectCapability + '"')) {
       throw "exit 0, but $expectCapability did not run"
     }
@@ -269,15 +281,8 @@ try {
   TryStep 'Kill stale daemon + locks' {
     $daemonLock = GetDaemonLockPath $repoRoot
     if (Test-Path -LiteralPath $daemonLock) {
-      try {
-        $raw = (Get-Content -LiteralPath $daemonLock -ErrorAction SilentlyContinue | Select-Object -First 1)
-        $daemonPid = [int]($raw -split '\\s+')[0]
-        if ($daemonPid -gt 0) { StopProcessById $daemonPid }
-      }
-      catch {
-        # ignore
-      }
-
+      $daemonPid = ReadLockPid $daemonLock
+      if ($daemonPid -gt 0) { StopNodeProcessById $daemonPid }
       RemoveIfExists $daemonLock
     }
 

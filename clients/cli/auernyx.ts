@@ -23,6 +23,7 @@ import { runLifecycle } from "../../core/runLifecycle";
 import { loadConfig } from "../../core/config";
 import { planForIntent } from "../../core/planner";
 import { reportedFailure } from "../../core/reportedFailure";
+import { isAuernyxRepo, notAuernyxRepo } from "../../core/sealState";
 import * as readline from "readline";
 
 function planLooksReadOnly(plan: any): boolean {
@@ -103,27 +104,49 @@ function usageAndExit(): never {
     process.exit(1);
 }
 
-function hasFlag(argv: string[], name: string): boolean {
-    return argv.includes(name);
+const VALUE_FLAGS = ["--reason", "--approve-reason", "--identity", "--confirm", "--limit", "--package", "--from", "--to", "--ecosystem", "--accept-loss", "--snapshot", "--hash"];
+const SWITCHES = ["--apply", "--allow-dirty", "--no-daemon", "--local", "--policy-only"];
+
+type Flags = ReadonlyMap<string, string>;
+
+// The words of the command, apart from the flags and what belongs to them. A
+// reason or a name must never pick the command or count as a flag.
+function parseArgv(argv: string[]): { words: string[]; flags: Flags } {
+    const stop = (problem: string): never => {
+        // eslint-disable-next-line no-console
+        console.error(`${problem}. Nothing ran. Run auernyx --help for the list.`);
+        process.exit(1);
+    };
+    const words: string[] = [];
+    const flags = new Map<string, string>();
+    for (let i = 0; i < argv.length; i++) {
+        const arg = argv[i];
+        if (arg === "--help" || arg === "-h") usageAndExit();
+        if (SWITCHES.includes(arg)) {
+            flags.set(arg, "");
+        } else if (VALUE_FLAGS.includes(arg)) {
+            const value = argv[++i];
+            if (value === undefined || SWITCHES.includes(value) || VALUE_FLAGS.includes(value)) {
+                stop(`${arg} needs a value${value === undefined ? "" : `, but ${value} comes next`}`);
+            }
+            flags.set(arg, value);
+        } else if (arg.startsWith("--")) {
+            stop(`Unknown flag ${arg}`);
+        } else {
+            words.push(arg);
+        }
+    }
+    return { words, flags };
 }
 
-function parseIntFlag(argv: string[], name: string): number | undefined {
-    const i = argv.indexOf(name);
-    if (i < 0) return undefined;
-    const raw = argv[i + 1];
-    if (typeof raw !== "string") return undefined;
+function parseIntFlag(flags: Flags, name: string): number | undefined {
+    const raw = flags.get(name);
+    if (raw === undefined) return undefined;
     const n = Number(raw);
     return Number.isFinite(n) ? n : undefined;
 }
 
-function parseStringFlag(argv: string[], name: string): string | undefined {
-    const i = argv.indexOf(name);
-    if (i < 0) return undefined;
-    const raw = argv[i + 1];
-    return typeof raw === "string" ? raw : undefined;
-}
-
-function parseApprovalFlags(argv: string[]): {
+function parseApprovalFlags(flags: Flags): {
     nonInteractive: boolean;
     reason?: string;
     identity?: string;
@@ -131,65 +154,60 @@ function parseApprovalFlags(argv: string[]): {
     allowDirty: boolean;
     confirm?: "APPLY";
 } {
-    const reason = parseStringFlag(argv, "--reason") ?? parseStringFlag(argv, "--approve-reason");
-    const identity = parseStringFlag(argv, "--identity");
-    const apply = hasFlag(argv, "--apply");
-    const allowDirty = hasFlag(argv, "--allow-dirty");
-    const confirmRaw = parseStringFlag(argv, "--confirm");
-    const confirm = confirmRaw === "APPLY" ? "APPLY" : undefined;
+    const reason = (flags.get("--reason") ?? flags.get("--approve-reason"))?.trim();
     return {
-        nonInteractive: typeof reason === "string" && reason.trim().length > 0,
-        reason: typeof reason === "string" ? reason.trim() : undefined,
-        identity: typeof identity === "string" ? identity.trim() : undefined,
-        apply,
-        allowDirty,
-        confirm
+        nonInteractive: !!reason,
+        reason,
+        identity: flags.get("--identity")?.trim(),
+        apply: flags.has("--apply"),
+        allowDirty: flags.has("--allow-dirty"),
+        confirm: flags.get("--confirm") === "APPLY" ? "APPLY" : undefined
     };
 }
 
-function buildStructuredInput(argv: string[]): { daemonInput: unknown; daemonIntent: string; controlled: boolean } {
-    if (argv.length === 0) usageAndExit();
+function buildStructuredInput(words: string[], flags: Flags): { daemonInput: unknown; daemonIntent: string; controlled: boolean } {
+    if (words.length === 0) usageAndExit();
 
-    const primary = (argv[0] ?? "").toLowerCase();
+    const primary = (words[0] ?? "").toLowerCase();
 
     // Default: no structured input, pass through raw intent.
-    let daemonIntent = argv.join(" ").trim();
+    let daemonIntent = words.join(" ").trim();
     let daemonInput: unknown = undefined;
     let controlled = false;
 
     if (primary === "scan") {
-        const target = typeof argv[1] === "string" && !argv[1].startsWith("--") ? argv[1] : undefined;
+        const target = words[1];
         if (typeof target === "string") daemonInput = { targetDir: target };
         return { daemonInput, daemonIntent, controlled };
     }
 
-    if (primary === "analyze" && (argv[1] ?? "").toLowerCase() === "dependency") {
+    if (primary === "analyze" && (words[1] ?? "").toLowerCase() === "dependency") {
         // Only the fixed words are routed: a package name could contain any other command's.
         daemonIntent = "analyze dependency";
         daemonInput = {
-            packageName: parseStringFlag(argv, "--package"),
-            oldVersion: parseStringFlag(argv, "--from"),
-            newVersion: parseStringFlag(argv, "--to"),
-            ecosystem: parseStringFlag(argv, "--ecosystem")
+            packageName: flags.get("--package"),
+            oldVersion: flags.get("--from"),
+            newVersion: flags.get("--to"),
+            ecosystem: flags.get("--ecosystem")
         };
         return { daemonInput, daemonIntent, controlled };
     }
 
     if (primary === "rollback") {
-        const action = (typeof argv[1] === "string" && !argv[1].startsWith("--") ? argv[1] : "list").toLowerCase();
+        const action = (words[1] ?? "list").toLowerCase();
         if (action === "list") {
-            const limit = parseIntFlag(argv, "--limit");
+            const limit = parseIntFlag(flags, "--limit");
             daemonInput = { action: "list", ...(typeof limit === "number" ? { limit } : {}) };
             return { daemonInput, daemonIntent, controlled };
         }
         if (action === "restore") {
-            const kgsId = typeof argv[2] === "string" && !argv[2].startsWith("--") ? argv[2].trim() : "";
+            const kgsId = (words[2] ?? "").trim();
             if (!kgsId) {
                 // eslint-disable-next-line no-console
                 console.error("Missing KGS_ID for rollback restore");
                 process.exit(1);
             }
-            daemonInput = { action: "restore", kgsId, ...(hasFlag(argv, "--policy-only") ? { policyOnly: true } : {}) };
+            daemonInput = { action: "restore", kgsId, ...(flags.has("--policy-only") ? { policyOnly: true } : {}) };
             controlled = true;
             return { daemonInput, daemonIntent, controlled };
         }
@@ -197,11 +215,11 @@ function buildStructuredInput(argv: string[]): { daemonInput: unknown; daemonInt
     }
 
     if (primary === "propose") {
-        const sub = (argv[1] ?? "").toLowerCase();
-        const limit = parseIntFlag(argv, "--limit");
+        const sub = (words[1] ?? "").toLowerCase();
+        const limit = parseIntFlag(flags, "--limit");
 
         if (sub === "apply") {
-            const suggestionId = typeof argv[2] === "string" && !argv[2].startsWith("--") ? argv[2].trim() : "";
+            const suggestionId = (words[2] ?? "").trim();
             if (!suggestionId) {
                 // eslint-disable-next-line no-console
                 console.error("Missing SUGGESTION_ID for propose apply");
@@ -226,26 +244,26 @@ function buildStructuredInput(argv: string[]): { daemonInput: unknown; daemonInt
     }
 
     if (primary === "governance") {
-        const sub = (argv[1] ?? "").toLowerCase();
+        const sub = (words[1] ?? "").toLowerCase();
         if (sub === "self-test" || sub === "selftest") {
             daemonIntent = "governance self-test";
         } else if (sub === "unlock") {
             daemonIntent = "governance unlock";
-            const i = argv.indexOf("--accept-loss");
-            if (i >= 0) daemonInput = { acceptLoss: String(argv[i + 1] ?? "") };
+            const acceptLoss = flags.get("--accept-loss");
+            if (acceptLoss !== undefined) daemonInput = { acceptLoss };
         }
         return { daemonInput, daemonIntent, controlled };
     }
 
     if (primary === "skjoldr") {
-        const sub = (argv[1] ?? "").toLowerCase();
+        const sub = (words[1] ?? "").toLowerCase();
         if (sub === "status") {
             daemonIntent = "skjoldr status";
             return { daemonInput, daemonIntent, controlled };
         }
 
         if (sub === "apply-profile") {
-            const profile = typeof argv[2] === "string" && !argv[2].startsWith("--") ? argv[2].trim() : "";
+            const profile = (words[2] ?? "").trim();
             if (!profile) {
                 // eslint-disable-next-line no-console
                 console.error("Missing profile name for skjoldr apply-profile");
@@ -258,7 +276,7 @@ function buildStructuredInput(argv: string[]): { daemonInput: unknown; daemonInt
         }
 
         if (sub === "apply-ruleset") {
-            const rulesetPath = typeof argv[2] === "string" && !argv[2].startsWith("--") ? argv[2].trim() : "";
+            const rulesetPath = (words[2] ?? "").trim();
             if (!rulesetPath) {
                 // eslint-disable-next-line no-console
                 console.error("Missing ruleset file path for skjoldr apply-ruleset");
@@ -276,8 +294,8 @@ function buildStructuredInput(argv: string[]): { daemonInput: unknown; daemonInt
         }
 
         if (sub === "restore-baseline") {
-            const snapshot = parseStringFlag(argv, "--snapshot");
-            const hash = parseStringFlag(argv, "--hash");
+            const snapshot = flags.get("--snapshot");
+            const hash = flags.get("--hash");
             daemonInput = {
                 ...(snapshot ? { baselineSnapshotPath: snapshot } : {}),
                 ...(hash ? { baselineSnapshotHash: hash } : {})
@@ -363,29 +381,35 @@ async function main() {
     const argv = process.argv.slice(2);
     const raw = argv.join(" ").trim();
 
-    const noDaemon = hasFlag(argv, "--no-daemon") || hasFlag(argv, "--local") || process.env.AUERNYX_NO_DAEMON === "1";
-
-    const approvalFlags = parseApprovalFlags(argv);
-
     if (!raw) {
         // eslint-disable-next-line no-console
         console.error("Usage: auernyx <intent>");
         process.exit(1);
     }
 
-    if (!raw) usageAndExit();
+    const { words, flags } = parseArgv(argv);
+
+    if (!isAuernyxRepo(repoRoot)) {
+        // eslint-disable-next-line no-console
+        console.error(notAuernyxRepo(repoRoot));
+        process.exit(3);
+    }
+
+    const noDaemon = flags.has("--no-daemon") || flags.has("--local") || process.env.AUERNYX_NO_DAEMON === "1";
+
+    const approvalFlags = parseApprovalFlags(flags);
 
     // Minimal structured inputs (deterministic) for supported commands.
-    const { daemonIntent, daemonInput, controlled } = buildStructuredInput(argv);
+    const { daemonIntent, daemonInput, controlled } = buildStructuredInput(words, flags);
 
     const cfg = loadConfig(repoRoot);
     const identityRequiredForControlled = cfg.governance.approverIdentity.trim().length > 0;
 
-    const hasReasonFlag = typeof parseStringFlag(argv, "--reason") === "string" || typeof parseStringFlag(argv, "--approve-reason") === "string";
-    const hasConfirmApplyFlag = parseStringFlag(argv, "--confirm") === "APPLY";
-    const hasApplyFlag = hasFlag(argv, "--apply");
-    const hasAllowDirtyFlag = hasFlag(argv, "--allow-dirty");
-    const hasIdentityFlag = typeof parseStringFlag(argv, "--identity") === "string";
+    const hasReasonFlag = flags.has("--reason") || flags.has("--approve-reason");
+    const hasConfirmApplyFlag = approvalFlags.confirm === "APPLY";
+    const hasApplyFlag = approvalFlags.apply;
+    const hasAllowDirtyFlag = approvalFlags.allowDirty;
+    const hasIdentityFlag = flags.has("--identity");
 
     // Try daemon first (unless explicitly disabled).
     let daemonResp = noDaemon ? null : await tryRunViaDaemon({ repoRoot }, daemonIntent, daemonInput);
@@ -500,7 +524,7 @@ async function main() {
     const capability = core.router.route({ raw: daemonIntent });
     if (!capability) {
         // eslint-disable-next-line no-console
-        console.error(`Unroutable intent: ${daemonIntent}`);
+        console.error(`Unroutable intent: ${daemonIntent}\nStart with the command itself, for example: auernyx governance self-test`);
         process.exit(2);
     }
 

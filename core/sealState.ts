@@ -23,6 +23,17 @@ export function hasBeenSealed(repoRoot: string): boolean {
     return traces.genesisLogged || [traces.auditLedger, traces.sealRecords, traces.sealedCopies].some((t) => t !== undefined);
 }
 
+// Is this folder ours to write in? A sealed install that lost its config still
+// is, so the seal check can refuse it properly.
+export function isAuernyxRepo(repoRoot: string): boolean {
+    const config = ["auernyx.config.json", "allowlist.json"];
+    return config.some((name) => mayExist(path.join(repoRoot, "config", name))) || hasBeenSealed(repoRoot);
+}
+
+export function notAuernyxRepo(repoRoot: string): string {
+    return `Not an Auernyx repo: ${path.resolve(repoRoot)} has no config/auernyx.config.json or config/allowlist.json. Nothing ran.`;
+}
+
 // Sealing starts the audit ledger, so a sealed install without one (or with an
 // empty one) has lost it.
 export function auditLedgerLost(repoRoot: string): boolean {

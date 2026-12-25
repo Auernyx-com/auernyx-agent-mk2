@@ -44,6 +44,49 @@ export interface Router {
     run(capability: CapabilityName, ctx: RouterContext, input?: unknown, approval?: Approval): Promise<unknown>;
 }
 
+// What each command starts with. Only the first words count: text further on (a
+// name, a path, a reason) must never pick another command. First match wins, so a
+// longer command stands above the shorter one it starts with.
+const COMMANDS: Array<[RegExp, CapabilityName]> = ([
+    ["scan", "scanRepo"],
+    ["search doc(s|ument|uments)? apply", "searchDocApply"],
+    ["search doc(s|ument|uments)?", "searchDocPreview"],
+
+    ["feneris (security )?status|security status|honeypot", "fenerisSecurityStatus"],
+    ["feneris", "fenerisPrep"],
+
+    ["baseline pre", "baselinePre"],
+    ["baseline post", "baselinePost"],
+    ["memory", "memoryCheck"],
+    ["propose fixes|fix|suggest fix(es)?", "proposeFixes"],
+    ["governance (self test|selftest)", "governanceSelfTest"],
+    ["governance unlock", "governanceUnlock"],
+    ["(provenance )?re ?seal", "provenanceReseal"],
+    ["rollback|known good|kgs", "rollbackKnownGood"],
+
+    ["(skjoldr|firewall) status", "skjoldrFirewallStatus"],
+    ["(skjoldr|firewall) export baseline", "skjoldrFirewallExportBaseline"],
+    ["(skjoldr|firewall) restore baseline", "skjoldrFirewallRestoreBaseline"],
+    ["(skjoldr|firewall) apply profile", "skjoldrFirewallApplyProfile"],
+    ["(skjoldr|firewall) apply (ruleset|rule set|file)", "skjoldrFirewallApplyRulesetFile"],
+    ["(skjoldr|firewall) (advise|advice|recommend) (inbound|ib)", "skjoldrFirewallAdviseInboundRuleSets"],
+
+    ["analyze dependency", "analyzeDependency"],
+    ["docker", "docker"],
+
+    ["(monday )?system status|monday (status|system)", "mondaySystemStatus"],
+    ["(monday )?onboarding", "mondayOnboarding"],
+    ["(monday )?(tier ?2|high risk)|monday review", "mondayTier2Review"],
+    ["monday|infraction review|hil review", "mondayInfractionReview"],
+
+    ["wyerd trader|trading cycle", "wyerdTraderTradingCycle"],
+
+    ["kennr (design )?diff", "kennrDesignDiff"],
+    ["kennr (design )?(dna|synthesize|synthesis)", "kennrDesignDnaSynthesize"],
+    ["kennr", "kennrDesignExtract"],
+    ["skadi|lead scan|lead gen", "skadiLeadScan"],
+] as Array<[string, CapabilityName]>).map(([command, name]) => [new RegExp(`^(${command})(?=$|[ .,:;!?])`), name]);
+
 export function createRouter(policy: Policy, capabilities: Record<CapabilityName, CapabilityFn>): Router {
     async function runInternal(capability: CapabilityName, ctx: RouterContext, input?: unknown, approval?: Approval): Promise<unknown> {
         // Block any direct execution that isn't explicitly marked as plan-based.
@@ -168,83 +211,15 @@ export function createRouter(policy: Policy, capabilities: Record<CapabilityName
 
     return {
         route(intent: Intent): CapabilityName | null {
-            const text = intent.raw.trim().toLowerCase();
-            if (text.startsWith("scan")) return "scanRepo";
-            if (text.startsWith("search doc")) {
-                if (text.includes("apply")) return "searchDocApply";
-                return "searchDocPreview";
-            }
-            if (text.includes("feneris")) return "fenerisPrep";
-            if (text.includes("baseline pre")) return "baselinePre";
-            if (text.includes("baseline post")) return "baselinePost";
+            const text = intent.raw.trim().toLowerCase().replace(/^auernyx\s+/, "");
+            // The exact name of a capability, as the docs and the allowlist write it.
+            const first = text.split(/\s/, 1)[0];
+            const named = (Object.keys(capabilities) as CapabilityName[]).find((name) => name.toLowerCase() === first);
+            if (named) return named;
 
-            if (text.includes("memory")) return "memoryCheck";
-            if (text.includes("propose fixes") || text.startsWith("fix") || text.includes("suggest fix")) return "proposeFixes";
-
-            if (text.includes("governance") && (text.includes("self") || text.includes("selftest") || text.includes("self-test"))) {
-                return "governanceSelfTest";
-            }
-            if (text.includes("governance") && text.includes("unlock")) return "governanceUnlock";
-            if (text.includes("reseal") || text.includes("re-seal")) return "provenanceReseal";
-
-            if (text.includes("rollback") || text.includes("known good") || text.includes("known_good") || text.includes("kgs")) {
-                return "rollbackKnownGood";
-            }
-
-            if (text.includes("skjoldr") || text.includes("firewall")) {
-                if (text.includes("status")) return "skjoldrFirewallStatus";
-                if (text.includes("export") && text.includes("baseline")) return "skjoldrFirewallExportBaseline";
-                if (text.includes("restore") && text.includes("baseline")) return "skjoldrFirewallRestoreBaseline";
-                if (text.includes("apply") && text.includes("profile")) return "skjoldrFirewallApplyProfile";
-                if (text.includes("apply") && (text.includes("ruleset") || text.includes("rule set") || text.includes("file"))) {
-                    return "skjoldrFirewallApplyRulesetFile";
-                }
-                if (text.includes("advise") || text.includes("advice") || text.includes("recommend")) {
-                    if (text.includes("inbound") || text.includes("ib")) {
-                        return "skjoldrFirewallAdviseInboundRuleSets";
-                    }
-                }
-            }
-
-            if (text.includes("analyze") && text.includes("dependency")) return "analyzeDependency";
-            if (text.includes("docker")) return "docker";
-            if (
-                text.includes("system status") ||
-                (text.includes("monday") && (text.includes("status") || text.includes("system")))
-            ) {
-                return "mondaySystemStatus";
-            }
-            if (text.includes("onboarding")) return "mondayOnboarding";
-
-            if (
-                text.includes("tier 2") || text.includes("tier2") ||
-                text.includes("high risk") || text.includes("high-risk") ||
-                (text.includes("monday") && text.includes("review") && !text.includes("infraction"))
-            ) {
-                return "mondayTier2Review";
-            }
-            if (text.includes("monday") || text.includes("infraction review") || text.includes("hil review")) {
-                return "mondayInfractionReview";
-            }
-
-            if (text.includes("wyerd trader") || text.includes("trading cycle")) {
-                return "wyerdTraderTradingCycle";
-            }
-
-            if (text.includes("kennr")) {
-                if (text.includes("diff")) return "kennrDesignDiff";
-                if (text.includes("dna") || text.includes("synthesize") || text.includes("synthesis")) return "kennrDesignDnaSynthesize";
-                return "kennrDesignExtract";
-            }
-
-            if (text.includes("skadi") || text.includes("lead scan") || text.includes("lead gen")) {
-                return "skadiLeadScan";
-            }
-            if (text.includes("feneris") || text.includes("security status") || text.includes("honeypot")) {
-                return "fenerisSecurityStatus";
-            }
-
-            return null;
+            // "self-test", "self test" and "known_good" are written both ways.
+            const words = text.replace(/[-_\s]+/g, " ");
+            return COMMANDS.find(([command]) => command.test(words))?.[1] ?? null;
         },
 
         async executeStep(step: PlanStep, ctx: RouterContext, approval: StepApproval): Promise<unknown> {

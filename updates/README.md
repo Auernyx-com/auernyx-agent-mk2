@@ -19,11 +19,13 @@ Each manifest entry `relPath` is written to:
 - `<repoRoot>/<relPath>`
 
 Example:
-- `tools/apply_updates.ps1` writes to `<repoRoot>/tools/apply_updates.ps1`
+- `docs/OPERATOR_FLOW.md` writes to `<repoRoot>/docs/OPERATOR_FLOW.md`
 
 ## Apply trace log
 Append-only log:
 - `governance/alteration-program/logs/update_apply.ndjson`
+
+Each apply writes `update_started`, then `update_applied` or `update_failed`. A started line with nothing after it means the apply was cut off: check the files it names.
 
 ## Quarantine destination (after apply)
 After successful apply, payload folder is moved to:
@@ -36,8 +38,11 @@ After successful apply, payload folder is moved to:
   - manifest missing
   - manifest.sha256 mismatch
   - any file missing/mismatched hash/bytes
-  - relPath is unsafe (absolute path, traversal, .git)
-- After apply, `updates/incoming/` MUST be empty of payload directories.
+  - relPath is unsafe (absolute path, traversal, or any odd spelling such as `./x`, `x.` or `x~1`), is listed twice, or goes through a link
+  - relPath is protected: `.git` or `node_modules` anywhere; `.github/`, `.auernyx/`, `kintsugi/`, `.kintsugi/`, `config/`, `core/`, `governance/`, `logs/`, `dist/`; and `tools/apply_updates.ps1`, `tools/mk2_momentum.ps1`, `tools/ci_gate.py`, `tools/bastion_secondary.py`. Change those with a pull request.
+- Every file is checked before the first one is replaced. If a copy still fails, the old files are put back.
+- `manifest.sha256` comes with the payload, so it shows damage, not who made it. Read a payload before applying it.
+- After apply, the applied payload's folder MUST be gone from `updates/incoming/`.
 
 ---
 
@@ -71,7 +76,7 @@ auernyx-agent-mk2\
         manifest.json
         manifest.sha256
         files\
-          tools\apply_updates.ps1
+          docs\OPERATOR_FLOW.md
           updates\README.md
 ```
 

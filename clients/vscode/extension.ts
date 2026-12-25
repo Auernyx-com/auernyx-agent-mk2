@@ -10,6 +10,7 @@ import { CapabilityName, getCapabilityMeta } from "../../core/policy";
 import { reportedFailure } from "../../core/reportedFailure";
 import { runLifecycle } from "../../core/runLifecycle";
 import { isJudgmentActive } from "../../core/provenance";
+import { isAuernyxRepo, notAuernyxRepo } from "../../core/sealState";
 
 /**
  * Auernyx Mk2 - VS Code Extension
@@ -348,6 +349,17 @@ export async function activate(context: vscode.ExtensionContext) {
     }
 
     const root: string = repoRoot;
+
+    // VS Code starts this in every folder it opens. In any other repo, leave no
+    // files behind; a command only says why it does nothing.
+    if (!isAuernyxRepo(root)) {
+        for (const name of ["ask", "askApply", "scanRepo", "fenerisPrep", "fenerisPrepApply"]) {
+            context.subscriptions.push(vscode.commands.registerCommand(`auernyx.${name}`, async () => {
+                vscode.window.showWarningMessage(`Auernyx: ${notAuernyxRepo(root)} Reload the window after adding one.`);
+            }));
+        }
+        return;
+    }
 
     const core = createCore(root);
 
