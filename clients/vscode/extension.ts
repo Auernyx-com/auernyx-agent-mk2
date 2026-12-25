@@ -8,7 +8,7 @@ import { loadConfig } from "../../core/config";
 import { Plan, planForIntent } from "../../core/planner";
 import { CapabilityName, getCapabilityMeta } from "../../core/policy";
 import { runLifecycle } from "../../core/runLifecycle";
-import { todaysMarket } from "../../capabilities/skadiLeadScan";
+import { marketAt, todaysMarketIndex } from "../../capabilities/skadiLeadScan";
 import { isJudgmentActive } from "../../core/provenance";
 
 /**
@@ -101,7 +101,7 @@ const WRITES_WITHOUT_DETAILS: ReadonlySet<CapabilityName> = new Set<CapabilityNa
     "governanceUnlock",
     "skjoldrFirewallExportBaseline",
     "mondayInfractionReview", // without details it only lists what is open
-    "skadiLeadScan" // picks its market by weekday; the approval box says so
+    "skadiLeadScan" // the market is picked by weekday; the approval box says so
 ]);
 const NEEDS_DETAILS = "needs_details";
 const NOT_CONNECTED = "not_connected";
@@ -183,9 +183,8 @@ async function getPlanApproval(
         apply ? "This will make changes."
             : logsFindings ? "This may add entries to the Feneris infraction log."
             : "Preview only: nothing will be changed.",
-        ...(apply && plan.steps.some((s) => s.tool.name === "skadiLeadScan")
-            ? [`This starts a live lead scan. Market: ${todaysMarket()}, picked by weekday. A market typed in the command is ignored.`]
-            : []),
+        ...(apply ? plan.steps.filter((s) => s.tool.name === "skadiLeadScan").map((s) =>
+            `This starts a live lead scan. Market: ${marketAt((s.input as { market?: number } | undefined)?.market ?? -1) ?? "unknown"}, picked by weekday. A market typed in the command is ignored.`) : []),
         "",
         `Command: ${plan.intent}`,
         `Repo: ${options.repoRoot}`,
@@ -433,6 +432,10 @@ export async function activate(context: vscode.ExtensionContext) {
                 onSlowStep: () => rails.appendLine("Daemon is still working. Closing this won't stop the run."),
             };
             const apply = params.apply === true;
+            const capability = core.router.route({ raw: params.intent });
+            // Picked once and sent with the plan, so the market shown in the
+            // approval box is the one scanned, even past midnight.
+            const input = params.daemonInput ?? (capability === "skadiLeadScan" ? { market: todaysMarketIndex() } : undefined);
             const notApproved = async () => {
                 uiState.status = "REFUSED";
                 uiState.lastReasonCode = "approval_required";
@@ -466,7 +469,7 @@ export async function activate(context: vscode.ExtensionContext) {
             };
 
             // Try daemon first. Without an approval it only answers with the plan.
-            let daemon = await tryRunViaDaemon(opts, params.intent, params.daemonInput);
+            let daemon = await tryRunViaDaemon(opts, params.intent, input);
             const daemonPlan = daemon?.error === "step_approval_required"
                 ? (daemon.result as { plan?: Plan } | undefined)?.plan
                 : undefined;
@@ -491,7 +494,7 @@ export async function activate(context: vscode.ExtensionContext) {
                     if (!approval) return await notApproved();
                     daemon = await tryRunViaDaemon(
                         { ...opts, approved: { planId: daemonPlan.planId, daemonRepoRoot } },
-                        params.intent, params.daemonInput, approval
+                        params.intent, input, approval
                     ) ?? { ok: false, error: DAEMON_GONE, reason: "The daemon went away before the command was sent. Nothing ran." };
                 }
             }
@@ -506,8 +509,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 return sayUnroutable();
             }
 
-            const capability = core.router.route({ raw: params.intent });
-            const localPlan = capability ? planForIntent(core.router, params.intent, params.daemonInput) : undefined;
+            const localPlan = capability ? planForIntent(core.router, params.intent, input) : undefined;
 
             const nothingRanTitle = NOTHING_RAN_TITLES[daemon?.error ?? ""];
             if (daemon && nothingRanTitle && localPlan && isReadOnlyPlan(localPlan)) {
@@ -559,7 +561,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 router: core.router,
                 ctx: { repoRoot: root, sessionId: core.sessionId, ledger: core.ledger },
                 intent: params.intent,
-                input: params.daemonInput,
+                input,
                 stepApprovals: localPlan.steps.map((s) => ({ ...approval, stepId: s.id })),
             });
 

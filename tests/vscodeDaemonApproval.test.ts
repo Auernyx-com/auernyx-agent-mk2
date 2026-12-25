@@ -4,8 +4,8 @@ import * as fs from "fs";
 import * as http from "http";
 import * as path from "path";
 import { execFileSync } from "child_process";
-import { todaysMarket } from "../capabilities/skadiLeadScan";
-import { appendInfraction } from "../core/feneris";
+import { marketAt, todaysMarketIndex } from "../capabilities/skadiLeadScan";
+import { appendInfraction, infractionStorePath } from "../core/feneris";
 import { getKintsugiPolicy } from "../core/kintsugi/memory";
 import { runVsCode } from "./helpers/fakeVsCode";
 import { httpRequest, makeGitRepoRoot, startTestDaemon, TestDaemon } from "./helpers/testDaemon";
@@ -189,22 +189,38 @@ for (const via of ["daemon", "local"] as const) {
     }
   });
 
+  test(`${via}: a damaged infraction log is not reported as "no open infractions"`, async () => {
+    const root = makeRepo();
+    const log = infractionStorePath(root);
+    fs.mkdirSync(path.dirname(log), { recursive: true });
+    fs.writeFileSync(log, '{"infraction_id":"inf-1","status":"open"}\n{"infraction_id":"inf');
+    const r = await vscode(root, daemonFor(root), { user: { command: APPLY, inputs: ["infraction review", ...TYPED.slice(1)] } });
+    assert.deepEqual([r.titles, r.infos], [["CHECK THE RECEIPT"], []]);
+    assert.match(r.dialogs[0], /damaged at line 2[\s\S]*Infractions may be open/);
+  });
+
   test(`${via}: Skadi says it is a live scan and which market it uses, before it runs`, async () => {
     const realFetch = globalThis.fetch;
+    const realGetDay = Date.prototype.getDay;
     const calls: unknown[] = [];
     globalThis.fetch = (async (_url: unknown, init: any) => { calls.push(JSON.parse(init.body)); return new Response("{}"); }) as typeof fetch;
     try {
       const inputs = ["skadi Montrose", ...TYPED.slice(1)];
       const no = makeRepo();
       const refused = await vscode(no, daemonFor(no), { user: { command: APPLY, inputs, onApprove: () => undefined } });
-      assert.ok(refused.approvals[0].includes(`live lead scan. Market: ${todaysMarket()}, picked by weekday. A market typed in the command is ignored.`), refused.approvals[0]);
+      assert.ok(refused.approvals[0].includes(`live lead scan. Market: ${marketAt(todaysMarketIndex())}, picked by weekday. A market typed in the command is ignored.`), refused.approvals[0]);
       assert.equal(calls.length, 0);
 
       const yes = makeRepo();
-      const r = await vscode(yes, daemonFor(yes), { user: { command: APPLY, inputs } });
+      const market = todaysMarketIndex();
+      // The day changes while the box is open: the market that was shown still runs.
+      const onApprove = () => { Date.prototype.getDay = () => (market + 1) % 7; return "Approve"; };
+      const r = await vscode(yes, daemonFor(yes), { user: { command: APPLY, inputs, onApprove } });
       assert.deepEqual([r.dialogs, r.infos], [[], ["Auernyx: Ran skadiLeadScan."]]);
-      assert.deepEqual(calls, [{ market: new Date().getDay() % 7 }]);
+      assert.ok(r.approvals[0].includes(`Market: ${marketAt(market)},`));
+      assert.deepEqual(calls, [{ market }]);
     } finally {
+      Date.prototype.getDay = realGetDay;
       globalThis.fetch = realFetch;
     }
   });

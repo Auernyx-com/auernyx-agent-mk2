@@ -8,12 +8,12 @@ const MARKETS = [
 ];
 
 // The market a scan uses when none is given.
-function todaysMarketIndex(): number {
+export function todaysMarketIndex(): number {
     return new Date().getDay() % MARKETS.length;
 }
 
-export function todaysMarket(): string {
-    return MARKETS[todaysMarketIndex()];
+export function marketAt(index: number): string | undefined {
+    return MARKETS[index];
 }
 
 interface SkadiLeadScanInput {

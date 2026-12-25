@@ -14,8 +14,10 @@
   to be for another repo. Still nothing runs unless a read-only command is picked
   to run locally.
 - A typo with a daemon running says "Unroutable intent", as it does without one.
-- `capabilities/skadiLeadScan.ts`: the weekday market is exported so the approval
-  box and the scan use the same rule. The scan itself is unchanged.
+- The Skadi market is picked once and sent with the plan, so the market shown in
+  the approval box is the one scanned, even if the day changes in between.
+- `capabilities/mondayInfractionReview.ts`: a damaged infraction log is reported
+  as a failure. It used to read as "No open infractions. System is clear."
 - `docs/mk2-capabilities.md`: `fenerisPrep` and `baselinePost` are listed as
   read-only, matching `core/policy.ts`.
 - Tested against a stand-in for the `vscode` module, not in real VS Code.
