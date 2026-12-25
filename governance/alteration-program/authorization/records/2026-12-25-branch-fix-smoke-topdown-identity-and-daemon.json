@@ -1,0 +1,9 @@
+{
+  "governance_record": "2026-12-25-branch-fix-smoke-topdown-identity-and-daemon",
+  "authorization_logic": "Ghostwolf101 authorized via allowlist for branch fix/smoke-topdown-identity-and-daemon: fix: smoke-topdown can pass, and stops its own daemon (record committed by the author in the PR's first push, tools/open-pr.sh)",
+  "signature": "Ghostwolf101-2026-12-25-fix/smoke-topdown-identity-and-daemon",
+  "authorizedBy": "Ghostwolf101",
+  "authorizedAt": "2026-12-25",
+  "reason": "fix/smoke-topdown-identity-and-daemon: fix: smoke-topdown can pass, and stops its own daemon",
+  "branch": "fix/smoke-topdown-identity-and-daemon"
+}
