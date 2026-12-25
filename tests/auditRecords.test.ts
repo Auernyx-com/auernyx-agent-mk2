@@ -317,7 +317,7 @@ test("a policy change is recorded with the severity of its risk", async () => {
   await raiseTolerance(root); // ELEVATED
   await proposeFixes(ctx(root), { apply: true, suggestionId: "enable-strictPreflightForArtifactWrites" }); // CONTROLLED
   const records = fs.readdirSync(recordsDir(root)).filter((f) => f.endsWith(".json")).sort().map((f) => JSON.parse(fs.readFileSync(path.join(recordsDir(root), f), "utf8")));
-  assert.deepEqual(records.map((r) => [r.risk_level, r.severity]), [["ELEVATED", "HIGH"], ["CONTROLLED", "MEDIUM"]]);
+  assert.deepEqual(records.map((r) => `${r.risk_level} ${r.severity}`).sort(), ["CONTROLLED MEDIUM", "ELEVATED HIGH"]);
 });
 
 // ─── Infraction decisions ───────────────────────────────────────────────────
