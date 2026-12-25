@@ -1,5 +1,21 @@
 # Changelog
 
+## 2026-12-24 — A damaged infraction log no longer reads as "all clear"
+
+One damaged line in `.auernyx/feneris/infractions.ndjson` makes the whole log
+read as empty, so two places reported no infractions.
+
+- `capabilities/mondaySystemStatus.ts`: reports `ATTENTION_REQUIRED` with the
+  alert `INFRACTION_LOG_UNREADABLE` and says what is wrong. It used to say
+  "System is clear". The count is `null` (unknown), not 0.
+- `core/server.ts`: `/health` answers 503 with branch and leaf
+  `OUT_OF_TOLERANCE`. `/health/detail` gives the reason in
+  `branch.infraction_log_problem`, and both infraction counts are `null`. Plain
+  `/health` leaves the reason out because it needs no secret.
+- The log itself is not repaired, changed or deleted.
+- `docs/mk2-capabilities.md`: describes what `/health` and `/health/detail`
+  really return.
+
 ## 2026-12-24 — VS Code: clearer answers from the #235 review
 
 - `clients/vscode/extension.ts`: a failed governance self-test says the repo is
