@@ -1,0 +1,9 @@
+{
+  "governance_record": "2026-12-25-branch-fix-pr-gate-exact-commit",
+  "authorization_logic": "Ghostwolf101 authorized via allowlist for branch fix/pr-gate-exact-commit: fix: the PR gate judges the right commit, on a current approval (record committed by the author in the PR's first push, tools/open-pr.sh)",
+  "signature": "Ghostwolf101-2026-12-25-fix/pr-gate-exact-commit",
+  "authorizedBy": "Ghostwolf101",
+  "authorizedAt": "2026-12-25",
+  "reason": "fix/pr-gate-exact-commit: fix: the PR gate judges the right commit, on a current approval",
+  "branch": "fix/pr-gate-exact-commit"
+}
