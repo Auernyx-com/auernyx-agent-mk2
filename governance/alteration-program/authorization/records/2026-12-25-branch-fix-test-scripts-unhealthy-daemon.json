@@ -1,0 +1,9 @@
+{
+  "governance_record": "2026-12-25-branch-fix-test-scripts-unhealthy-daemon",
+  "authorization_logic": "Ghostwolf101 authorized via allowlist for branch fix/test-scripts-unhealthy-daemon: fix: test scripts accept a running daemon that needs attention (record committed by the author in the PR's first push, tools/open-pr.sh)",
+  "signature": "Ghostwolf101-2026-12-25-fix/test-scripts-unhealthy-daemon",
+  "authorizedBy": "Ghostwolf101",
+  "authorizedAt": "2026-12-25",
+  "reason": "fix/test-scripts-unhealthy-daemon: fix: test scripts accept a running daemon that needs attention",
+  "branch": "fix/test-scripts-unhealthy-daemon"
+}
