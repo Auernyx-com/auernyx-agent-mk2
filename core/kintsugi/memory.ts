@@ -4,7 +4,7 @@ import * as path from "path";
 import { createHash, randomUUID } from "crypto";
 import { REASONS_VERSION, type RefusalReasonCode } from "./reasons";
 import { loadConfig } from "../config";
-import { isLockHeld } from "../ledger";
+import { sleepSync, withFileLock } from "../fileLock";
 import { hasBeenSealed } from "../sealState";
 
 export type FailureType = "logic" | "data" | "execution" | "governance";
@@ -58,6 +58,13 @@ export type KintsugiRecord = MandatoryFailureRecord & {
 
     baseline_snapshot_path?: string;
     baseline_snapshot_hash?: string;
+
+    // Set on the record a person approved after records were lost or damaged. It
+    // starts a new chain and names exactly what was accepted.
+    accepted_problems?: string[];
+    // The accepted-loss record before this one, if any.
+    earlier_restart?: string;
+    chain_tip_was_missing?: true;
 };
 
 export type KintsugiRefusalRecord = MandatoryRefusalRecord & {
@@ -65,6 +72,8 @@ export type KintsugiRefusalRecord = MandatoryRefusalRecord & {
 
     prev_hash?: string;
     record_hash?: string;
+    // No chain tip said which record was the newest when this one was written.
+    chain_tip_was_missing?: true;
 
     normalized_error_code?: string;
     signature?: string;
@@ -336,15 +345,7 @@ export async function recordHumanApprovedPolicyChange(
     const afterHash = policyHash(params.after);
     const changeSet = diffPolicy(params.before, params.after);
 
-    writePolicySnapshotAndActivate(repoRoot, params.after, {
-        suggestionId: params.suggestionId,
-        reason: params.reason,
-        approvedBy,
-        riskLevel: params.riskLevel,
-        blastRadius: params.blastRadius,
-    }, params.inForce ?? params.before);
-
-    await recordFailure(repoRoot, {
+    const record: KintsugiRecord = {
         ...makeMfr({
             system: "kintsugi:policy",
             failure_type: "governance",
@@ -359,7 +360,7 @@ export async function recordHumanApprovedPolicyChange(
             authorized_by: approvedBy,
             notes: "Policy changes are recorded to prevent silent correction.",
         }),
-        severity: params.riskLevel === "CONTROLLED" ? "HIGH" : "MEDIUM",
+        severity: severityForRisk(params.riskLevel),
         normalized_error_code: "POLICY_CHANGE",
         signature: `governance::kintsugi:policy::Human-approved policy change::POLICY_CHANGE`,
         policy_before_hash: beforeHash,
@@ -369,7 +370,20 @@ export async function recordHumanApprovedPolicyChange(
         approval_timestamp: approvalTimestamp,
         risk_level: params.riskLevel,
         blast_radius: params.blastRadius,
-    });
+    };
+
+    // Recorded before it takes effect: no record, no change.
+    writePolicySnapshotAndActivate(repoRoot, params.after, {
+        suggestionId: params.suggestionId,
+        reason: params.reason,
+        approvedBy,
+        riskLevel: params.riskLevel,
+        blastRadius: params.blastRadius,
+    }, params.inForce ?? params.before, (activate) => appendRecord(repoRoot, record, activate));
+}
+
+export function severityForRisk(riskLevel: "CONTROLLED" | "ELEVATED" | "CRITICAL"): FailureSeverity {
+    return riskLevel === "CRITICAL" ? "CRITICAL" : riskLevel === "ELEVATED" ? "HIGH" : "MEDIUM";
 }
 
 export type KintsugiIntegrity = {
@@ -378,6 +392,9 @@ export type KintsugiIntegrity = {
     // Only the active policy file is wrong: governanceUnlock can repair that.
     activePolicyProblem?: string;
     okExceptActivePolicy: boolean;
+    // Lost or damaged records and snapshots. Restoring them from a backup clears
+    // it; without one, governanceUnlock can accept this exact list (hash).
+    recordProblems?: { list: string[]; hash: string };
 };
 
 export async function verifyKintsugiIntegrity(
@@ -390,42 +407,131 @@ export async function verifyKintsugiIntegrity(
         await ensurePolicyInitialized(repoRoot);
     }
 
-    const records = await readFailures(repoRoot);
-    const ledgerValidation = await validateLedgerChain(records);
-    const policyValidation = await validatePolicySnapshots(repoRoot, records);
+    const { problems, notes, records } = findRecordProblems(repoRoot);
     const activePolicyProblem = findActivePolicyProblem(repoRoot, records);
-    const okExceptActivePolicy = ledgerValidation.ok && policyValidation.ok;
+    const okExceptActivePolicy = problems.length === 0;
     return {
         ok: okExceptActivePolicy && !activePolicyProblem,
         okExceptActivePolicy,
         ...(activePolicyProblem ? { activePolicyProblem } : {}),
-        warnings: [...ledgerValidation.warnings, ...policyValidation.warnings, ...(activePolicyProblem ? [activePolicyProblem] : [])],
+        ...(problems.length ? { recordProblems: { list: problems, hash: problemsHash(problems) } } : {}),
+        warnings: [...problems, ...notes, ...(activePolicyProblem ? [activePolicyProblem] : [])],
     };
 }
 
+const problemsHash = (problems: string[]) => sha256Hex(stableStringify([...problems].sort()));
+
+// problems: what is wrong and nobody has accepted. notes: said, but not wrong.
+function findRecordProblems(repoRoot: string): { problems: string[]; notes: string[]; records: KintsugiLedgerRecord[] } {
+    const { records, problems: unreadable } = readRecords(repoRoot);
+    const chain = validateLedgerChain(records);
+    const found = [...unreadable, ...chainTipProblems(repoRoot, records), ...chain.warnings, ...validatePolicySnapshots(repoRoot, records)];
+
+    const losses = acceptedLosses(records);
+    const accepted = new Set(losses.flatMap((r) => r.accepted_problems ?? []));
+    const problems = found.filter((p) => !accepted.has(p));
+    return {
+        problems,
+        notes: [
+            ...chain.notes,
+            ...losses.map((r) => `Lost or damaged records accepted by the approver ${r.approved_by} on ${r.timestamp}: ${r.accepted_problems?.length} problem(s), see record ${r.failure_id}`),
+        ],
+        records,
+    };
+}
+
+// Records a person's typed acceptance of exactly the problems they were shown.
+// Nothing is deleted or repaired; the chain starts again at this record.
+export function acceptRecordLoss(repoRoot: string, expectedHash: string, reason: string): { accepted: string[] } {
+    const base = path.join(repoRoot, LEDGER_RECORDS_DIR);
+    fs.mkdirSync(base, { recursive: true });
+    return withRecordsLock(base, () => {
+        const { problems, records } = findRecordProblems(repoRoot);
+        if (!problems.length || problemsHash(problems) !== expectedHash) {
+            throw new Error("kintsugi_problems_changed: the list of lost or damaged records changed since it was shown; review it again");
+        }
+        const approvedBy = getApproverIdentity(repoRoot);
+        const earlier = newestAcceptedLoss(records);
+        writeRecord(base, {
+            ...makeMfr({
+                system: "kintsugi:ledger",
+                failure_type: "data",
+                trigger: "Human-accepted loss of Kintsugi records",
+                inputs_snapshot: expectedHash,
+                pre_state: "records_lost_or_damaged",
+                post_state: "chain_restarted",
+                recovery_action: "override",
+                authorized_by: approvedBy,
+                notes: reason,
+            }),
+            record_kind: "MFR",
+            severity: "CRITICAL",
+            normalized_error_code: "RECORD_LOSS_ACCEPTED",
+            approved_by: approvedBy,
+            approval_timestamp: new Date().toISOString(),
+            risk_level: "CRITICAL",
+            accepted_problems: problems,
+            ...(earlier ? { earlier_restart: String(earlier.record_hash) } : {}),
+        }, undefined);
+        return { accepted: problems };
+    });
+}
+
+function acceptedLosses(records: KintsugiLedgerRecord[]): KintsugiRecord[] {
+    return records.filter((r): r is KintsugiRecord => Array.isArray((r as KintsugiRecord).accepted_problems) && !r.prev_hash && recordIntact(r));
+}
+
+function newestAcceptedLoss(records: KintsugiLedgerRecord[]): KintsugiRecord | undefined {
+    const all = acceptedLosses(records);
+    const replaced = new Set(all.map((r) => r.earlier_restart));
+    return all.find((r) => !replaced.has(r.record_hash));
+}
+
+function recordIntact(rec: KintsugiLedgerRecord): boolean {
+    return rec.record_hash === sha256Hex(stableStringify({ ...rec, record_hash: undefined }));
+}
+
+function chainTipProblems(repoRoot: string, records: KintsugiLedgerRecord[]): string[] {
+    const tip = readChainTip(path.join(repoRoot, LEDGER_RECORDS_DIR));
+    const out = records
+        .filter((r) => r.chain_tip_was_missing)
+        .map((r) => `The chain tip was missing when record ${ledgerRecordId(r)} was written, so records before it may be lost`);
+    if (tip.state === "damaged") out.push("The Kintsugi chain tip file is damaged");
+    // One record without a tip can be a crash on the very first write.
+    if (tip.state === "missing" && records.length > 1) out.push("The Kintsugi chain tip file is missing");
+    if (tip.state === "ok" && !records.some((r) => r.record_hash === tip.hash)) {
+        out.push(`The newest Kintsugi record is missing or damaged: no record with hash ${tip.hash.slice(0, 8)}`);
+    }
+    return out;
+}
+
 export async function readFailures(repoRoot: string): Promise<KintsugiLedgerRecord[]> {
+    return readRecords(repoRoot).records;
+}
+
+// Append-only: damaged files are reported, never deleted or repaired here.
+function readRecords(repoRoot: string): { records: KintsugiLedgerRecord[]; problems: string[] } {
     const recordsDir = path.join(repoRoot, LEDGER_RECORDS_DIR);
-    // Combine existsSync with readdirSync error handling to avoid double filesystem check
     let files: string[];
     try {
         files = fs.readdirSync(recordsDir);
-    } catch {
-        return [];
+    } catch (e) {
+        const code = (e as NodeJS.ErrnoException).code;
+        return { records: [], problems: code === "ENOENT" ? [] : [`The Kintsugi records folder could not be read (${code})`] };
     }
-    
-    // Filter and sort in one pass
-    const jsonFiles = files.filter((f) => f.endsWith(".json")).sort();
 
-    const out: KintsugiLedgerRecord[] = [];
-    for (const file of jsonFiles) {
+    const records: KintsugiLedgerRecord[] = [];
+    const problems: string[] = [];
+    for (const file of files.filter((f) => f.endsWith(".json")).sort()) {
         try {
-            const raw = fs.readFileSync(path.join(recordsDir, file), { encoding: "utf8" });
-            out.push(JSON.parse(raw) as KintsugiLedgerRecord);
+            const record = JSON.parse(fs.readFileSync(path.join(recordsDir, file), { encoding: "utf8" }));
+            if (!record || typeof record !== "object" || Array.isArray(record)) throw new Error("not a record");
+            records.push(record as KintsugiLedgerRecord);
         } catch {
-            // Append-only: do not delete/repair here.
+            problems.push(`Kintsugi record is damaged or can't be read: ${file}`);
         }
     }
-    return out;
+    return { records, problems };
 }
 
 export async function getLastLedgerRecord(repoRoot: string): Promise<KintsugiLedgerRecord | undefined> {
@@ -481,48 +587,13 @@ export async function snapshotPolicyAndActivate(
 // Read-prev-then-write-new must be atomic, or two calls racing (e.g. a
 // daemon handling overlapping requests, each producing a refusal/failure
 // record) can both read the same tail record before either has written,
-// and both then write with the same prev_hash — forking the chain. Found
-// this concretely, not by inspection: 5 concurrent recordRefusal calls
-// produced 4 records all claiming prev_hash: undefined (i.e. all claiming
-// to be the chain's genesis), not just a two-way fork. core/ledger.ts
-// already solves exactly this with a lock file + bounded busy-wait; this
-// mirrors that proven pattern rather than inventing a new one.
-function withLedgerLock<T>(base: string, fn: () => T): T {
-    const lockPath = path.join(base, ".ledger.lock");
-    const deadline = Date.now() + 5000;
-    while (true) {
-        try {
-            const fd = fs.openSync(lockPath, "wx");
-            try {
-                return fn();
-            } finally {
-                try {
-                    fs.closeSync(fd);
-                } catch {
-                    // ignore
-                }
-                try {
-                    fs.unlinkSync(lockPath);
-                } catch {
-                    // ignore
-                }
-            }
-        } catch {
-            if (Date.now() > deadline) {
-                // Unlike core/ledger.ts's Ledger class (which returns a
-                // computed-but-unpersisted entry for optional telemetry),
-                // a Kintsugi record often gates governance behavior
-                // downstream (validateLedgerChain, HIL review). Failing
-                // loudly here is safer than silently writing a record that
-                // might fork the chain.
-                throw new Error("kintsugi_ledger_lock_timeout: could not acquire ledger lock within 5s");
-            }
-            const start = Date.now();
-            while (Date.now() - start < 15) {
-                // spin
-            }
-        }
-    }
+// and both then write with the same prev_hash — forking the chain. Unlike
+// core/ledger.ts, a timeout is thrown: a Kintsugi record often gates governance
+// behavior, so it must never be dropped with only a warning.
+function withRecordsLock<T>(base: string, fn: () => T): T {
+    return withFileLock(path.join(base, ".ledger.lock"), fn, {
+        timeoutMessage: "kintsugi_ledger_lock_timeout: could not acquire ledger lock",
+    });
 }
 
 // The lock above serializes writes correctly (verified directly: traced
@@ -547,55 +618,83 @@ function chainTipPath(base: string): string {
     return path.join(path.dirname(base), "chain-tip.json");
 }
 
-function readChainTip(base: string): string | undefined {
+type ChainTip = { state: "ok"; hash: string; pending?: string } | { state: "missing" | "damaged" };
+
+function readChainTip(base: string): ChainTip {
+    let raw: string;
     try {
-        const raw = fs.readFileSync(chainTipPath(base), "utf8");
-        const parsed = JSON.parse(raw) as { lastRecordHash?: string };
-        return typeof parsed.lastRecordHash === "string" ? parsed.lastRecordHash : undefined;
+        raw = fs.readFileSync(chainTipPath(base), "utf8");
+    } catch (e) {
+        return { state: (e as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : "damaged" };
+    }
+    try {
+        const { lastRecordHash, pending } = JSON.parse(raw) as { lastRecordHash?: unknown; pending?: unknown };
+        if (typeof lastRecordHash === "string") return { state: "ok", hash: lastRecordHash, ...(typeof pending === "string" ? { pending } : {}) };
     } catch {
-        return undefined;
+        // damaged
+    }
+    return { state: "damaged" };
+}
+
+// Complete before it counts: a crash mid-write must never leave a half-written
+// file behind to be read next time.
+function writeWhole(filePath: string, body: string): void {
+    const tmpPath = `${filePath}.tmp_${randomUUID()}`;
+    try {
+        fs.writeFileSync(tmpPath, body, "utf8");
+        fs.renameSync(tmpPath, filePath);
+    } catch (e) {
+        fs.rmSync(tmpPath, { force: true });
+        throw e;
     }
 }
 
-function writeChainTip(base: string, lastRecordHash: string): void {
-    // Atomic write-then-rename, same pattern already used for
-    // active.policy.json — a crash mid-write must never leave a corrupt or
-    // half-written tip file behind to be read next time. Written alongside
-    // the final path (both outside records/), not inside it, for the same
-    // reason as chainTipPath itself.
-    const tmpPath = path.join(path.dirname(base), `chain-tip.json.tmp_${randomUUID()}`);
-    fs.writeFileSync(tmpPath, JSON.stringify({ lastRecordHash }) + "\n", "utf8");
-    fs.renameSync(tmpPath, chainTipPath(base));
-}
-
-async function recordLedger(repoRoot: string, record: KintsugiLedgerRecord): Promise<KintsugiLedgerRecord> {
+// commit: what the record is about, done once it is saved. If that fails, the
+// record goes again.
+export function appendRecord(repoRoot: string, record: KintsugiLedgerRecord, commit?: () => void): KintsugiLedgerRecord {
     const base = path.join(repoRoot, LEDGER_RECORDS_DIR);
     fs.mkdirSync(base, { recursive: true });
 
-    return withLedgerLock(base, () => {
-        const prevHash = readChainTip(base) ?? ((getLastLedgerRecordSync(base) as any)?.record_hash as string | undefined);
-
-        const normalized = normalizeLedgerRecord(record);
-        const withChain: KintsugiLedgerRecord = {
-            ...(normalized as any),
-            prev_hash: prevHash,
-        };
-
-        const recordHash = sha256Hex(stableStringify({ ...(withChain as any), record_hash: undefined }));
-        (withChain as any).record_hash = recordHash;
-
-        const id = ledgerRecordId(withChain);
-        const fileName = `${fileTimestamp(String((withChain as any).timestamp))}_${id}.json`;
-        const filePath = path.join(base, fileName);
-
-        if (fs.existsSync(filePath)) {
-            throw new Error(`Ledger collision: ${fileName}`);
+    return withRecordsLock(base, () => {
+        const tip = readChainTip(base);
+        if (tip.state === "ok") {
+            // A crash after the record but before the tip moved: the record counts.
+            const landed = tip.pending !== undefined && readRecords(repoRoot).records.some((r) => r.record_hash === tip.pending);
+            return writeRecord(base, record, landed ? tip.pending : tip.hash, commit);
         }
-
-        fs.writeFileSync(filePath, stableStringify(withChain) + "\n", { encoding: "utf8", flag: "wx" });
-        writeChainTip(base, recordHash);
-        return withChain;
+        const last = getLastLedgerRecordSync(base)?.record_hash;
+        return writeRecord(base, last ? { ...record, chain_tip_was_missing: true } : record, last, commit);
     });
+}
+
+// Call with the records lock held.
+function writeRecord(base: string, record: KintsugiLedgerRecord, prevHash: string | undefined, commit?: () => void): KintsugiLedgerRecord {
+    const withChain = { ...normalizeLedgerRecord(record), prev_hash: prevHash, record_hash: undefined } as KintsugiLedgerRecord;
+    const recordHash = sha256Hex(stableStringify(withChain));
+    withChain.record_hash = recordHash;
+
+    const fileName = `${fileTimestamp(withChain.timestamp)}_${ledgerRecordId(withChain)}.json`;
+    const filePath = path.join(base, fileName);
+    if (fs.existsSync(filePath)) throw new Error(`Ledger collision: ${fileName}`);
+
+    const tipPath = chainTipPath(base);
+    if (prevHash) writeWhole(tipPath, JSON.stringify({ lastRecordHash: prevHash, pending: recordHash }) + "\n");
+    writeWhole(filePath, stableStringify(withChain) + "\n");
+    try {
+        writeWhole(tipPath, JSON.stringify({ lastRecordHash: recordHash }) + "\n");
+        commit?.();
+    } catch (e) {
+        // The caller is told it failed, so it must not count.
+        fs.rmSync(filePath, { force: true });
+        if (prevHash) writeWhole(tipPath, JSON.stringify({ lastRecordHash: prevHash }) + "\n");
+        else fs.rmSync(tipPath, { force: true });
+        throw e;
+    }
+    return withChain;
+}
+
+async function recordLedger(repoRoot: string, record: KintsugiLedgerRecord): Promise<KintsugiLedgerRecord> {
+    return appendRecord(repoRoot, record);
 }
 
 // Synchronous twin of getLastLedgerRecord, used only inside the lock above —
@@ -738,75 +837,13 @@ function nextSnapshotTime(repoRoot: string): Date {
 }
 
 // One policy change at a time: a second process in between would leave the active
-// file and the newest snapshot disagreeing. Held for milliseconds, so a lock
-// older than 10 seconds was left by a crash and is taken over.
+// file and the newest snapshot disagreeing.
 function withPolicyLock<T>(repoRoot: string, fn: () => T): T {
     const lockPath = path.join(repoRoot, POLICY_DIR, ".policy.lock");
-    const token = randomUUID();
     fs.mkdirSync(path.dirname(lockPath), { recursive: true });
-    const deadline = Date.now() + 15_000;
-    while (!createLock(lockPath, token)) {
-        if (isStale(lockPath)) {
-            // Only whoever holds the takeover file may remove a stale lock, and it
-            // looks again first: the lock may be someone's fresh one by now.
-            const takeover = `${lockPath}.takeover`;
-            if (createLock(takeover, token)) {
-                if (isStale(lockPath)) removeQuietly(lockPath);
-                removeQuietly(takeover);
-                continue;
-            }
-            if (isStale(takeover)) removeQuietly(takeover); // a crash during a takeover
-        }
-        if (Date.now() > deadline) {
-            throw new Error(`kintsugi_policy_lock_timeout: another process is changing the policy. If none is running, delete ${lockPath}*`);
-        }
-        sleepSync(15);
-    }
-    try {
-        return fn();
-    } finally {
-        // Never fails a change that is already in place; a leftover goes stale.
-        if (readQuietly(lockPath) === token) removeQuietly(lockPath);
-    }
-}
-
-// False if someone else has it. Any other error is thrown at once.
-function createLock(p: string, token: string): boolean {
-    try {
-        fs.writeFileSync(p, token, { flag: "wx" });
-        return true;
-    } catch (e) {
-        if (isLockHeld(e)) return false;
-        throw e;
-    }
-}
-
-function isStale(p: string): boolean {
-    try {
-        return Math.abs(Date.now() - fs.statSync(p).mtimeMs) > 10_000;
-    } catch {
-        return false;
-    }
-}
-
-function readQuietly(p: string): string | undefined {
-    try {
-        return fs.readFileSync(p, "utf8");
-    } catch {
-        return undefined;
-    }
-}
-
-function removeQuietly(p: string): void {
-    try {
-        fs.rmSync(p, { force: true });
-    } catch {
-        // ignore
-    }
-}
-
-function sleepSync(ms: number): void {
-    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+    return withFileLock(lockPath, fn, {
+        timeoutMessage: `kintsugi_policy_lock_timeout: another process is changing the policy. If none is running, delete ${lockPath}*`,
+    });
 }
 
 // replaces: the policy the caller started from. If another process changed it in
@@ -815,13 +852,14 @@ function writePolicySnapshotAndActivate(
     repoRoot: string,
     policy: KintsugiPolicy,
     meta: Parameters<typeof writePolicyFiles>[2],
-    replaces: KintsugiPolicy
+    replaces: KintsugiPolicy,
+    record?: (activate: () => void) => void
 ): ReturnType<typeof writePolicyFiles> {
     return withPolicyLock(repoRoot, () => {
         if (policyHash(getKintsugiPolicy(repoRoot)) !== policyHash(replaces)) {
             throw new Error("kintsugi_policy_changed: another process changed the policy meanwhile; nothing was changed here, try again");
         }
-        return writePolicyFiles(repoRoot, policy, meta);
+        return writePolicyFiles(repoRoot, policy, meta, record);
     });
 }
 
@@ -834,7 +872,9 @@ function writePolicyFiles(
         approvedBy: string;
         riskLevel: "CONTROLLED" | "ELEVATED" | "CRITICAL";
         blastRadius: string[];
-    }
+    },
+    // Saves the record of this change, then calls activate.
+    record: (activate: () => void) => void = (activate) => activate()
 ): { snapshotPath: string; hash: string } {
     const base = path.join(repoRoot, POLICY_DIR);
     const historyDir = path.join(repoRoot, POLICY_HISTORY_DIR);
@@ -858,6 +898,7 @@ function writePolicyFiles(
 
     // Both files are complete before either counts, and the history snapshot goes
     // again if the active file can't be replaced: the two must always agree.
+    // A crash in between reads as closed, and governanceUnlock repairs it.
     const activePath = path.join(repoRoot, ACTIVE_POLICY_FILE);
     const snapshotTmp = `${snapshotPath}.tmp`;
     const activeTmp = path.join(base, `active.policy.json.tmp_${randomUUID()}`);
@@ -865,7 +906,7 @@ function writePolicyFiles(
         fs.writeFileSync(snapshotTmp, stableStringify(snapshotPayload) + "\n", { encoding: "utf8", flag: "wx" });
         fs.writeFileSync(activeTmp, stableStringify(policy) + "\n", { encoding: "utf8" });
         fs.renameSync(snapshotTmp, snapshotPath);
-        fs.renameSync(activeTmp, activePath);
+        record(() => fs.renameSync(activeTmp, activePath));
     } catch (e) {
         for (const f of [snapshotTmp, activeTmp, snapshotPath]) fs.rmSync(f, { force: true });
         throw e;
@@ -887,15 +928,34 @@ function writePolicyFiles(
 // this function still reported as failed, with prev_hash "mismatches" that
 // weren't real. Fixed by validating true chain shape (via the prev_hash/
 // record_hash links themselves) rather than trusting listing order.
-async function validateLedgerChain(records: KintsugiLedgerRecord[]): Promise<{ ok: boolean; warnings: string[] }> {
+function validateLedgerChain(records: KintsugiLedgerRecord[]): { warnings: string[]; notes: string[] } {
+    // Since an accepted loss, the chain starts at that record. What came before is
+    // checked on its own, so its problems read the same as when they were accepted.
+    const restart = newestAcceptedLoss(records);
+    if (!restart) return validateSegment(records);
+    const live = new Set(segmentFrom(records, restart));
+    const earlier = validateLedgerChain(records.filter((r) => !live.has(r)));
+    const now = validateSegment([...live]);
+    return { warnings: [...earlier.warnings, ...now.warnings], notes: [...earlier.notes, ...now.notes] };
+}
+
+// Every record that follows from start through prev_hash, start included.
+function segmentFrom(records: KintsugiLedgerRecord[], start: KintsugiLedgerRecord): KintsugiLedgerRecord[] {
+    const children = new Map<string, KintsugiLedgerRecord[]>();
+    for (const r of records) if (r.prev_hash) children.set(r.prev_hash, [...(children.get(r.prev_hash) ?? []), r]);
+    const out = new Set([start]);
+    for (const r of out) for (const child of children.get(String(r.record_hash)) ?? []) out.add(child);
+    return [...out];
+}
+
+function validateSegment(records: KintsugiLedgerRecord[]): { warnings: string[]; notes: string[] } {
     const warnings: string[] = [];
-    let clockNotes = 0;
-    if (!records.length) return { ok: true, warnings };
+    const notes: string[] = [];
+    if (!records.length) return { warnings, notes };
 
     const byHash = new Map<string, KintsugiLedgerRecord>();
     for (const rec of records) {
-        const computedHash = sha256Hex(stableStringify({ ...rec, record_hash: undefined }));
-        if ((rec as any).record_hash !== computedHash) {
+        if (!recordIntact(rec)) {
             warnings.push(`Ledger hash mismatch for ${ledgerRecordId(rec)}`);
         }
         const t = Date.parse((rec as any).timestamp);
@@ -944,8 +1004,7 @@ async function validateLedgerChain(records: KintsugiLedgerRecord[]): Promise<{ o
             if (prevTime !== undefined && Number.isFinite(t) && t < prevTime) {
                 // The hash links prove the order; the clock was set back, or two
                 // processes wrote at once. Said, but not a broken chain.
-                clockNotes++;
-                warnings.push(`Timestamp out of order at ${ledgerRecordId(current)}`);
+                notes.push(`Timestamp out of order at ${ledgerRecordId(current)}`);
             }
             if (Number.isFinite(t)) prevTime = t;
             const children = childrenByPrevHash.get(String((current as any).record_hash ?? ""));
@@ -956,33 +1015,41 @@ async function validateLedgerChain(records: KintsugiLedgerRecord[]): Promise<{ o
         }
     }
 
-    return { ok: warnings.length === clockNotes, warnings };
+    return { warnings, notes };
 }
 
-async function validatePolicySnapshots(
-    repoRoot: string,
-    records: KintsugiLedgerRecord[]
-): Promise<{ ok: boolean; warnings: string[] }> {
+function validatePolicySnapshots(repoRoot: string, records: KintsugiLedgerRecord[]): string[] {
     const warnings: string[] = [];
 
     const historyDir = path.join(repoRoot, POLICY_HISTORY_DIR);
     const snapshotHashes = new Map<string, string>();
-    
+    const recorded = new Set(records.filter(isPolicyChange).map((r) => r.policy_after_hash));
+    // Older policies can lack a setting that was added later: that is no change.
+    const full = (policy: KintsugiPolicy) => policyHash({ ...DEFAULT_POLICY, ...policy });
+    let previous = full(DEFAULT_POLICY);
+
     // Optimize: avoid existsSync, just try to read and catch error
     try {
         const files = fs.readdirSync(historyDir);
         const policyFiles = files.filter((f) => f.endsWith(".policy.json")).sort();
         
         for (const file of policyFiles) {
-            const full = path.join(historyDir, file);
+            const snapshotFile = path.join(historyDir, file);
             try {
-                const payload = JSON.parse(fs.readFileSync(full, { encoding: "utf8" })) as any;
+                const payload = JSON.parse(fs.readFileSync(snapshotFile, { encoding: "utf8" })) as any;
                 const computed = policyHash(payload.policy as KintsugiPolicy);
                 const declared = String(payload.policy_hash ?? "");
                 if (declared && declared !== computed) {
                     warnings.push(`Policy snapshot hash mismatch: ${file}`);
                 }
                 if (declared) snapshotHashes.set(declared, file);
+
+                // Only an approved change makes the policy differ from the one before.
+                const now = full(payload.policy);
+                if (now !== previous && !recorded.has(computed) && !recorded.has(now)) {
+                    warnings.push(`Policy change without a record: ${file}`);
+                }
+                previous = now;
             } catch {
                 warnings.push(`Failed to parse policy snapshot: ${file}`);
             }
@@ -1007,7 +1074,7 @@ async function validatePolicySnapshots(
         }
     }
 
-    return { ok: warnings.length === 0, warnings };
+    return warnings;
 }
 
 function isPolicyChange(r: KintsugiLedgerRecord): r is KintsugiRecord {
@@ -1018,14 +1085,18 @@ function isPolicyChange(r: KintsugiLedgerRecord): r is KintsugiRecord {
 // The newest approved policy change, following the record chain and not the file
 // names, which can tie within a millisecond.
 function lastPolicyChange(records: KintsugiLedgerRecord[]): KintsugiRecord | undefined {
-    const next = new Map(records.map((r) => [String((r as any).prev_hash ?? ""), r]));
+    const restart = newestAcceptedLoss(records);
+    const live = restart ? segmentFrom(records, restart) : records;
+    const next = new Map(live.map((r) => [r.prev_hash ?? "", r]));
     let last: KintsugiRecord | undefined;
     let current = next.get("");
-    for (let i = 0; current && i < records.length; i++) {
+    for (let i = 0; current && i < live.length; i++) {
         if (isPolicyChange(current)) last = current;
-        current = next.get(String((current as any).record_hash ?? "-"));
+        current = next.get(current.record_hash ?? "-");
     }
-    return last;
+    if (last || !restart) return last;
+    const inLive = new Set(live);
+    return lastPolicyChange(records.filter((r) => !inLive.has(r)));
 }
 
 function findActivePolicyProblem(repoRoot: string, records: KintsugiLedgerRecord[]): string | undefined {

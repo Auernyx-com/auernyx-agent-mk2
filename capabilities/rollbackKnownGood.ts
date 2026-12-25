@@ -1,6 +1,6 @@
 import type { RouterContext } from "../core/router";
 import { beforeAnyChange, policyChangeRefused, preflight, GovernanceRefusalError } from "../core/governanceRefusal";
-import { getApproverIdentity, getKintsugiPolicy, ledgerHasRecordHash, makeMfr, makeSnapshotHash, policyHash, recordFailure, recordHumanApprovedPolicyChange, verifyKintsugiIntegrity } from "../core/kintsugi/memory";
+import { getApproverIdentity, getKintsugiPolicy, ledgerHasRecordHash, makeMfr, makeSnapshotHash, policyHash, recordFailure, recordHumanApprovedPolicyChange, severityForRisk, verifyKintsugiIntegrity } from "../core/kintsugi/memory";
 import { listKnownGoodSnapshotsWithPaths, type KnownGoodSnapshotEntry } from "../core/kintsugi/knownGood";
 import { restoreKnownGood } from "../core/knownGood";
 import * as fs from "fs";
@@ -179,7 +179,7 @@ export async function rollbackKnownGood(ctx: RouterContext, input?: unknown): Pr
                 authorized_by: getApproverIdentity(ctx.repoRoot),
                 notes: "Rollback executed under Kintsugi policy.",
             }),
-            severity: riskLevel === "CONTROLLED" ? "HIGH" : "MEDIUM",
+            severity: severityForRisk(riskLevel),
             normalized_error_code: "ROLLBACK_APPLIED",
         });
 

@@ -153,6 +153,8 @@ export function formatInfractionForHuman(infraction: FenerisInfraction, repoRoot
 
 export type DispositionDecision = Exclude<FenerisInfractionStatus, "open">;
 
+export const DISPOSITION_DECISIONS: DispositionDecision[] = ["confirmed", "closed", "false_positive", "waived"];
+
 export interface HilDispositionRecord {
     schema: "aesir.governance.disposition.v1";
     disposition_id: string;
@@ -172,6 +174,19 @@ function dispositionStorePath(repoRoot: string): string {
     return path.join(dispositionDir(repoRoot), "dispositions.ndjson");
 }
 
+function dispositionHash(d: Pick<HilDispositionRecord, "infraction_id" | "decision" | "rationale" | "assessed_by" | "assessed_at">): string {
+    const { infraction_id, decision, rationale, assessed_by, assessed_at } = d;
+    return sha256Hex(JSON.stringify({ infraction_id, decision, rationale, assessed_by, assessed_at }));
+}
+
+// Only a complete decision whose checksum still matches may close an infraction.
+function isIntactDisposition(entry: any): entry is HilDispositionRecord {
+    return entry?.schema === "aesir.governance.disposition.v1"
+        && [entry.infraction_id, entry.rationale, entry.assessed_by, entry.assessed_at].every((v) => typeof v === "string" && v)
+        && DISPOSITION_DECISIONS.includes(entry.decision)
+        && entry.sha256 === dispositionHash(entry);
+}
+
 export function recordHilDisposition(
     repoRoot: string,
     params: {
@@ -185,14 +200,6 @@ export function recordHilDisposition(
     const idSeed = `${params.infraction_id}:${now}`;
     const disposition_id = `monday-disposition-${sha256Hex(idSeed).slice(0, 16)}`;
 
-    const contentForHash = {
-        infraction_id: params.infraction_id,
-        decision: params.decision,
-        rationale: params.rationale,
-        assessed_by: params.assessed_by,
-        assessed_at: now
-    };
-
     const record: HilDispositionRecord = {
         schema: "aesir.governance.disposition.v1",
         disposition_id,
@@ -201,7 +208,7 @@ export function recordHilDisposition(
         rationale: params.rationale,
         assessed_by: params.assessed_by,
         assessed_at: now,
-        sha256: sha256Hex(JSON.stringify(contentForHash))
+        sha256: dispositionHash({ ...params, assessed_at: now })
     };
 
     const dir = dispositionDir(repoRoot);
@@ -236,13 +243,13 @@ function loadDispositions(repoRoot: string): { records: HilDispositionRecord[]; 
         if (!line) return;
         try {
             const entry = JSON.parse(line);
-            if (typeof entry?.infraction_id === "string") return void records.push(entry);
+            if (isIntactDisposition(entry)) return void records.push(entry);
         } catch {
             // counted below
         }
         damaged.push(i + 1);
     });
-    return { records, ...(damaged.length ? { problem: `The infraction decision log is damaged at line ${damaged.join(", ")} (${p}). Decisions on those lines don't count.` } : {}) };
+    return { records, ...(damaged.length ? { problem: `The infraction decision log is damaged or edited at line ${damaged.join(", ")} (${p}). Decisions on those lines don't count.` } : {}) };
 }
 
 // ─── Reconciled open infractions ──────────────────────────────────────────────

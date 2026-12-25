@@ -65,6 +65,7 @@ Important: `.auernyx/kintsugi/` is a protected path. Governed mutations must ref
 - Includes:
   - Mk2 ledger integrity check summary (`logs/ledger.ndjson`).
   - Kintsugi integrity + active policy summary (`.auernyx/kintsugi/*`).
+  - Provenance audit log check (`.auernyx/provenance/audit.ndjson`).
   - Count of recorded Known Good Snapshots (both).
 
 ### 7) proposeFixes
@@ -87,6 +88,8 @@ Important: `.auernyx/kintsugi/` is a protected path. Governed mutations must ref
 ### 9) governanceUnlock
 - Purpose: Clear governance lock only if integrity checks pass. Also the one way out of Kintsugi `FAILED_CLOSED`.
 - Repairs the active Kintsugi policy when it is damaged, missing, or not the last recorded one (typed APPLY): the last recorded policy goes back at `WITHIN_TOLERANCE`.
+- Lost or damaged Kintsugi records (`KINTSUGI_RECORDS_LOST`): lists them with `confirm.acceptLoss`. Put the files back from a backup, or send `{ "acceptLoss": "<that hash>" }` with typed APPLY (CLI: `governance unlock --accept-loss <hash>`). That writes a `RECORD_LOSS_ACCEPTED` record naming exactly what was accepted, starts a new chain there, deletes nothing, and puts the policy at `WITHIN_TOLERANCE`. New damage is noticed again.
+- A lost audit ledger is recorded (`ledger.restarted`) before the checks run.
 - Writes:
   - `logs/governance.lock.json`
   - Kintsugi evidence records from the re-run self-test checks (tripwire MRR, Ghost MFR)

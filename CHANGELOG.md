@@ -1,5 +1,45 @@
 # Changelog
 
+## 2026-12-25 — Missing, cut or damaged audit records are noticed
+
+**After updating:** a sealed install whose `logs/ledger.ndjson` is missing is locked
+until you run `governanceUnlock`. Kintsugi records that are damaged or missing now fail
+the self-test, also when that happened before this update.
+
+- **Audit ledger deleted or replaced:** a sealed install locks (`governance_locked`).
+  Sealing starts the ledger, and a new one begins with `ledger.restarted`. A running
+  daemon also notices when another process already made a new file.
+- **One place writes runs to the ledger:** every run and refusal, from the CLI, VS Code,
+  `/ui`, `/run` and `/step`, is a `lifecycle.run` or `lifecycle.refused` entry with its
+  receipt. They replace `daemon.run`, `daemon.refusal` and `cli.intent`; `/step` used to
+  write nothing. If the entry can't be saved, the reply says so (`ledgerProblem`).
+- **Locks left by a crash** are taken over after 10 seconds, for the audit ledger and the
+  Kintsugi records too. They used to drop every later entry, or fail every later change.
+  A real error, such as a full disk, is reported at once.
+- **Kintsugi records:** a deleted, damaged or cut-off record, a missing chain tip, and a
+  policy change without a record all fail the integrity check.
+- **A way out when there is no backup:** `governanceUnlock` lists what is lost and gives a
+  hash. `governance unlock --accept-loss <hash>` with typed `APPLY` accepts exactly that
+  list. The loss stays on record, nothing is deleted, and the policy goes to
+  `WITHIN_TOLERANCE`.
+- **Policy changes** are recorded before they take effect: no record, no change. Their
+  severity was upside down (the lowest risk was recorded as `HIGH`); older records keep
+  what they say.
+- **Infraction decisions** count only when complete and matching their checksum. The
+  infraction stays open otherwise, and `/health` and the review say why.
+- **`npm run verify:receipts`** also fails on missing receipts, on none at all, and on old
+  receipts without a version unless `config/legacy-receipts.json` lists them. It compares
+  the receipts with the runs named in the audit ledger.
+- **Feneris** checks every receipt instead of the newest 5, and reports each broken one once.
+- **Provenance audit log:** entries are chained by hash, and the first one covers the older
+  lines. `memory` and `/health` report damage or a failed write. It never blocks recovery.
+- **`baselinePre`** saves the approver whose identity was checked. A name in the input is
+  kept as `unverifiedCreatedBy`.
+- The same object used twice in one record no longer fails as `circular_json`.
+
+These checks use plain hashes without a key. They catch damage and simple edits, not
+someone with file access who also recalculates the hashes.
+
 ## 2026-12-25 — Damaged, deleted or edited safety files read as closed
 
 **After updating a sealed install that has no `logs/governance.lock.json`, it is

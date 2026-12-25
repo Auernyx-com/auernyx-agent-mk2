@@ -11,6 +11,8 @@ import {
     createMondayProvider,
     formatInfractionForHuman,
     recordHilDisposition,
+    dispositionLogProblem,
+    DISPOSITION_DECISIONS,
     readDispositions,
     getTrulyOpenInfractions,
     type DispositionDecision,
@@ -26,8 +28,6 @@ interface DispositionInput {
 interface MondayInfractionReviewInput {
     dispositions?: DispositionInput[];
 }
-
-const VALID_DECISIONS: DispositionDecision[] = ["confirmed", "closed", "false_positive", "waived"];
 
 export async function mondayInfractionReview(ctx: RouterContext, input?: unknown): Promise<unknown> {
     const cfg = loadConfig(ctx.repoRoot);
@@ -51,6 +51,7 @@ export async function mondayInfractionReview(ctx: RouterContext, input?: unknown
     // Reconciled against recorded dispositions, not the raw Feneris feed — a
     // properly-dispositioned infraction must not keep coming back for review.
     const openInfractions = getTrulyOpenInfractions(ctx.repoRoot);
+    const decisionProblem = dispositionLogProblem(ctx.repoRoot);
 
     if (openInfractions.length === 0) {
         return {
@@ -69,6 +70,7 @@ export async function mondayInfractionReview(ctx: RouterContext, input?: unknown
             monday: persona.member,
             status: "awaiting_disposition",
             open_count: openInfractions.length,
+            ...(decisionProblem ? { decision_log_problem: decisionProblem } : {}),
             infractions: openInfractions.map(inf => ({
                 infraction_id: inf.infraction_id,
                 rule_id: inf.rule_id,
@@ -98,7 +100,7 @@ export async function mondayInfractionReview(ctx: RouterContext, input?: unknown
             invalid.push("entry missing infraction_id");
             continue;
         }
-        if (!VALID_DECISIONS.includes(d.decision)) {
+        if (!DISPOSITION_DECISIONS.includes(d.decision)) {
             invalid.push(`${d.infraction_id}: invalid decision "${d.decision}"`);
             continue;
         }

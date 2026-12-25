@@ -1,6 +1,7 @@
 import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
+import { auditLedgerLost } from "./sealState";
 
 export type LedgerIntegrityResult = {
     ok: boolean;
@@ -63,6 +64,10 @@ export function verifyLedgerIntegrity(repoRoot: string, options?: { maxEntries?:
 
     const warnings: string[] = [];
     const lines = readLinesSafe(ledgerPath);
+    if (lines.length === 0 && auditLedgerLost(repoRoot)) {
+        warnings.push("The audit ledger is missing on a sealed install.");
+        return { ok: false, warnings, checkedEntries: 0, truncated: false };
+    }
     const truncated = lines.length > maxEntries;
     const slice = truncated ? lines.slice(lines.length - maxEntries) : lines;
     if (truncated) {

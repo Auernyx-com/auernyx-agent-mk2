@@ -1,11 +1,14 @@
 import type { RouterContext } from "../core/router";
 import { verifyLedgerIntegrity } from "../core/integrity";
+import { recordLostLedger } from "../core/ledger";
 import { appendInfraction, checkKintsugiPolicy } from "../core/feneris";
 import { readGovernanceLock, writeGovernanceLock } from "../core/governanceLock";
 import { runSelfTestChecks } from "../core/selfTestChecks";
-import { isRiskToleranceFailClosed, lastRecordedPolicy, policyHash, readKintsugiPolicy, recordHumanApprovedPolicyChange, verifyKintsugiIntegrity } from "../core/kintsugi/memory";
+import { acceptRecordLoss, isRiskToleranceFailClosed, lastRecordedPolicy, policyHash, readKintsugiPolicy, recordHumanApprovedPolicyChange, verifyKintsugiIntegrity } from "../core/kintsugi/memory";
 
-export async function governanceUnlock(ctx: RouterContext, _input?: unknown): Promise<unknown> {
+export async function governanceUnlock(ctx: RouterContext, input?: unknown): Promise<unknown> {
+    // A lost audit ledger is recorded first; that turns the lock on.
+    recordLostLedger(ctx);
     const current = readGovernanceLock(ctx.repoRoot);
 
     // governanceUnlock is also the one way out of Kintsugi FAILED_CLOSED
@@ -18,11 +21,15 @@ export async function governanceUnlock(ctx: RouterContext, _input?: unknown): Pr
     // An active policy that is damaged, missing, or not the last approved one
     // would fail the self-test checks below for good, so unlock also repairs it:
     // the last recorded policy goes back, at WITHIN_TOLERANCE.
-    const policyProblem = problem?.detail
-        ?? (await verifyKintsugiIntegrity(ctx.repoRoot, { initializePolicy: false })).activePolicyProblem;
-    const replacePolicy = failClosed || policyProblem !== undefined;
+    const kintsugi = await verifyKintsugiIntegrity(ctx.repoRoot, { initializePolicy: false });
+    const policyProblem = problem?.detail ?? kintsugi.activePolicyProblem;
+    const lost = kintsugi.recordProblems;
+    const acceptLoss = String((input as { acceptLoss?: unknown } | undefined)?.acceptLoss ?? "").trim();
+    // Accepting a loss also puts the last recorded policy back at WITHIN_TOLERANCE:
+    // with records gone, nobody can show that a looser one was approved.
+    const replacePolicy = failClosed || policyProblem !== undefined || (lost !== undefined && acceptLoss !== "");
 
-    if (!current.locked && !replacePolicy) return { ok: true, alreadyUnlocked: true };
+    if (!current.locked && !replacePolicy && !lost) return { ok: true, alreadyUnlocked: true };
 
     // Leaving FAILED_CLOSED loosens the Kintsugi policy, so it needs typed
     // APPLY like every other loosening change, on top of the router's
@@ -57,6 +64,26 @@ export async function governanceUnlock(ctx: RouterContext, _input?: unknown): Pr
             whatWouldBeRequired: "Ledger integrity must validate (hash chain)",
             warnings: integrity.warnings,
         };
+    }
+
+    // Lost or damaged Kintsugi records never come back without a backup, so the
+    // approver can accept exactly the list they were shown (Justin, 2026-12-25).
+    if (lost) {
+        if (acceptLoss !== lost.hash) {
+            ctx.ledger?.append(ctx.sessionId, "governance.unlock.refused", { reason: "KINTSUGI_RECORDS_LOST", problems: lost.list });
+            return {
+                ok: false,
+                error: "KINTSUGI_RECORDS_LOST",
+                problems: lost.list,
+                confirm: { acceptLoss: lost.hash },
+                whatWouldBeRequired: "Put the lost or damaged Kintsugi files back from a backup. Without one, accept exactly this list: " +
+                    `run governanceUnlock with { acceptLoss: <confirm.acceptLoss> } and typed APPLY (CLI: governance unlock --accept-loss ${lost.hash}). ` +
+                    "The loss stays on record, nothing is deleted, and the policy goes to WITHIN_TOLERANCE" +
+                    (acceptLoss ? ". The hash given does not match this list: it changed since it was shown" : ""),
+            };
+        }
+        const { accepted } = acceptRecordLoss(ctx.repoRoot, acceptLoss, String(ctx.approval?.reason ?? ""));
+        ctx.ledger?.append(ctx.sessionId, "governance.unlock.loss_accepted", { accepted });
     }
 
     // 2026-11-27: the lock used to clear on the audit-ledger check above

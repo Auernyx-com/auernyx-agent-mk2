@@ -44,7 +44,7 @@ import * as fs from "fs";
 import * as path from "path";
 import { getKintsugiPolicy, isRiskToleranceFailClosed, policyHash, readKintsugiPolicy, verifyKintsugiIntegrity } from "./kintsugi/memory";
 import { runLifecycle } from "./runLifecycle";
-import { ensureGenesisRecord, verifyProvenance, activateJudgment, clearJudgment, appendProvenanceAudit, judgmentInForce, recordSealedCopyIfMissing } from "./provenance";
+import { checkProvenanceAudit, ensureGenesisRecord, verifyProvenance, activateJudgment, clearJudgment, appendProvenanceAudit, judgmentInForce, recordSealedCopyIfMissing } from "./provenance";
 import { configuredDaemonSecret, loadOrCreateDaemonSecret } from "./daemonSecret";
 import { checkRequestSource } from "./requestSource";
 import { readGovernanceLock } from "./governanceLock";
@@ -200,6 +200,8 @@ export interface DaemonRunResponse {
     result?: unknown;
     error?: string;
     hints?: unknown;
+    // The run happened but its audit ledger entry could not be saved.
+    ledgerProblem?: string;
 }
 
 function normalizeIntent(raw: string): string {
@@ -854,7 +856,8 @@ function writeInternalError(res: http.ServerResponse, core: AuernyxCore, route: 
     // eslint-disable-next-line no-console
     console.error(`[daemon] ${route} failed, ref=${errorId}: ${msg}`);
     try {
-        core.ledger.append(core.sessionId, "daemon.error", { errorId, route, error: msg });
+        const entry = core.ledger.append(core.sessionId, "daemon.error", { errorId, route, error: msg });
+        if (entry.persisted === false) throw new Error("the entry was not saved");
     } catch (ledgerErr) {
         // Callers are already inside a catch block: throwing here would be an
         // unhandled rejection, which stops the daemon.
@@ -967,7 +970,7 @@ interface TreeHealth {
     detail: {
         root: { judgment_active: boolean };
         trunk: { locked: boolean; reason?: string; risk_tolerance: unknown; policy_problem?: string };
-        branch: { critical_error_infractions: number | null; infraction_log_problem?: string; decision_log_problem?: string; kintsugi_ok: boolean; modules: ModuleHealthEntry[]; module_registry_problem?: string };
+        branch: { critical_error_infractions: number | null; infraction_log_problem?: string; decision_log_problem?: string; provenance_log_problem?: string; kintsugi_ok: boolean; modules: ModuleHealthEntry[]; module_registry_problem?: string };
         leaf: { warn_info_infractions: number | null };
     };
 }
@@ -979,6 +982,7 @@ async function computeTreeHealth(repoRoot: string): Promise<TreeHealth> {
     // A damaged log reads as empty. Both counts are then unknown (null), not 0.
     const logProblem = infractionLogProblem(repoRoot);
     const decisionProblem = dispositionLogProblem(repoRoot);
+    const provenanceLogProblem = checkProvenanceAudit(repoRoot).problem;
     const kintsugi = await verifyKintsugiIntegrity(repoRoot, { initializePolicy: false });
 
     // FAILED_CLOSED refuses the same commands as the lock, so the trunk shows both.
@@ -1001,12 +1005,12 @@ async function computeTreeHealth(repoRoot: string): Promise<TreeHealth> {
     return {
         root:   judgment                  ? "OUT_OF_TOLERANCE" : "WITHIN_TOLERANCE",
         trunk:  closed                    ? "OUT_OF_TOLERANCE" : "WITHIN_TOLERANCE",
-        branch: (logProblem || decisionProblem || registryProblem || criticalErrorCount > 0 || !kintsugi.ok || unreachableCount > 0) ? "OUT_OF_TOLERANCE" : "WITHIN_TOLERANCE",
+        branch: (logProblem || decisionProblem || provenanceLogProblem || registryProblem || criticalErrorCount > 0 || !kintsugi.ok || unreachableCount > 0) ? "OUT_OF_TOLERANCE" : "WITHIN_TOLERANCE",
         leaf:   (logProblem || warnInfoCount > 0) ? "OUT_OF_TOLERANCE" : "WITHIN_TOLERANCE",
         detail: {
             root:   { judgment_active: judgment !== null },
             trunk:  { locked: lock.locked, ...(lock.reason ? { reason: lock.reason } : {}), risk_tolerance: policy.riskTolerance ?? null, ...(policyProblem ? { policy_problem: policyProblem.detail } : {}) },
-            branch: { critical_error_infractions: logProblem ? null : criticalErrorCount, ...(logProblem ? { infraction_log_problem: logProblem } : {}), ...(decisionProblem ? { decision_log_problem: decisionProblem } : {}), kintsugi_ok: kintsugi.ok, modules: moduleHealth, ...(registryProblem ? { module_registry_problem: registryProblem } : {}) },
+            branch: { critical_error_infractions: logProblem ? null : criticalErrorCount, ...(logProblem ? { infraction_log_problem: logProblem } : {}), ...(decisionProblem ? { decision_log_problem: decisionProblem } : {}), ...(provenanceLogProblem ? { provenance_log_problem: provenanceLogProblem } : {}), kintsugi_ok: kintsugi.ok, modules: moduleHealth, ...(registryProblem ? { module_registry_problem: registryProblem } : {}) },
             leaf:   { warn_info_infractions: logProblem ? null : warnInfoCount }
         }
     };
@@ -1461,16 +1465,10 @@ function startLockedDaemon(repoRoot: string, instance: { release: () => void }) 
                 });
 
                 if (!lifecycle.ok) {
-                    core.ledger.append(core.sessionId, "daemon.refusal", {
-                        intent,
-                        capability: lifecycle.capability,
-                        refusal: lifecycle.refusal,
-                        receipt: lifecycle.receipt,
-                    });
-
                     const status = lifecycle.refusal?.code === "step_approval_required" ? 428 : 422;
                     return writeJson(res, status, {
                         ok: false,
+                        ledgerProblem: lifecycle.ledgerProblem,
                         capability: lifecycle.capability,
                         error: lifecycle.refusal?.code ?? (lifecycle.refusal?.reason ?? "refused"),
                         // Steps may have run before the receipt failed; return what they did.
@@ -1486,16 +1484,11 @@ function startLockedDaemon(repoRoot: string, instance: { release: () => void }) 
                     } satisfies DaemonRunResponse);
                 }
 
-                core.ledger.append(core.sessionId, "daemon.run", {
-                    intent,
-                    capability: lifecycle.capability,
-                    receipt: lifecycle.receipt,
-                });
-
                 return writeJson(res, 200, {
                     ok: true,
                     capability: lifecycle.capability,
                     result: lifecycle.result,
+                    ledgerProblem: lifecycle.ledgerProblem,
                 } satisfies DaemonRunResponse);
             } catch (err) {
                 if (err instanceof Error && err.message === "payload_too_large") {
@@ -1601,6 +1594,7 @@ function startLockedDaemon(repoRoot: string, instance: { release: () => void }) 
                     const status = lifecycle.refusal?.code === "step_approval_required" ? 428 : 422;
                     return writeJson(res, status, {
                         ok: false,
+                        ledgerProblem: lifecycle.ledgerProblem,
                         capability: lifecycle.capability,
                         error: lifecycle.refusal?.code ?? (lifecycle.refusal?.reason ?? "refused"),
                         // Steps may have run before the receipt failed; return what they did.
@@ -1624,6 +1618,7 @@ function startLockedDaemon(repoRoot: string, instance: { release: () => void }) 
                     ok: true,
                     capability: executedCapability,
                     result: { outputs: lifecycle.result, receipt: lifecycle.receipt, plan: lifecycle.plan },
+                    ledgerProblem: lifecycle.ledgerProblem,
                 } satisfies DaemonRunResponse);
             } catch (err) {
                 return writeInternalError(res, core, "/step", err);

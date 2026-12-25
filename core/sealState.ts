@@ -23,6 +23,12 @@ export function hasBeenSealed(repoRoot: string): boolean {
     return traces.genesisLogged || [traces.auditLedger, traces.sealRecords, traces.sealedCopies].some((t) => t !== undefined);
 }
 
+// Sealing starts the audit ledger, so a sealed install without one (or with an
+// empty one) has lost it.
+export function auditLedgerLost(repoRoot: string): boolean {
+    return auditLedgerTrace(path.join(repoRoot, "logs", "ledger.ndjson")) === undefined && hasBeenSealed(repoRoot);
+}
+
 function genesisWasLogged(auditPath: string): boolean {
     let audit: string;
     try {

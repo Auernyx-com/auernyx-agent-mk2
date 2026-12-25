@@ -528,6 +528,7 @@ export async function activate(context: vscode.ExtensionContext) {
                 // VS Code may have writes enabled; it is the daemon that doesn't.
                 if (daemon.reason === "write_disabled") daemon.reason = READ_ONLY_DAEMON;
                 uiState.lastReceiptPath = daemon.receiptDirPath;
+                if (daemon.ledgerProblem) rails.appendLine(`WARNING: ${daemon.ledgerProblem}`);
                 if (!daemon.ok) {
                     uiState.status = "REFUSED";
                     uiState.lastReasonCode = String(daemon.error ?? "daemon_error");
@@ -567,6 +568,7 @@ export async function activate(context: vscode.ExtensionContext) {
             rails.appendLine("Step 3: Receipt");
             rails.appendLine(`Receipt: ${lifecycle.receipt?.dirPath ?? "(none)"}`);
             uiState.lastReceiptPath = lifecycle.receipt?.dirPath;
+            if (lifecycle.ledgerProblem) rails.appendLine(`WARNING: ${lifecycle.ledgerProblem}`);
 
             if (!lifecycle.ok) {
                 uiState.status = "REFUSED";

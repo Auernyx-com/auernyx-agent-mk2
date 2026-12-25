@@ -1,6 +1,9 @@
 import * as fs from "fs";
 import * as path from "path";
 import { sha256Hex, stableStringify } from "./crypto";
+import { LockTimeoutError, withFileLock } from "./fileLock";
+import { tripGovernanceLock } from "./governanceLock";
+import { auditLedgerLost, hasBeenSealed } from "./sealState";
 
 export interface LedgerEntry {
     ts: string;
@@ -18,98 +21,75 @@ export interface LedgerEntry {
     persisted?: false;
 }
 
-
-// Only a lock held by another writer is worth waiting for. Windows reports a
-// lock file that is still being deleted as EPERM or EBUSY.
-export function isLockHeld(err: unknown): boolean {
-    const code = (err as NodeJS.ErrnoException | undefined)?.code;
-    return code === "EEXIST" || (process.platform === "win32" && (code === "EPERM" || code === "EBUSY"));
-}
+const LOST = "The audit ledger (logs/ledger.ndjson) was deleted or replaced. A new one was started; its ledger.restarted entry says what was lost";
 
 export class Ledger {
     private readonly ledgerPath: string;
     private lastHash: string | undefined;
+    // Where the last entry this process knows starts in the file.
+    private lastStart = 0;
     private readonly writeEnabled: boolean;
     private readonly lockPath: string;
+    private readonly lockWaitMs: number | undefined;
 
-    constructor(repoRoot: string, options?: { writeEnabled?: boolean }) {
+    constructor(private readonly repoRoot: string, options?: { writeEnabled?: boolean; lockWaitMs?: number }) {
         this.writeEnabled = options?.writeEnabled ?? true;
+        this.lockWaitMs = options?.lockWaitMs;
 
         const logsDir = path.join(repoRoot, "logs");
         if (this.writeEnabled && !fs.existsSync(logsDir)) fs.mkdirSync(logsDir, { recursive: true });
         this.ledgerPath = path.join(logsDir, "ledger.ndjson");
         this.lockPath = path.join(logsDir, "ledger.ndjson.lock");
 
-        if (fs.existsSync(this.ledgerPath)) {
-            const lines = fs.readFileSync(this.ledgerPath, "utf8").trim().split(/\r?\n/);
-            const tail = lines.length ? lines[lines.length - 1] : undefined;
-            if (tail) {
-                try {
-                    const parsed = JSON.parse(tail) as Partial<LedgerEntry>;
-                    if (typeof parsed.hash === "string") this.lastHash = parsed.hash;
-                } catch {
-                    // ignore
-                }
-            }
-        }
+        const tail = this.readTail();
+        this.lastHash = tail?.hash;
+        this.lastStart = tail?.start ?? 0;
     }
 
-    private getTailHashFromFile(): string | undefined {
+    private readTail(): { hash: string; start: number } | undefined {
         if (!fs.existsSync(this.ledgerPath)) return undefined;
-        const lines = fs.readFileSync(this.ledgerPath, "utf8").trim().split(/\r?\n/);
-        const tail = lines.length ? lines[lines.length - 1] : undefined;
-        if (!tail) return undefined;
+        const raw = fs.readFileSync(this.ledgerPath);
+        let end = raw.length;
+        while (end > 0 && (raw[end - 1] === 10 || raw[end - 1] === 13)) end--;
+        const start = end > 0 ? raw.lastIndexOf(10, end - 1) + 1 : 0;
         try {
-            const parsed = JSON.parse(tail) as Partial<LedgerEntry>;
-            return typeof parsed.hash === "string" ? parsed.hash : undefined;
+            const parsed = JSON.parse(raw.toString("utf8", start, end)) as Partial<LedgerEntry>;
+            return typeof parsed.hash === "string" ? { hash: parsed.hash, start } : undefined;
         } catch {
             return undefined;
         }
     }
 
-    // Waits only for a held lock. Any other error (full disk, no permission)
-    // is thrown at once: retrying it would block the whole daemon for nothing.
-    private withLock<T>(fn: () => T): { acquired: true; value: T } | { acquired: false } {
-        const deadline = Date.now() + 2000;
-        while (true) {
-            let fd: number;
-            try {
-                fd = fs.openSync(this.lockPath, "wx");
-            } catch (err) {
-                if (!isLockHeld(err)) throw err;
-                if (Date.now() > deadline) {
-                    return { acquired: false };
-                }
-                // Busy wait with a tiny delay.
-                const start = Date.now();
-                while (Date.now() - start < 15) {
-                    // spin
-                }
-                continue;
-            }
-            try {
-                return { acquired: true, value: fn() };
-            } finally {
-                try {
-                    fs.closeSync(fd);
-                } catch {
-                    // ignore
-                }
-                try {
-                    fs.unlinkSync(this.lockPath);
-                } catch {
-                    // ignore
-                }
-            }
+    // Is the last entry this process saw or wrote still in the file?
+    private lastEntryStillThere(): boolean {
+        if (!this.lastHash) return true;
+        const mark = `"hash":"${this.lastHash}"}`;
+        const fd = fs.openSync(this.ledgerPath, "r");
+        try {
+            const chunk = Buffer.alloc(64 * 1024);
+            const n = fs.readSync(fd, chunk, 0, chunk.length, this.lastStart);
+            if (chunk.toString("utf8", 0, n).split("\n")[0].includes(mark)) return true;
+        } finally {
+            fs.closeSync(fd);
+        }
+        // A long entry, or lines put back in front moved it.
+        return fs.readFileSync(this.ledgerPath, "utf8").includes(mark);
+    }
+
+    private lossAlreadyRecorded(): boolean {
+        try {
+            return JSON.parse(fs.readFileSync(this.ledgerPath, "utf8").split("\n")[0]).event === "ledger.restarted";
+        } catch {
+            return false;
         }
     }
 
     // Call with the lock held. A full disk can cut the line short; a partial
     // last line would break the hash chain, so take back what this call wrote.
-    private appendLine(line: string): void {
+    private appendLines(lines: string): void {
         const sizeBefore = fs.existsSync(this.ledgerPath) ? fs.statSync(this.ledgerPath).size : 0;
         try {
-            fs.appendFileSync(this.ledgerPath, line);
+            fs.appendFileSync(this.ledgerPath, lines);
         } catch (err) {
             try {
                 if (fs.existsSync(this.ledgerPath)) fs.truncateSync(this.ledgerPath, sizeBefore);
@@ -118,41 +98,50 @@ export class Ledger {
             }
             throw err;
         }
+        this.lastStart = sizeBefore + Buffer.byteLength(lines.slice(0, lines.lastIndexOf("\n", lines.length - 2) + 1));
     }
 
     append(sessionId: string, event: string, data?: unknown): LedgerEntry {
         const ts = new Date().toISOString();
 
-        const computeEntry = (prevHash: string | undefined): LedgerEntry => {
+        const computeEntry = (event: string, data: unknown, prevHash: string | undefined): LedgerEntry => {
             const toHash = stableStringify({ ts, sessionId, event, data, prevHash });
             const hash = sha256Hex(toHash);
             return { ts, sessionId, event, data, prevHash, hash };
         };
 
         if (!this.writeEnabled) {
-            return computeEntry(this.lastHash);
+            return computeEntry(event, data, this.lastHash);
         }
 
-        let problem = "could not acquire lock within timeout";
+        let problem: string;
         try {
-            const locked = this.withLock(() => {
-                let prevHash = this.getTailHashFromFile() ?? this.lastHash;
-                let lines = "";
-                if (this.lastHash && !fs.existsSync(this.ledgerPath)) {
-                    // Deleted while this process ran. The new file starts its own
-                    // chain, and its first entry says which one was lost.
-                    const start = { ts, sessionId, event: "ledger.restarted", data: { lostLedgerLastHash: this.lastHash }, prevHash: undefined };
-                    prevHash = sha256Hex(stableStringify(start));
-                    lines = JSON.stringify({ ...start, hash: prevHash }) + "\n";
+            fs.mkdirSync(path.dirname(this.ledgerPath), { recursive: true }); // deleted while this ran
+            return withFileLock(this.lockPath, () => {
+                const entries: LedgerEntry[] = [];
+                const add = (event: string, data: unknown) =>
+                    entries.push(computeEntry(event, data, entries.length ? entries[entries.length - 1].hash : prevHash));
+
+                const missing = !fs.existsSync(this.ledgerPath) || fs.statSync(this.ledgerPath).size === 0;
+                const lost = missing ? this.lastHash !== undefined || hasBeenSealed(this.repoRoot) : !this.lastEntryStillThere();
+                const prevHash = missing ? undefined : this.readTail()?.hash ?? this.lastHash;
+                // "ledger.created" is sealing itself, which starts the file.
+                if (lost && event !== "ledger.created") {
+                    const unrecorded = missing || !this.lossAlreadyRecorded();
+                    // First, so a crash in between can't hide the loss. Only a sealed
+                    // install has a lock to turn on.
+                    if (unrecorded && hasBeenSealed(this.repoRoot)) tripGovernanceLock(this.repoRoot, LOST);
+                    add("ledger.restarted", { lostLedgerLastHash: this.lastHash ?? "unknown" });
                 }
-                const entry = computeEntry(prevHash);
-                this.appendLine(lines + JSON.stringify(entry) + "\n");
+                add(event, data);
+
+                this.appendLines(entries.map((e) => JSON.stringify(e) + "\n").join(""));
+                const entry = entries[entries.length - 1];
                 this.lastHash = entry.hash;
                 return entry;
-            });
-            if (locked.acquired) return locked.value;
+            }, { waitMs: this.lockWaitMs, timeoutMessage: "could not acquire lock within timeout" });
         } catch (err) {
-            problem = `write failed (${err instanceof Error ? err.message : String(err)})`;
+            problem = err instanceof LockTimeoutError ? err.message : `write failed (${err instanceof Error ? err.message : String(err)})`;
         }
 
         // Lock not acquired (writing anyway would fork the hash chain) or the
@@ -165,7 +154,19 @@ export class Ledger {
         console.warn(
             `[ledger] ${problem} — entry NOT written: session=${sessionId} event=${event}`
         );
-        const bestEffortPrev = this.getTailHashFromFile() ?? this.lastHash;
-        return { ...computeEntry(bestEffortPrev), persisted: false };
+        return { ...computeEntry(event, data, this.lastHash), persisted: false };
     }
+}
+
+// Sealing calls this, so that a missing ledger on a sealed install is a lost one.
+export function createLedgerIfMissing(repoRoot: string): void {
+    const p = path.join(repoRoot, "logs", "ledger.ndjson");
+    if (fs.existsSync(p) && fs.statSync(p).size > 0) return;
+    if (new Ledger(repoRoot).append("seal", "ledger.created").persisted === false) throw new Error("the audit ledger could not be created");
+}
+
+// For the ways out. A lost ledger is recorded as lost first; from then on the new
+// one is checked like any other.
+export function recordLostLedger(ctx: { repoRoot: string; sessionId: string; ledger?: { append(sessionId: string, event: string, data?: unknown): unknown } }): void {
+    if (auditLedgerLost(ctx.repoRoot)) (ctx.ledger ?? new Ledger(ctx.repoRoot)).append(ctx.sessionId, "ledger.loss_reviewed");
 }

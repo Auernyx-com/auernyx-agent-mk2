@@ -17,24 +17,29 @@ function makeRepoRoot(): string {
 }
 
 function ctx(repoRoot: string) {
-  return { repoRoot, sessionId: "test-session" } as any;
+  return { repoRoot, sessionId: "test-session", approval: { identity: "Real Approver" } } as any;
 }
 
 test("baselinePre creates both a core knownGood entry and a kintsugi snapshot, linked by the same kgsId", async () => {
   const repoRoot = makeRepoRoot();
-  const result = (await baselinePre(ctx(repoRoot), { reason: "before risky change", createdBy: "Justin Hughes" })) as any;
+  const result = (await baselinePre(ctx(repoRoot), { reason: "before risky change", createdBy: "Somebody Else" })) as any;
 
   assert.equal(result.entry.reason, "before risky change");
   assert.equal(result.kintsugiEntry.reason, "before risky change");
   assert.equal(result.entry.kgsId, result.kintsugiEntry.kgs_id);
-  assert.equal(result.kintsugiEntry.created_by, "Justin Hughes"); // plain text, not hashed — see the created_by fix (PR #168)
+  // Plain text, not hashed — see the created_by fix (PR #168). The approver whose
+  // identity was checked, not the name in the input.
+  assert.equal(result.kintsugiEntry.created_by, "Real Approver");
+  assert.equal(result.entry.createdBy, "Real Approver");
+  assert.equal(result.entry.unverifiedCreatedBy, "Somebody Else");
 });
 
 test("baselinePre defaults reason and createdBy sensibly when neither is given", async () => {
   const repoRoot = makeRepoRoot();
   const result = (await baselinePre(ctx(repoRoot), {})) as any;
   assert.equal(result.entry.reason, "baselinePre");
-  assert.equal(result.entry.createdBy, "human");
+  assert.equal(result.entry.createdBy, "Real Approver");
+  assert.equal("unverifiedCreatedBy" in result.entry, false);
 });
 
 test("baselinePre anchors to the current ledger tail hash when a ledger already exists", async () => {

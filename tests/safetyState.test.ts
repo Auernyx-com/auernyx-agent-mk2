@@ -147,12 +147,14 @@ test("an older, looser approved policy put back is refused, and unlock restores 
 test("a policy with a snapshot but no approval record fails the self-test, and unlock repairs it", async () => {
   const root = sealedRepo();
   await approvedChange(root, "enable-strictPreflightForArtifactWrites");
-  seedPolicy(root, { riskTolerance: "CONTROLLED" });
+  seedPolicy(root, { riskTolerance: "CONTROLLED" }, { recorded: false });
 
   const selfTest = (await governanceSelfTest(ctx(root))) as any;
   assert.equal(selfTest.ok, false);
-  assert.match(selfTest.lock.reason, /last approved policy change.*governanceUnlock/);
-  const result = (await governanceUnlock(ctx(root))) as any;
+  assert.match(selfTest.lock.reason, /Policy change without a record/);
+  const refused = (await governanceUnlock(ctx(root))) as any;
+  assert.equal(refused.error, "KINTSUGI_RECORDS_LOST");
+  const result = (await governanceUnlock(ctx(root), refused.confirm)) as any;
   assert.equal(result.ok, true, JSON.stringify(result));
   assert.equal(getKintsugiPolicy(root).riskTolerance, "WITHIN_TOLERANCE");
   assert.equal(getKintsugiPolicy(root).strictPreflightForArtifactWrites, true);
@@ -160,14 +162,14 @@ test("a policy with a snapshot but no approval record fails the self-test, and u
   assert.deepEqual(readOpenInfractions(root).map((i) => i.rule_id), ["FENERIS.KINTSUGI.POLICY_NOT_RECORDED"]);
 });
 
-test("unlock never repairs over a damaged record chain", async () => {
+test("unlock never repairs over a damaged record chain nobody accepted", async () => {
   const root = sealedRepo();
   await recordRefusal(root, { system: "t", requested_action: "a", refusal_reason: "HIL_REQUIRED", policy_refs: [], risk_level: "LOW", what_would_be_required: "x" });
   const records = path.join(root, ".auernyx", "kintsugi", "ledger", "records");
   const file = path.join(records, fs.readdirSync(records)[0]);
   fs.writeFileSync(file, fs.readFileSync(file, "utf8").replace('"system":"t"', '"system":"u"'));
   handEditPolicy(root, "garbage");
-  assert.equal(((await governanceUnlock(ctx(root))) as any).error, "PRECONDITIONS_NOT_MET");
+  assert.equal(((await governanceUnlock(ctx(root))) as any).error, "KINTSUGI_RECORDS_LOST");
   await assert.rejects(() => runCap(root, "scanRepo"), /kintsugi_failed_closed/);
 });
 
@@ -357,7 +359,7 @@ test("a damaged decision log is reported by /health and never stops the daemon",
   await withHealth(root, async (health) => {
     const { branch } = (await health()).tree;
     assert.equal(branch.tolerance, "OUT_OF_TOLERANCE");
-    assert.match(branch.decision_log_problem, /damaged at line 2, 3/);
+    assert.match(branch.decision_log_problem, /damaged or edited at line 2, 3/);
     assert.equal(branch.critical_error_infractions, 0, "the intact decision still counts");
   });
 });

@@ -39,7 +39,7 @@ setTimeout(() => process.stdout.write('{"ok":true}'), isApply ? ${delayMs} : 0);
     addons: { skjoldrFirewall: { enabled: true, command: tool, json: true, timeoutMs: 15000 } },
   }));
   fs.writeFileSync(path.join(repoRoot, ".gitignore"), ".canon/\nvar/canon/\n.auernyx/\nlogs/\n");
-  seedPolicy(repoRoot, { riskTolerance: "CONTROLLED" });
+  seedPolicy(repoRoot, { riskTolerance: "CONTROLLED" }, { recorded: false }); // not sealed yet, and a record would read as a deleted seal
   const git = (...args: string[]) => execFileSync("git", args, { cwd: repoRoot });
   git("init", "-q");
   git("config", "user.email", "test@example.com");

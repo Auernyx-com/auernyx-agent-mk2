@@ -89,7 +89,7 @@ test("memoryCheck aggregates both mk2 and kintsugi integrity/policy/knownGood st
   const result = (await memoryCheck(ctx(repoRoot))) as any;
   assert.equal(result.ok, true);
   assert.equal(result.mk2.ok, true);
-  assert.equal(result.mk2.checkedEntries, 1);
+  assert.equal(result.mk2.checkedEntries, 2); // sealing writes the first one
   assert.equal(result.mk2.knownGoodSnapshots, 1);
   assert.equal(result.kintsugi.ok, true);
   assert.equal(typeof result.kintsugi.policyHash, "string");

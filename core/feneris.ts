@@ -341,17 +341,22 @@ function checkReceiptChain(repoRoot: string, ts: string): FenerisInfraction | nu
             .filter((d) => {
                 try { return fs.statSync(d).isDirectory(); } catch { return false; }
             })
-            .sort()
-            .slice(-5); // check last 5 completed runs
+            .sort();
     } catch {
         return null;
     }
 
     if (runDirs.length === 0) return null;
 
+    // Every receipt is checked, so one already raised must not come back each scan.
+    const reported = new Set(
+        readOpenInfractions(repoRoot)
+            .filter((i) => i.rule_id === "FENERIS.RECEIPT.INCOMPLETE")
+            .flatMap((i) => String(i.notes ?? "").replace("Incomplete receipts: ", "").split(", "))
+    );
     const incomplete = runDirs.filter((d) => {
         const finalPath = path.join(d, "final.json");
-        return !fs.existsSync(finalPath);
+        return !fs.existsSync(finalPath) && !reported.has(path.basename(d));
     });
 
     if (incomplete.length === 0) return null;
@@ -380,7 +385,7 @@ function checkReceiptChain(repoRoot: string, ts: string): FenerisInfraction | nu
         feneris_assessment: {
             score,
             origin_point: `check:receipt-chain|component:receipts|path:.auernyx/receipts`,
-            rationale: `${incomplete.length} of the last ${runDirs.length} run receipts are missing final.json. A complete receipt is mandatory — every run must finalize. Missing finals indicate interrupted runs, crashes, or deliberate suppression of the audit trail.`
+            rationale: `${incomplete.length} of ${runDirs.length} run receipts are missing final.json and were not reported before. A complete receipt is mandatory — every run must finalize. Missing finals indicate interrupted runs, crashes, or deliberate suppression of the audit trail.`
         },
         notes: `Incomplete receipts: ${observed.incomplete_ids.join(", ")}`
     };

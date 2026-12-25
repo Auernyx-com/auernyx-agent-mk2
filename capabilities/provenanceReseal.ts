@@ -2,6 +2,7 @@ import type { RouterContext } from "../core/router";
 import { approvalIdentity } from "../core/approvals";
 import { sha256Hex, stableStringify } from "../core/crypto";
 import { verifyLedgerIntegrity } from "../core/integrity";
+import { recordLostLedger } from "../core/ledger";
 import { runSelfTestChecks } from "../core/selfTestChecks";
 import { makeMfr, makeSnapshotHash, recordFailure } from "../core/kintsugi/memory";
 import { appendSealRecord, clearJudgment, planReseal, verifyProvenance } from "../core/provenance";
@@ -133,6 +134,7 @@ export async function provenanceReseal(ctx: RouterContext, input?: unknown): Pro
         );
     }
 
+    recordLostLedger(ctx);
     const integrity = verifyLedgerIntegrity(ctx.repoRoot, { maxEntries: Infinity });
     if (!integrity.ok) {
         const reason = "AUDIT_INVARIANT_VIOLATION";
