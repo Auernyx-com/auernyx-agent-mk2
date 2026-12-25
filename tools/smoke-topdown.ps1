@@ -4,7 +4,8 @@
 #  2) Start daemon read-only
 #  3) Verify HTTP negotiation
 #  4) Run CLI read-only checks
-#  5) Run controlled ops locally (--no-daemon --apply)
+#  5) Run controlled ops locally (--no-daemon --apply); asks for the approver
+#     identity, and skips the apply step if none is typed
 #  6) Assert genesis.json exists
 #  7) Exit non-zero on any failure
 
@@ -14,7 +15,7 @@ $repoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $repoRoot
 
 $base = "http://127.0.0.1:43117"
-$daemonProc = $null
+$script:daemonProc = $null
 
 $logsDir = Join-Path $repoRoot 'logs'
 $logPath = Join-Path $logsDir 'smoke-topdown.log'
@@ -40,6 +41,11 @@ function Fail([string]$message) {
 
 function Ok([string]$message) {
   Log "[ OK ] $message"
+}
+
+function Skip([string]$message) {
+  Log "[SKIP] $message"
+  $script:skipped++
 }
 
 function TryStep([string]$label, [scriptblock]$fn) {
@@ -77,6 +83,39 @@ function GetDaemonLockPath([string]$root) {
   $hash = ($sha.ComputeHash($bytes) | ForEach-Object { $_.ToString('x2') }) -join ''
   $short = $hash.Substring(0, 16)
   return Join-Path $env:TEMP ("auernyx-mk2-daemon-$short.lock")
+}
+
+# Same reading as core/governanceLock.ts: no file is unlocked, a damaged one is locked.
+function IsGovernanceLocked([string]$root) {
+  $path = Join-Path (Join-Path $root 'logs') 'governance.lock.json'
+  if (-not (Test-Path -LiteralPath $path)) { return $false }
+  try {
+    $lock = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json
+    if ($null -eq $lock) { return $true }
+    return [bool]$lock.locked
+  }
+  catch {
+    return $true
+  }
+}
+
+# Stops only the daemon this script started, and removes only that daemon's lock.
+# A forced stop gives the daemon no chance to remove the lock itself.
+function StopOwnDaemon($proc) {
+  if (-not $proc) { return }
+  if (-not $proc.HasExited) {
+    Stop-Process -Id $proc.Id -Force -ErrorAction SilentlyContinue
+    if (-not $proc.WaitForExit(5000)) {
+      Fail "Daemon pid=$($proc.Id) is still running"
+      return
+    }
+  }
+
+  $daemonLock = GetDaemonLockPath $repoRoot
+  if (Test-Path -LiteralPath $daemonLock) {
+    $lockPid = ([string](Get-Content -LiteralPath $daemonLock | Select-Object -First 1)).Trim() -split '\s+' | Select-Object -First 1
+    if ($lockPid -eq [string]$proc.Id) { RemoveIfExists $daemonLock }
+  }
 }
 
 function KillDaemonOnPort([int]$port) {
@@ -149,7 +188,7 @@ function AssertContentType([string]$url, [string]$accept, [string]$mustContain) 
   }
 }
 
-function RunCli([string]$label, [string]$cliArgs, [bool]$local, [bool]$writeEnabled) {
+function RunCli([string]$label, [string]$cliArgs, [bool]$local, [bool]$writeEnabled, [string]$expectCapability) {
   $envBefore = $env:AUERNYX_WRITE_ENABLED
 
   try {
@@ -176,6 +215,12 @@ function RunCli([string]$label, [string]$cliArgs, [bool]$local, [bool]$writeEnab
     if ($LASTEXITCODE -ne 0) {
       throw "exit $LASTEXITCODE"
     }
+
+    # The router matches words anywhere in the arguments, typed text included,
+    # so exit 0 alone does not prove the intended capability ran.
+    if ($expectCapability -and $output -notmatch ('"capability":\s*"' + $expectCapability + '"')) {
+      throw "exit 0, but $expectCapability did not run"
+    }
   }
   finally {
     if ($null -eq $envBefore) {
@@ -191,6 +236,8 @@ function RunCli([string]$label, [string]$cliArgs, [bool]$local, [bool]$writeEnab
 
 $script:failed = $false
 $script:failedThisStep = $false
+$script:skipped = 0
+$script:approverIdentity = ''
 
 try {
   RequireCommand 'node'
@@ -202,6 +249,12 @@ try {
       & npm run compile | Out-Null
       if ($LASTEXITCODE -ne 0) { throw "exit $LASTEXITCODE" }
     }
+  }
+
+  # Read this first: step 1 removes the governance lock file.
+  $wasLocked = IsGovernanceLocked $repoRoot
+  if ($wasLocked) {
+    Log '[WARN] This repo was governance-locked. Step 1 removes the lock file, so the apply step will be refused.'
   }
 
   # 1) Kill stale daemon + locks
@@ -230,8 +283,10 @@ try {
   TryStep 'Start daemon read-only' {
     if (Test-Path Env:AUERNYX_WRITE_ENABLED) { Remove-Item Env:AUERNYX_WRITE_ENABLED -ErrorAction SilentlyContinue }
 
-    $daemonProc = Start-Process -FilePath node -ArgumentList @('dist\\core\\server.js') -WorkingDirectory $repoRoot -PassThru -WindowStyle Hidden
-    Log "[DAEMON] started pid=$($daemonProc.Id)"
+    # TryStep runs this block in a child scope. Without $script: the finally
+    # below never sees the process, and the daemon is left running.
+    $script:daemonProc = Start-Process -FilePath node -ArgumentList @('dist\\core\\server.js') -WorkingDirectory $repoRoot -PassThru -WindowStyle Hidden
+    Log "[DAEMON] started pid=$($script:daemonProc.Id)"
     WaitForDaemonReady "$base/health"
   }
 
@@ -257,7 +312,28 @@ try {
   # 5) Run controlled ops locally (--no-daemon --apply)
   TryStep 'Run controlled ops locally' {
     RunCli 'baseline post (local)' 'baseline post --reason "smoke-topdown"' $true $false
-    RunCli 'baseline pre (local, apply, allow-dirty)' 'baseline pre --reason "smoke-topdown" --apply --allow-dirty' $true $true
+  }
+
+  # The identity is a human approval: it is typed each run, never read from the config.
+  if (-not $wasLocked) {
+    TryStep 'Ask for approver identity' {
+      $script:approverIdentity = ([string](Read-Host 'Approver identity for baseline pre --apply (Enter to skip that step)')).Trim()
+    }
+  }
+
+  if ($wasLocked) {
+    Fail 'Run baseline pre with apply :: refused, this repo was governance-locked when the run started'
+    $script:failedThisStep = $false
+  }
+  elseif ($script:approverIdentity) {
+    TryStep 'Run baseline pre with apply' {
+      # Single quotes: RunCli's Invoke-Expression expands the variable, so the
+      # typed text is passed as one argument and never parsed as code.
+      RunCli 'baseline pre (local, apply, allow-dirty)' 'baseline pre --reason "smoke-topdown" --identity $script:approverIdentity --apply --allow-dirty' $true $true 'baselinePre'
+    }
+  }
+  else {
+    Skip 'Run baseline pre with apply :: no approver identity was given, so this was NOT tested'
   }
 
   # 6) Assert genesis.json exists
@@ -272,15 +348,19 @@ catch {
   Fail "Unhandled exception: $($_.Exception.Message)"
 }
 finally {
-  if ($daemonProc -and -not $daemonProc.HasExited) {
-    Stop-Process -Id $daemonProc.Id -Force -ErrorAction SilentlyContinue
-  }
+  try { StopOwnDaemon $script:daemonProc }
+  catch { Fail "Stopping the daemon :: $($_.Exception.Message)" }
 }
 
 # 7) Exit non-zero on any failure
 if ($script:failed) {
   Log "[SMOKE] FAIL (see $logPath)"
   exit 2
+}
+
+if ($script:skipped -gt 0) {
+  Log "[SMOKE] PASS, $($script:skipped) step SKIPPED (see $logPath)"
+  exit 0
 }
 
 Log "[SMOKE] PASS"

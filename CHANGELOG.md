@@ -1,5 +1,25 @@
 # Changelog
 
+## 2026-12-25 — Smoke Topdown can pass, and stops its own daemon
+
+`tools/smoke-topdown.ps1` ended in FAIL on a healthy repo, and left its daemon
+running after every run.
+
+- It ran `baseline pre --apply` without the approver identity the shipped config
+  requires. It now asks you to type it each run. A wrong one is refused and ends
+  in FAIL. The name is never read from the config.
+- Pressing Enter skips that step. The log says `[SKIP]` and the last line reads
+  `[SMOKE] PASS, 1 step SKIPPED`, exit 0.
+- The apply step passes only if `baselinePre` really ran, not on exit 0 alone.
+- If the repo was governance-locked at the start, the apply step is refused and
+  the run ends in FAIL. Step 1 still removes the lock file, as before, but the
+  log now says so.
+- It now stops the daemon it started, and only that one, and removes that
+  daemon's own lock file from TEMP.
+- `docs/SMOKE_TOPDOWN.md`: explains the prompt, the skip and the new failures.
+- Tested with PowerShell 7.7.1 on Linux using a copy with Linux paths. NOT TESTED
+  in Windows PowerShell, which is what launches it.
+
 ## 2026-12-25 — Test scripts accept a running daemon that needs attention
 
 `/health` answers 503 when the daemon is running but needs attention (lock,
