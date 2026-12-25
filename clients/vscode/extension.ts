@@ -8,6 +8,7 @@ import { loadConfig } from "../../core/config";
 import { Plan, planForIntent } from "../../core/planner";
 import { CapabilityName, getCapabilityMeta } from "../../core/policy";
 import { runLifecycle } from "../../core/runLifecycle";
+import { todaysMarket } from "../../capabilities/skadiLeadScan";
 import { isJudgmentActive } from "../../core/provenance";
 
 /**
@@ -71,13 +72,18 @@ async function tryOpenJudgmentArt(repoRoot: string, channel: vscode.OutputChanne
 // The daemon answered the plan, then went away before any step was sent.
 const DAEMON_GONE = "daemon_gone";
 const DAEMON_OTHER_REPO = "daemon_other_repo";
+// Its plan doesn't say which repo it works on, as daemons before 2026-12-24 didn't.
+const DAEMON_OUTDATED = "daemon_outdated";
+// The daemon's own router found no command in the words (core/runLifecycle.ts).
+const DAEMON_UNROUTABLE = "unroutable_intent:unroutable_intent";
 const READ_ONLY_DAEMON = "write_disabled: the daemon was started without writes enabled";
 // Nothing ran, so a read-only command may still run here if the person says so.
 const NOTHING_RAN_TITLES: Record<string, string> = {
     [DAEMON_BUSY]: "DAEMON BUSY",
     [DAEMON_GONE]: "DAEMON STOPPED",
     [DAEMON_CHANGED]: "DAEMON CHANGED",
-    [DAEMON_OTHER_REPO]: "DAEMON IS FOR ANOTHER REPO"
+    [DAEMON_OTHER_REPO]: "DAEMON IS FOR ANOTHER REPO",
+    [DAEMON_OUTDATED]: "DAEMON NEEDS A RESTART"
 };
 
 // Every step counts: a plan can start with a read-only preview and then write.
@@ -88,14 +94,17 @@ function isReadOnlyPlan(plan: Plan): boolean {
 }
 
 // VS Code sends only the typed words, so a write that takes details (which
-// snapshot, which suggestion) would silently ignore them. Only these take none.
+// snapshot, which suggestion) would silently ignore them. These run without any.
 const WRITES_WITHOUT_DETAILS: ReadonlySet<CapabilityName> = new Set<CapabilityName>([
     "baselinePre",
     "governanceSelfTest",
     "governanceUnlock",
-    "skjoldrFirewallExportBaseline"
+    "skjoldrFirewallExportBaseline",
+    "mondayInfractionReview", // without details it only lists what is open
+    "skadiLeadScan" // picks its market by weekday; the approval box says so
 ]);
 const NEEDS_DETAILS = "needs_details";
+const NOT_CONNECTED = "not_connected";
 
 function needsDetails(plan: Plan, apply: boolean): boolean {
     return plan.steps.some((s) =>
@@ -103,12 +112,41 @@ function needsDetails(plan: Plan, apply: boolean): boolean {
         || (apply && s.type !== "READ_ONLY" && !WRITES_WITHOUT_DETAILS.has(s.tool.name)));
 }
 
+// Refused before anyone is asked to approve it.
+function refusedUpFront(plan: Plan, apply: boolean): { code: string; reason: string } | undefined {
+    // capabilities/docker.ts always refuses until a Docker module is added.
+    if (plan.steps.some((s) => s.tool.name === "docker")) {
+        return { code: NOT_CONNECTED, reason: "Docker isn't connected: this version has no Docker module, so the command can't do anything yet. Nothing ran." };
+    }
+    if (needsDetails(plan, apply)) {
+        return { code: NEEDS_DETAILS, reason: "VS Code can't pass on the details this command takes, such as which item to change. Nothing ran." };
+    }
+    return undefined;
+}
+
+// What an infraction review found; undefined for any other command.
+function infractionReviewLines(outputs: unknown): string[] | undefined {
+    if (!Array.isArray(outputs)) return undefined;
+    const output = outputs.map((o) => o?.output).find((o) => o?.status === "awaiting_disposition" || o?.status === "no_open_infractions");
+    if (!output) return undefined;
+    if (output.status === "no_open_infractions") return ["No open infractions."];
+    const open: Array<{ summary?: string }> = Array.isArray(output.infractions) ? output.infractions : [];
+    return [
+        `${open.length} open infraction(s) listed in the Auernyx panel. No decisions were recorded.`,
+        ...open.map((i) => String(i.summary)),
+        "To record decisions, send them as input through the daemon API (/plan, then /step)."
+    ];
+}
+
 // A step can finish and still report failure in its own output.
 function reportedFailure(outputs: unknown): string | undefined {
     if (!Array.isArray(outputs)) return undefined;
     for (const { stepId, output } of outputs) {
         if (output?.ok !== false && output?.approved !== false) continue;
-        const why = [output.error, output.reasoning, output.notes, output.warnings, output.whatWouldBeRequired,
+        const locked = output.lock?.locked === true // a failed governance self-test
+            ? `The repo is now locked: ${output.lock.reason || "no reason recorded"}`
+            : undefined;
+        const why = [locked, output.error, output.reasoning, output.notes, output.warnings, output.whatWouldBeRequired,
             output.mk2?.warnings, output.kintsugi?.warnings] // the memory check's two ledgers
             .flat()
             .filter((v) => typeof v === "string" && v.trim());
@@ -145,6 +183,9 @@ async function getPlanApproval(
         apply ? "This will make changes."
             : logsFindings ? "This may add entries to the Feneris infraction log."
             : "Preview only: nothing will be changed.",
+        ...(apply && plan.steps.some((s) => s.tool.name === "skadiLeadScan")
+            ? [`This starts a live lead scan. Market: ${todaysMarket()}, picked by weekday. A market typed in the command is ignored.`]
+            : []),
         "",
         `Command: ${plan.intent}`,
         `Repo: ${options.repoRoot}`,
@@ -233,7 +274,9 @@ function nextValidStateForRefusal(code: string, reason: string, mayHaveRun: bool
     if (code === "approval_required" || code === "step_approval_required") return "Provide explicit approval (human) for the requested capability.";
     if (code === DAEMON_CHANGED || code === DAEMON_GONE) return "Nothing ran. Try again.";
     if (code === NEEDS_DETAILS) return "For rollback, propose and skjoldr, use the CLI. For anything else, send the details as input through the daemon API (/plan, then /step).";
+    if (code === NOT_CONNECTED) return "Nothing to do here: a Docker module has to be added to Auernyx first.";
     if (code === DAEMON_OTHER_REPO) return "Stop that daemon, or start one for this repo, then try again.";
+    if (code === DAEMON_OUTDATED) return "Restart the daemon, then try again.";
     if (code === "REFUSE_WRITE_GATE_MISSING") return "Set AUERNYX_WRITE_ENABLED=1 and use an Apply command/flag.";
     if (code === "REFUSE_CANON_NOT_IGNORED") return "Add .canon/ and var/canon/ to .gitignore, then retry Apply.";
     if (code === "PRECONDITIONS_NOT_MET") return "Ensure git is available and working tree is clean (or explicitly allow dirty for apply).";
@@ -396,11 +439,11 @@ export async function activate(context: vscode.ExtensionContext) {
                 renderStatus();
                 await showRefused(root, rails, { code: "approval_required", reason: "User did not approve" });
             };
-            const refuseNeedsDetails = async () => {
+            const refuseUpFront = async (refusal: { code: string; reason: string }) => {
                 uiState.status = "REFUSED";
-                uiState.lastReasonCode = NEEDS_DETAILS;
+                uiState.lastReasonCode = refusal.code;
                 renderStatus();
-                await showRefused(root, rails, { code: NEEDS_DETAILS, reason: "VS Code can't pass on the details this command takes, such as which item to change. Nothing ran." });
+                await showRefused(root, rails, refusal);
             };
             // True if a step reported a failure, which is then shown.
             const showReportedFailure = async (outputs: unknown, receiptDirPath?: string): Promise<boolean> => {
@@ -413,10 +456,12 @@ export async function activate(context: vscode.ExtensionContext) {
                 await showRefused(root, rails, { code: "reported_failure", reason }, receiptDirPath, true);
                 return true;
             };
-            const sayRan = (name: string, plan: Plan | undefined) => {
+            const sayRan = (name: string, plan: Plan | undefined, outputs: unknown) => {
                 const previewOnly = plan !== undefined && !apply && !isReadOnlyPlan(plan);
-                const message = previewOnly ? `Preview only, nothing changed (${name}).` : `Ran ${name}.`;
+                const review = infractionReviewLines(outputs);
+                const message = previewOnly ? `Preview only, nothing changed (${name}).` : review?.[0] ?? `Ran ${name}.`;
                 rails.appendLine(message);
+                for (const line of review?.slice(1) ?? []) rails.appendLine(line);
                 vscode.window.showInformationMessage(`Auernyx: ${message}`);
             };
 
@@ -427,14 +472,21 @@ export async function activate(context: vscode.ExtensionContext) {
                 : undefined;
             if (daemon && daemonPlan) {
                 const daemonRepoRoot = daemon.daemonRepoRoot;
-                if (!daemonRepoRoot || !isSameFolder(daemonRepoRoot, root)) {
+                if (!daemonRepoRoot) {
+                    daemon = {
+                        ok: false,
+                        error: DAEMON_OUTDATED,
+                        reason: "The daemon is an older version that doesn't say which repo it works on. Restart it to use it from VS Code. Nothing ran."
+                    };
+                } else if (!isSameFolder(daemonRepoRoot, root)) {
                     daemon = {
                         ok: false,
                         error: DAEMON_OTHER_REPO,
-                        reason: `The daemon works on ${daemonRepoRoot ?? "an unknown repo"}, but VS Code has ${root} open. Nothing ran.`
+                        reason: `The daemon works on ${daemonRepoRoot}, but VS Code has ${root} open. Nothing ran.`
                     };
                 } else {
-                    if (needsDetails(daemonPlan, apply)) return await refuseNeedsDetails();
+                    const upFront = refusedUpFront(daemonPlan, apply);
+                    if (upFront) return await refuseUpFront(upFront);
                     const approval = await getPlanApproval(daemonPlan, { repoRoot: root, via: "daemon", apply });
                     if (!approval) return await notApproved();
                     daemon = await tryRunViaDaemon(
@@ -442,6 +494,16 @@ export async function activate(context: vscode.ExtensionContext) {
                         params.intent, params.daemonInput, approval
                     ) ?? { ok: false, error: DAEMON_GONE, reason: "The daemon went away before the command was sent. Nothing ran." };
                 }
+            }
+
+            const sayUnroutable = () => {
+                vscode.window.showInformationMessage(`Auernyx: Unroutable intent: "${params.intent}"`);
+                uiState.status = "READY";
+                renderStatus();
+            };
+            if (daemon?.reason === DAEMON_UNROUTABLE) {
+                rails.appendLine("Capability: (unroutable)");
+                return sayUnroutable();
             }
 
             const capability = core.router.route({ raw: params.intent });
@@ -477,22 +539,19 @@ export async function activate(context: vscode.ExtensionContext) {
                 rails.appendLine("Step 3: Receipt");
                 rails.appendLine("Via: daemon");
                 if (daemon.receiptDirPath) rails.appendLine(`Receipt: ${daemon.receiptDirPath}`);
-                if (await showReportedFailure((daemon.result as { outputs?: unknown } | undefined)?.outputs, daemon.receiptDirPath)) return;
-                sayRan(daemon.capability ?? "capability", daemonPlan);
+                const outputs = (daemon.result as { outputs?: unknown } | undefined)?.outputs;
+                if (await showReportedFailure(outputs, daemon.receiptDirPath)) return;
+                sayRan(daemon.capability ?? "capability", daemonPlan, outputs);
                 uiState.status = "READY";
                 renderStatus();
                 return;
             }
 
             rails.appendLine(`Capability: ${capability ?? "(unroutable)"}`);
-            if (!localPlan) {
-                vscode.window.showInformationMessage(`Auernyx: Unroutable intent: "${params.intent}"`);
-                uiState.status = "READY";
-                renderStatus();
-                return;
-            }
+            if (!localPlan) return sayUnroutable();
 
-            if (needsDetails(localPlan, apply)) return await refuseNeedsDetails();
+            const upFront = refusedUpFront(localPlan, apply);
+            if (upFront) return await refuseUpFront(upFront);
             const approval = await getPlanApproval(localPlan, { repoRoot: root, via: "local", apply });
             if (!approval) return await notApproved();
 
@@ -521,7 +580,7 @@ export async function activate(context: vscode.ExtensionContext) {
 
             uiState.status = "READY";
             renderStatus();
-            sayRan(String(lifecycle.capability ?? capability), localPlan);
+            sayRan(String(lifecycle.capability ?? capability), localPlan, lifecycle.result);
 
             rails.appendLine("\nCloseout reminder:");
             rails.appendLine("Run baseline pre-check at start, baseline post-check at end of workday; SHA-256 hash + verify + push to git before closing.");

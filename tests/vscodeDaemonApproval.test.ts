@@ -1,11 +1,14 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as fs from "fs";
+import * as http from "http";
 import * as path from "path";
 import { execFileSync } from "child_process";
+import { todaysMarket } from "../capabilities/skadiLeadScan";
+import { appendInfraction } from "../core/feneris";
 import { getKintsugiPolicy } from "../core/kintsugi/memory";
 import { runVsCode } from "./helpers/fakeVsCode";
-import { makeGitRepoRoot, startTestDaemon, TestDaemon } from "./helpers/testDaemon";
+import { httpRequest, makeGitRepoRoot, startTestDaemon, TestDaemon } from "./helpers/testDaemon";
 
 // With a daemon running, every normal VS Code command ended as REFUSED
 // (step_approval_required): the extension never sent an approval. Without one,
@@ -13,7 +16,7 @@ import { makeGitRepoRoot, startTestDaemon, TestDaemon } from "./helpers/testDaem
 
 process.setMaxListeners(200);
 
-const CAPS = ["scanRepo", "memoryCheck", "baselinePre", "fenerisPrep", "governanceUnlock", "skjoldrFirewallExportBaseline", "rollbackKnownGood", "skjoldrFirewallRestoreBaseline", "searchDocPreview", "searchDocApply"];
+const CAPS = ["scanRepo", "memoryCheck", "baselinePre", "fenerisPrep", "governanceSelfTest", "governanceUnlock", "skjoldrFirewallExportBaseline", "rollbackKnownGood", "skjoldrFirewallRestoreBaseline", "searchDocPreview", "searchDocApply", "mondayInfractionReview", "skadiLeadScan", "docker"];
 const APPLY = "auernyx.askApply";
 const ASK = "auernyx.ask";
 const TYPED = ["baseline pre", "a reason", "Test Approver"];
@@ -167,6 +170,79 @@ for (const via of ["daemon", "local"] as const) {
     assert.ok(r.dialogs[0].includes(outputs[0].error));
   });
 
+  test(`${via}: an infraction review shows its list and says no decisions were recorded`, async () => {
+    for (const open of [0, 1]) {
+      const root = makeRepo();
+      if (open) {
+        appendInfraction(root, {
+          infraction_id: "inf-1", rule_id: "rule-1", severity: "error", status: "open", scope: "repo", evidence: [{ ref: "ref-1" }],
+          timestamps: { detected_at: "2026-12-24T00:00:00Z" },
+          feneris_assessment: { score: { scope: 1, severity: 2, sensitivity: 3, blast_radius: 4 }, rationale: "found something", origin_point: "test" },
+        } as any);
+      }
+      const r = await vscode(root, daemonFor(root), { user: { command: APPLY, inputs: ["infraction review", ...TYPED.slice(1)] } });
+      assert.deepEqual([r.dialogs, r.infos], [[], [open
+        ? "Auernyx: 1 open infraction(s) listed in the Auernyx panel. No decisions were recorded."
+        : "Auernyx: No open infractions."]]);
+      assert.equal(r.log.includes("Infraction: inf-1") && r.log.includes("found something"), open === 1);
+      assert.equal(ran(root).length, 1);
+    }
+  });
+
+  test(`${via}: Skadi says it is a live scan and which market it uses, before it runs`, async () => {
+    const realFetch = globalThis.fetch;
+    const calls: unknown[] = [];
+    globalThis.fetch = (async (_url: unknown, init: any) => { calls.push(JSON.parse(init.body)); return new Response("{}"); }) as typeof fetch;
+    try {
+      const inputs = ["skadi Montrose", ...TYPED.slice(1)];
+      const no = makeRepo();
+      const refused = await vscode(no, daemonFor(no), { user: { command: APPLY, inputs, onApprove: () => undefined } });
+      assert.ok(refused.approvals[0].includes(`live lead scan. Market: ${todaysMarket()}, picked by weekday. A market typed in the command is ignored.`), refused.approvals[0]);
+      assert.equal(calls.length, 0);
+
+      const yes = makeRepo();
+      const r = await vscode(yes, daemonFor(yes), { user: { command: APPLY, inputs } });
+      assert.deepEqual([r.dialogs, r.infos], [[], ["Auernyx: Ran skadiLeadScan."]]);
+      assert.deepEqual(calls, [{ market: new Date().getDay() % 7 }]);
+    } finally {
+      globalThis.fetch = realFetch;
+    }
+  });
+
+  test(`${via}: Docker is refused before asking, because it isn't connected`, async () => {
+    for (const command of [ASK, APPLY]) {
+      const root = makeRepo();
+      const r = await vscode(root, daemonFor(root), { user: { command, inputs: ["docker", ...TYPED.slice(1), "APPLY"] } });
+      assert.match(r.dialogs[0], /not_connected[\s\S]*Docker isn't connected[\s\S]*Nothing ran/);
+      assert.deepEqual([r.titles, r.approvals], [["REFUSED"], []]);
+      assert.equal(ran(root).length, 0);
+    }
+  });
+
+  test(`${via}: a failed governance self-test says the repo is now locked, and why`, async () => {
+    const root = makeRepo();
+    const selfTest = (daemonRoot: string | null) => vscode(root, daemonRoot, { user: { command: APPLY, inputs: ["governance self-test", ...TYPED.slice(1)] } });
+    assert.deepEqual((await selfTest(null)).infos, ["Auernyx: Ran governanceSelfTest."]);
+    // The passing run left a Kintsugi record; change it so the next run fails.
+    const records = path.join(root, ".auernyx", "kintsugi", "ledger", "records");
+    const record = path.join(records, fs.readdirSync(records).filter((f) => f.endsWith(".json")).sort()[0]);
+    fs.writeFileSync(record, JSON.stringify({ ...JSON.parse(fs.readFileSync(record, "utf8")), requested_action: "TAMPERED" }));
+    const r = await selfTest(daemonFor(root));
+    const lock = JSON.parse(fs.readFileSync(path.join(root, "logs", "governance.lock.json"), "utf8"));
+    assert.equal(lock.locked, true);
+    assert.deepEqual([r.titles, r.infos], [["CHECK THE RECEIPT"], []]);
+    assert.ok(r.dialogs[0].includes(`The repo is now locked: ${lock.reason}`), r.dialogs[0]);
+  });
+
+  test(`${via}: a typo is unroutable, not refused`, async () => {
+    for (const command of [ASK, APPLY]) {
+      const root = makeRepo();
+      const r = await vscode(root, daemonFor(root), { user: { command, inputs: ["bogus"] } });
+      assert.deepEqual([r.dialogs, r.approvals, r.infos], [[], [], ['Auernyx: Unroutable intent: "bogus"']]);
+      assert.equal(ran(root).length, 0);
+    }
+  });
+
   test(`${via}: a command whose details VS Code can't pass on is refused before asking`, async () => {
     for (const [command, intent] of [
       [APPLY, "rollback restore KGS-1"],
@@ -196,6 +272,42 @@ test("a daemon for another repo runs nothing; only a read-only command may run l
   const r = await vscode(root, other, { pick: "Run locally", user: { command: APPLY, inputs: TYPED } });
   assert.deepEqual([r.titles, r.approvals, r.buttons], [["REFUSED"], [], [["Dismiss"]]]);
   assert.equal(ran(other).length + ran(root).length, 0);
+});
+
+test("a daemon too old to name its repo is said to need a restart, and runs nothing", async () => {
+  for (const [command, pick, count] of [[ASK, "Dismiss", 0], [ASK, "Run locally", 1], [APPLY, "Run locally", 0]] as const) {
+    const root = makeRepo();
+    const daemon = await startTestDaemon(root, { writeEnabled: true });
+    const sent: string[] = [];
+    // Older daemons (before #235) answered /plan without repoRoot.
+    const old = http.createServer((req, res) => {
+      const chunks: Buffer[] = [];
+      req.on("data", (c) => chunks.push(c));
+      req.on("end", async () => {
+        sent.push(req.url!);
+        const reply = await httpRequest(daemon.port, req.method!, req.url!, { headers: { "content-type": "application/json" }, body: Buffer.concat(chunks).toString("utf8") });
+        const json = reply.json as any;
+        delete json?.result?.repoRoot;
+        res.writeHead(reply.status, { "content-type": "application/json" }).end(JSON.stringify(json));
+      });
+    });
+    await new Promise<void>((resolve) => old.listen(0, "127.0.0.1", resolve));
+    const saved = process.env.AUERNYX_PORT;
+    process.env.AUERNYX_PORT = String((old.address() as { port: number }).port);
+    try {
+      const r = await runVsCode(root, (run) => run(), pick, { command, inputs: command === APPLY ? TYPED : ["scan"] });
+      assert.deepEqual([r.titles, r.approvals], [[command === APPLY ? "REFUSED" : "DAEMON NEEDS A RESTART"], []]);
+      assert.match(r.dialogs[0], /older version[\s\S]*Restart[\s\S]*Nothing ran/);
+      assert.doesNotMatch(r.dialogs[0], /another repo|unknown repo/);
+      assert.deepEqual(sent, ["/plan"]);
+      assert.equal(ran(root).length, count);
+    } finally {
+      old.close();
+      daemon.close();
+      if (saved === undefined) delete process.env.AUERNYX_PORT;
+      else process.env.AUERNYX_PORT = saved;
+    }
+  }
 });
 
 test("a repo opened through a symlink is still the same repo", async () => {
