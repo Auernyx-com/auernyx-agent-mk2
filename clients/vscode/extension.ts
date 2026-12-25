@@ -1,8 +1,12 @@
 import * as vscode from "vscode";
 import { createCore } from "../../core/server";
-import { DAEMON_BUSY, tryRunViaDaemon } from "../../core/daemonClient";
-import { createHumanApproval } from "../../core/approvals";
-import { capabilityRequiresApproval, CapabilityName, getCapabilityMeta } from "../../core/policy";
+import * as fs from "fs";
+import * as path from "path";
+import { DAEMON_BUSY, DAEMON_CHANGED, tryRunViaDaemon } from "../../core/daemonClient";
+import { Approval, createHumanApproval } from "../../core/approvals";
+import { loadConfig } from "../../core/config";
+import { Plan, planForIntent } from "../../core/planner";
+import { getCapabilityMeta } from "../../core/policy";
 import { runLifecycle } from "../../core/runLifecycle";
 import { isJudgmentActive } from "../../core/provenance";
 
@@ -17,7 +21,8 @@ import { isJudgmentActive } from "../../core/provenance";
  * 
  * Execution flow:
  * - First attempts to delegate to daemon (if running) for optional shared state
- * - Falls back to local execution if daemon unavailable
+ * - Runs locally if the daemon was never reached, or the person picks "Run locally"
+ * - Read-only plans are approved automatically; any other plan is shown first
  * - Uses VS Code APIs for UI (input boxes, dialogs, status bar)
  */
 
@@ -63,28 +68,92 @@ async function tryOpenJudgmentArt(repoRoot: string, channel: vscode.OutputChanne
     await vscode.commands.executeCommand("vscode.open", found);
 }
 
-async function getApprovalFromUser(
-    capability: string,
-    options?: { apply?: boolean }
-): Promise<ReturnType<typeof createHumanApproval> | null> {
-    const pick = await vscode.window.showWarningMessage(
-        `Approval required: ${capability}`,
-        { modal: true, detail: "Auernyx will not execute changes without explicit human approval." },
-        "Approve",
-        "Cancel"
-    );
+// The daemon answered the plan, then went away before any step was sent.
+const DAEMON_GONE = "daemon_gone";
+const DAEMON_OTHER_REPO = "daemon_other_repo";
+// Nothing ran, so a read-only command may still run here if the person says so.
+const NOTHING_RAN_TITLES: Record<string, string> = {
+    [DAEMON_BUSY]: "DAEMON BUSY",
+    [DAEMON_GONE]: "DAEMON STOPPED",
+    [DAEMON_CHANGED]: "DAEMON CHANGED",
+    [DAEMON_OTHER_REPO]: "DAEMON IS FOR ANOTHER REPO"
+};
 
+// Every step counts: a plan can start with a read-only preview and then write.
+function isReadOnlyPlan(plan: Plan): boolean {
+    return plan.steps.length > 0 && plan.steps.every(
+        (s) => s.type === "READ_ONLY" && getCapabilityMeta(s.tool?.name)?.readOnly === true
+    );
+}
+
+function isSameFolder(a: string, b: string): boolean {
+    const real = (p: string) => {
+        try {
+            return fs.realpathSync(p);
+        } catch {
+            return path.resolve(p);
+        }
+    };
+    return path.relative(real(a), real(b)) === "";
+}
+
+type PlanApproval = Approval & { acknowledgedRollbackPointIds?: string[] };
+
+// null: the person did not approve.
+async function getPlanApproval(
+    plan: Plan,
+    options: { repoRoot: string; via: "daemon" | "local"; apply: boolean }
+): Promise<PlanApproval | null> {
+    if (isReadOnlyPlan(plan)) return createHumanApproval("read-only auto-approved");
+
+    const { apply } = options;
+    const detail = [
+        apply ? "This will make changes." : "Preview only: nothing will be changed.",
+        "",
+        `Command: ${plan.intent}`,
+        `Repo: ${options.repoRoot}`,
+        `Runs: ${options.via === "daemon" ? "through the daemon" : "in VS Code, without the daemon"}`,
+        ...plan.steps.map((s) => `${s.id}: ${s.tool.name} (${s.type})`),
+        `Risk: ${plan.riskClass}`,
+        ...(apply ? plan.requiredEvidence.map((e) => `You confirm: ${e.description}`) : []),
+        ...(apply ? plan.rollbackPoints.map((r) => `To undo: ${r.description}`) : [])
+    ].join("\n");
+
+    // A modal box adds its own Cancel button.
+    const pick = await vscode.window.showWarningMessage(
+        apply ? "Approve these changes?" : "Approve this preview?",
+        { modal: true, detail },
+        "Approve"
+    );
     if (pick !== "Approve") return null;
 
     const reason = await vscode.window.showInputBox({
-        prompt: `Reason for approving ${capability}`,
-        placeHolder: "Why are you allowing this change?",
+        prompt: `Reason for approving ${plan.steps.map((s) => s.tool.name).join(", ")}`,
+        placeHolder: apply ? "Why are you allowing this change?" : "Why are you running this preview?",
+        ignoreFocusOut: true,
         validateInput: (v) => (v.trim().length > 0 ? null : "Reason is required")
     });
+    if (!reason?.trim()) return null;
+    if (!apply) return createHumanApproval(reason.trim());
 
-    if (!reason) return null;
-    const apply = options?.apply === true;
-    return createHumanApproval(reason.trim(), apply ? { apply: true, confirm: "APPLY" } : undefined);
+    // Typed by the person, never filled in for them. If none is configured,
+    // the write is refused with that reason.
+    const expected = loadConfig(options.repoRoot).governance.approverIdentity.trim();
+    let identity: string | undefined;
+    if (expected) {
+        identity = (await vscode.window.showInputBox({
+            prompt: `Approver identity required. Type identity (expected: ${expected})`,
+            ignoreFocusOut: true,
+            validateInput: (v) => (v.trim().length > 0 ? null : "Identity is required")
+        }))?.trim();
+        if (!identity) return null;
+    }
+
+    return {
+        ...createHumanApproval(reason.trim(), { identity, apply: true, confirm: "APPLY" }),
+        // The rollback notes were shown in the box above.
+        acknowledgedRollbackPointIds: plan.rollbackPoints.map((r) => r.id)
+    };
 }
 
 // After a receipt failure: list what the finished steps did, so nobody re-runs
@@ -116,8 +185,12 @@ function nextValidStateForRefusal(code: string, reason: string, mayHaveRun: bool
     }
     if (mayHaveRun) return "Open the receipt and check what ran before trying again.";
     if (code === DAEMON_BUSY) return "Wait for the daemon to finish, then try again.";
-    if (code === "obsidian_judgment") return "Monitor-only: run Scan/Memory; fix provenance or enable write to create genesis.";
+    if (reason === "preflight_git_dirty") return "Commit or stash your changes, then try again.";
+    if (reason.startsWith("no_authority")) return "Type the approver identity exactly as set in config/auernyx.config.json (governance.approverIdentity).";
+    if (code === "obsidian_judgment" || reason === "obsidian_judgment_active") return "Monitor-only: run Scan/Memory; fix provenance or enable write to create genesis.";
     if (code === "approval_required" || code === "step_approval_required") return "Provide explicit approval (human) for the requested capability.";
+    if (code === DAEMON_CHANGED || code === DAEMON_GONE) return "Nothing ran. Try again.";
+    if (code === DAEMON_OTHER_REPO) return "Stop that daemon, or start one for this repo, then try again.";
     if (code === "REFUSE_WRITE_GATE_MISSING") return "Set AUERNYX_WRITE_ENABLED=1 and use an Apply command/flag.";
     if (code === "REFUSE_CANON_NOT_IGNORED") return "Add .canon/ and var/canon/ to .gitignore, then retry Apply.";
     if (code === "PRECONDITIONS_NOT_MET") return "Ensure git is available and working tree is clean (or explicitly allow dirty for apply).";
@@ -254,7 +327,6 @@ export async function activate(context: vscode.ExtensionContext) {
     async function runWithRails(params: {
         intent: string;
         daemonInput?: unknown;
-        approval?: ReturnType<typeof createHumanApproval>;
         apply?: boolean;
     }): Promise<void> {
         uiState.status = "RUNNING";
@@ -270,77 +342,101 @@ export async function activate(context: vscode.ExtensionContext) {
         try {
             rails.appendLine("Step 2: Check");
 
-            // Try daemon first.
-            let daemon = await tryRunViaDaemon({
+            const opts = {
                 repoRoot: root,
                 onSlowStep: () => rails.appendLine("Daemon is still working. Closing this won't stop the run."),
-            }, params.intent, params.daemonInput, params.approval);
-            if (daemon?.error === DAEMON_BUSY) {
-                // Nothing ran, so a read-only command may run here if the person says so.
-                const wanted = core.router.route({ raw: params.intent });
-                if (wanted && getCapabilityMeta(wanted).readOnly) {
-                    rails.appendLine(`DAEMON BUSY: ${daemon.reason}`);
-                    const picked = await vscode.window.showErrorMessage("DAEMON BUSY", { modal: true, detail: daemon.reason }, "Run locally", "Dismiss");
-                    if (picked !== "Run locally") {
-                        uiState.status = "READY";
-                        uiState.lastReasonCode = DAEMON_BUSY;
-                        renderStatus();
-                        return;
-                    }
-                    rails.appendLine("Running locally, without the daemon.");
-                    daemon = null;
+            };
+            const apply = params.apply === true;
+            const notApproved = async () => {
+                uiState.status = "REFUSED";
+                uiState.lastReasonCode = "approval_required";
+                renderStatus();
+                await showRefused(root, rails, { code: "approval_required", reason: "User did not approve" });
+            };
+            const sayRan = (name: string, plan: Plan | undefined) => {
+                const previewOnly = plan !== undefined && !apply && !isReadOnlyPlan(plan);
+                const message = previewOnly ? `Preview only, nothing changed (${name}).` : `Ran ${name}.`;
+                rails.appendLine(message);
+                vscode.window.showInformationMessage(`Auernyx: ${message}`);
+            };
+
+            // Try daemon first. Without an approval it only answers with the plan.
+            let daemon = await tryRunViaDaemon(opts, params.intent, params.daemonInput);
+            const daemonPlan = daemon?.error === "step_approval_required"
+                ? (daemon.result as { plan?: Plan } | undefined)?.plan
+                : undefined;
+            if (daemon && daemonPlan) {
+                const daemonRepoRoot = daemon.daemonRepoRoot;
+                if (!daemonRepoRoot || !isSameFolder(daemonRepoRoot, root)) {
+                    daemon = {
+                        ok: false,
+                        error: DAEMON_OTHER_REPO,
+                        reason: `The daemon works on ${daemonRepoRoot ?? "an unknown repo"}, but VS Code has ${root} open. Nothing ran.`
+                    };
+                } else {
+                    const approval = await getPlanApproval(daemonPlan, { repoRoot: root, via: "daemon", apply });
+                    if (!approval) return await notApproved();
+                    daemon = await tryRunViaDaemon(
+                        { ...opts, approved: { planId: daemonPlan.planId, daemonRepoRoot } },
+                        params.intent, params.daemonInput, approval
+                    ) ?? { ok: false, error: DAEMON_GONE, reason: "The daemon went away before the command was sent. Nothing ran." };
                 }
             }
-            if (daemon !== null) {
-                if (!daemon.ok && daemon.error === "approval_required") {
-                    uiState.status = "REFUSED";
-                    uiState.lastReasonCode = "approval_required";
+
+            const capability = core.router.route({ raw: params.intent });
+            const localPlan = capability ? planForIntent(core.router, params.intent, params.daemonInput) : undefined;
+
+            const nothingRanTitle = NOTHING_RAN_TITLES[daemon?.error ?? ""];
+            if (daemon && nothingRanTitle && localPlan && isReadOnlyPlan(localPlan)) {
+                const why = daemon.reason ?? "Nothing ran.";
+                rails.appendLine(`${nothingRanTitle}: ${why}`);
+                const picked = await vscode.window.showErrorMessage(nothingRanTitle, { modal: true, detail: why }, "Run locally", "Dismiss");
+                if (picked !== "Run locally") {
+                    uiState.status = "READY";
+                    uiState.lastReasonCode = daemon.error;
                     renderStatus();
-                    await showRefused(root, rails, { code: "approval_required", reason: "Daemon requires approval" });
                     return;
                 }
+                rails.appendLine("Running locally, without the daemon.");
+                daemon = null;
+            }
+            if (daemon !== null) {
+                uiState.lastReceiptPath = daemon.receiptDirPath;
                 if (!daemon.ok) {
                     uiState.status = "REFUSED";
                     uiState.lastReasonCode = String(daemon.error ?? "daemon_error");
                     renderStatus();
                     if (daemon.reason) appendStepOutputs(rails, daemon.result);
-                    await showRefused(root, rails, { code: daemon.error ?? "daemon_error", reason: daemon.reason ?? daemon.error ?? "daemon error" }, undefined, daemon.mayHaveRun);
+                    await showRefused(root, rails, { code: daemon.error ?? "daemon_error", reason: daemon.reason ?? daemon.error ?? "daemon error" }, daemon.receiptDirPath, daemon.mayHaveRun);
                     return;
                 }
 
                 rails.appendLine("Step 3: Receipt");
                 rails.appendLine("Via: daemon");
-                vscode.window.showInformationMessage(`Auernyx: Ran ${daemon.capability ?? "capability"}.`);
+                if (daemon.receiptDirPath) rails.appendLine(`Receipt: ${daemon.receiptDirPath}`);
+                sayRan(daemon.capability ?? "capability", daemonPlan);
                 uiState.status = "READY";
                 renderStatus();
                 return;
             }
 
-            const capability = core.router.route({ raw: params.intent });
             rails.appendLine(`Capability: ${capability ?? "(unroutable)"}`);
-            if (!capability) {
+            if (!localPlan) {
                 vscode.window.showInformationMessage(`Auernyx: Unroutable intent: "${params.intent}"`);
                 uiState.status = "READY";
                 renderStatus();
                 return;
             }
 
-            const needsApproval = capabilityRequiresApproval(capability as CapabilityName);
-            const approval = needsApproval ? await getApprovalFromUser(capability, { apply: params.apply === true }) : null;
-            if (needsApproval && !approval) {
-                uiState.status = "REFUSED";
-                uiState.lastReasonCode = "approval_required";
-                renderStatus();
-                await showRefused(root, rails, { code: "approval_required", reason: "User did not approve" });
-                return;
-            }
+            const approval = await getPlanApproval(localPlan, { repoRoot: root, via: "local", apply });
+            if (!approval) return await notApproved();
 
             const lifecycle = await runLifecycle({
                 router: core.router,
                 ctx: { repoRoot: root, sessionId: core.sessionId, ledger: core.ledger },
                 intent: params.intent,
                 input: params.daemonInput,
-                approval: approval ?? params.approval ?? undefined,
+                stepApprovals: localPlan.steps.map((s) => ({ ...approval, stepId: s.id })),
             });
 
             rails.appendLine("Step 3: Receipt");
@@ -358,7 +454,7 @@ export async function activate(context: vscode.ExtensionContext) {
 
             uiState.status = "READY";
             renderStatus();
-            vscode.window.showInformationMessage(`Auernyx: Ran ${capability}.`);
+            sayRan(String(lifecycle.capability ?? capability), localPlan);
 
             rails.appendLine("\nCloseout reminder:");
             rails.appendLine("Run baseline pre-check at start, baseline post-check at end of workday; SHA-256 hash + verify + push to git before closing.");

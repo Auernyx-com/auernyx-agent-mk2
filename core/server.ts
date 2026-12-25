@@ -1484,6 +1484,8 @@ export function startDaemon(repoRoot: string) {
                             plan: lifecycle.plan,
                             missingStepIds: lifecycle.missingStepIds ?? [],
                             receipt: lifecycle.receipt,
+                            // So the client can tell which repo it would change.
+                            repoRoot: path.resolve(repoRoot),
                         }
                     } satisfies DaemonRunResponse);
                 }
