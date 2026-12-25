@@ -21,7 +21,8 @@ the self-test, also when that happened before this update.
 - **A way out when there is no backup:** `governanceUnlock` lists what is lost and gives a
   hash. `governance unlock --accept-loss <hash>` with typed `APPLY` accepts exactly that
   list. The loss stays on record, nothing is deleted, and the policy goes to
-  `WITHIN_TOLERANCE`.
+  `WITHIN_TOLERANCE`. If the seal is damaged too, `provenanceReseal` goes first: it works
+  with lost records then, and leaves the install locked for that unlock.
 - **Policy changes** are recorded before they take effect: no record, no change. Their
   severity was upside down (the lowest risk was recorded as `HIGH`); older records keep
   what they say.

@@ -17,11 +17,12 @@ import {
   verifyProvenance,
 } from "../core/provenance";
 import { provenanceReseal } from "../capabilities/provenanceReseal";
+import { governanceUnlock } from "../capabilities/governanceUnlock";
 import { governanceSelfTest } from "../capabilities/governanceSelfTest";
 import { createRouter } from "../core/router";
 import { createPolicy } from "../core/policy";
 import { readGovernanceLock, writeGovernanceLock } from "../core/governanceLock";
-import { getKintsugiPolicy, readFailures } from "../core/kintsugi/memory";
+import { getKintsugiPolicy, readFailures, recordRefusal, verifyKintsugiIntegrity } from "../core/kintsugi/memory";
 import { mondayTier2Review } from "../capabilities/mondayTier2Review";
 import { runLifecycle } from "../core/runLifecycle";
 import { runSentinelScan } from "../core/feneris";
@@ -661,4 +662,35 @@ test("end to end through runLifecycle: preview, then apply with the previewed ha
   assert.equal(second.result[0].output.ok, true, JSON.stringify(second.result[0].output));
   assert.equal(verifyProvenance(repoRoot).ok, true);
   assert.equal(isJudgmentActive(repoRoot), false);
+});
+
+test("a damaged seal and lost Kintsugi records together: re-seal first, locked, then unlock accepts the loss", async () => {
+  for (const loseAll of [false, true]) {
+    const repoRoot = sealedRepo();
+    for (let i = 0; i < 3; i++) {
+      await recordRefusal(repoRoot, { system: "t", requested_action: "a", refusal_reason: "HIL_REQUIRED", policy_refs: [], risk_level: "LOW", what_would_be_required: "x" });
+    }
+    const ledger = path.join(repoRoot, ".auernyx", "kintsugi", "ledger");
+    const tip = JSON.parse(fs.readFileSync(path.join(ledger, "chain-tip.json"), "utf8")).lastRecordHash;
+    if (loseAll) fs.rmSync(ledger, { recursive: true });
+    else {
+      const records = path.join(ledger, "records");
+      const newest = fs.readdirSync(records).find((f) => fs.readFileSync(path.join(records, f), "utf8").includes(`"record_hash":"${tip}"`))!;
+      fs.rmSync(path.join(records, newest));
+    }
+    fs.rmSync(genesisPath(repoRoot));
+
+    const result = await apply(repoRoot);
+    assert.equal(result.ok, true, JSON.stringify(result));
+    assert.ok(result.recordProblems.length > 0);
+    assert.equal(verifyProvenance(repoRoot).ok, true);
+    assert.equal(readGovernanceLock(repoRoot).locked, true, "nothing runs until the loss is accepted");
+    assert.equal((await verifyKintsugiIntegrity(repoRoot)).ok, false, "the re-seal doesn't hide the loss");
+
+    const shown = (await governanceUnlock(ctx(repoRoot, approval()))) as any;
+    assert.equal(shown.error, "KINTSUGI_RECORDS_LOST");
+    assert.equal(((await governanceUnlock(ctx(repoRoot, approval()), shown.confirm)) as any).ok, true);
+    assert.equal(readGovernanceLock(repoRoot).locked, false);
+    assert.equal((await verifyKintsugiIntegrity(repoRoot)).ok, true);
+  }
 });
