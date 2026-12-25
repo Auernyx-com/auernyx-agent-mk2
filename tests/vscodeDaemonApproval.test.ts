@@ -41,12 +41,24 @@ function receipts(root: string) {
     };
   });
 }
+// One secret for every daemon and client, as when AUERNYX_SECRET is set for the
+// whole machine. Without it each repo has its own and refuses the others.
+async function withSharedSecret<T>(fn: () => Promise<T>): Promise<T> {
+  const saved = process.env.AUERNYX_SECRET;
+  process.env.AUERNYX_SECRET = "shared";
+  try {
+    return await fn();
+  } finally {
+    if (saved === undefined) delete process.env.AUERNYX_SECRET;
+    else process.env.AUERNYX_SECRET = saved;
+  }
+}
 const ran = (root: string) => receipts(root).filter((r) => r.approvals.length > 0);
 
 // daemonRoot null = no daemon (nothing listens on port 1).
 async function vscode(root: string, daemonRoot: string | null, args: { pick?: string; user?: Parameters<typeof runVsCode>[3]; write?: boolean } = {}) {
   const write = args.write !== false;
-  const daemon: TestDaemon | null = daemonRoot ? await startTestDaemon(daemonRoot, { writeEnabled: write }) : null;
+  const daemon: TestDaemon | null = daemonRoot ? await startTestDaemon(daemonRoot, { writeEnabled: write, secret: process.env.AUERNYX_SECRET }) : null;
   const saved = { port: process.env.AUERNYX_PORT, write: process.env.AUERNYX_WRITE_ENABLED };
   process.env.AUERNYX_PORT = String(daemon?.port ?? 1);
   process.env.AUERNYX_WRITE_ENABLED = write ? "1" : "0";
@@ -258,7 +270,7 @@ for (const via of ["daemon", "local"] as const) {
   });
 }
 
-test("a daemon for another repo runs nothing; only a read-only command may run locally, if picked", async () => {
+test("a daemon for another repo runs nothing; only a read-only command may run locally, if picked", () => withSharedSecret(async () => {
   for (const [pick, count] of [["Dismiss", 0], ["Run locally", 1]] as const) {
     const [root, other] = [makeRepo(), makeRepo()];
     const r = await vscode(root, other, { pick });
@@ -271,7 +283,7 @@ test("a daemon for another repo runs nothing; only a read-only command may run l
   const r = await vscode(root, other, { pick: "Run locally", user: { command: APPLY, inputs: TYPED } });
   assert.deepEqual([r.titles, r.approvals, r.buttons], [["REFUSED"], [], [["Dismiss"]]]);
   assert.equal(ran(other).length + ran(root).length, 0);
-});
+}));
 
 test("a daemon too old to name its repo is said to need a restart, and runs nothing", async () => {
   for (const [command, pick, count] of [[ASK, "Dismiss", 0], [ASK, "Run locally", 1], [APPLY, "Run locally", 0]] as const) {
@@ -317,10 +329,25 @@ test("a repo opened through a symlink is still the same repo", async () => {
   assert.deepEqual(r.infos, ["Auernyx: Ran scanRepo."]);
 });
 
-test("a daemon that stops, or is swapped for another repo's, while the person approves runs nothing anywhere", async () => {
+test("another repo's daemon refuses the secret; only a read-only command may run locally, if picked", async () => {
+  for (const [pick, count] of [["Dismiss", 0], ["Run locally", 1]] as const) {
+    const [root, other] = [makeRepo(), makeRepo()];
+    const r = await vscode(root, other, { pick });
+    assert.deepEqual(r.titles, ["DAEMON DID NOT ACCEPT THE SECRET"]);
+    assert.match(r.dialogs[0], /Nothing ran[\s\S]*another repo/);
+    assert.equal(ran(other).length, 0);
+    assert.equal(ran(root).length, count);
+  }
+  const [root, other] = [makeRepo(), makeRepo()];
+  const r = await vscode(root, other, { pick: "Run locally", user: { command: APPLY, inputs: TYPED } });
+  assert.deepEqual([r.titles, r.approvals, r.buttons], [["REFUSED"], [], [["Dismiss"]]]);
+  assert.equal(ran(other).length + ran(root).length, 0);
+});
+
+test("a daemon that stops, or is swapped for another repo's, while the person approves runs nothing anywhere", () => withSharedSecret(async () => {
   for (const swap of [false, true]) {
     const [root, other] = [makeRepo(), makeRepo()];
-    const first = await startTestDaemon(root, { writeEnabled: true });
+    const first = await startTestDaemon(root, { writeEnabled: true, secret: "shared" });
     let second: TestDaemon | undefined;
     const saved = process.env.AUERNYX_PORT;
     process.env.AUERNYX_PORT = String(first.port);
@@ -330,7 +357,7 @@ test("a daemon that stops, or is swapped for another repo's, while the person ap
         inputs: TYPED,
         onApprove: async () => {
           if (swap) {
-            second = await startTestDaemon(other, { writeEnabled: true });
+            second = await startTestDaemon(other, { writeEnabled: true, secret: "shared" });
             process.env.AUERNYX_PORT = String(second.port);
           } else {
             first.server.closeAllConnections();
@@ -349,7 +376,7 @@ test("a daemon that stops, or is swapped for another repo's, while the person ap
       else process.env.AUERNYX_PORT = saved;
     }
   }
-});
+}));
 
 test("a daemon with receipts turned off still names its repo", async () => {
   const root = makeRepo();

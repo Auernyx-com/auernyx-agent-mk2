@@ -27,9 +27,10 @@ function makeInitializedRepoRoot(): string {
   // raise an infraction, not every fresh-system signal at once.
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mk2-feneris-test-"));
   fs.writeFileSync(path.join(dir, "package.json"), JSON.stringify({ name: "test-project" }));
-  ensureGenesisRecord(dir, { writeEnabled: true });
   fs.mkdirSync(path.join(dir, "config"), { recursive: true });
   fs.writeFileSync(path.join(dir, "config", "allowlist.json"), JSON.stringify({ allowedCapabilities: ["scanRepo"] }));
+  // Sealed last: editing the allowlist after the seal is itself a finding.
+  ensureGenesisRecord(dir, { writeEnabled: true });
   // An existing (even if empty) receipts dir avoids the always-fires
   // FENERIS.RECEIPT.STORE_MISSING info infraction that a truly fresh repo
   // would raise — "initialized" here means "has run before," not "never

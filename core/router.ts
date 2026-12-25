@@ -5,7 +5,7 @@ import { capabilityRequiresApproval, CapabilityName, getCapabilityMeta, Policy }
 import { Approval, ApprovalRequiredError, approvalIdentity, isValidApproval, isValidStepApproval, StepApproval } from "./approvals";
 import { loadConfig } from "./config";
 import { readGovernanceLock } from "./governanceLock";
-import { isJudgmentActive } from "./provenance";
+import { judgmentInForce } from "./provenance";
 import { getKintsugiPolicy, isRiskToleranceFailClosed } from "./kintsugi/memory";
 import type { PlanStep } from "./planner";
 
@@ -63,11 +63,11 @@ export function createRouter(policy: Policy, capabilities: Record<CapabilityName
         // governanceUnlock is the way out of the lock. It writes only a seal
         // record, a sealed copy and its Kintsugi record, and only with typed
         // APPLY, the approver named in the seal, and every self-test check.
-        if (isJudgmentActive(ctx.repoRoot)) {
-            const meta = getCapabilityMeta(capability);
-            if (!meta.readOnly && capability !== "provenanceReseal") {
-                throw new Error("obsidian_judgment_active");
-            }
+        //
+        // The seal is checked again here, right before the write, instead of
+        // trusting that an earlier check managed to leave its marker file.
+        if (!getCapabilityMeta(capability).readOnly && capability !== "provenanceReseal" && judgmentInForce(ctx.repoRoot)) {
+            throw new Error("obsidian_judgment_active");
         }
 
         const cfg = loadConfig(ctx.repoRoot);

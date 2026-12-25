@@ -789,12 +789,46 @@ export function readJudgment(repoRoot: string): JudgmentRecord | null {
     }
 }
 
-export function isJudgmentActive(repoRoot: string): boolean {
-    const j = readJudgment(repoRoot);
-    return Boolean(j?.active);
+// Why writes must be refused right now, or null. The seal itself decides, so a
+// marker that is missing, damaged or could not be written changes nothing. An
+// active marker still counts until a passing run clears it.
+export function judgmentInForce(repoRoot: string): JudgmentRecord["failure"] | null {
+    const live = verifyProvenance(repoRoot);
+    if (!live.ok) return { code: live.code, reason: live.reason, details: live.details };
+    const marker = readJudgment(repoRoot);
+    return marker?.active ? markerFailure(marker) : null;
 }
 
-export function activateJudgment(repoRoot: string, failure: Extract<ProvenanceStatus, { ok: false }>) {
+// A hand-edited or damaged marker can be active and name no failure.
+function markerFailure(marker: JudgmentRecord): JudgmentRecord["failure"] {
+    return marker.failure ?? { code: "genesis_parse_error", reason: "judgment.json is active but does not say why" };
+}
+
+// For showing the state outside a run. An install where nothing
+// has run yet isn't under Judgment; the router refuses its writes
+// either way (judgmentInForce). activated_at is null when no marker says when.
+export type ActiveJudgment = Omit<JudgmentRecord, "activated_at"> & { activated_at: string | null };
+
+export function activeJudgment(repoRoot: string): ActiveJudgment | null {
+    const marker = readJudgment(repoRoot);
+    if (marker?.active) return { active: true, activated_at: marker.activated_at ?? null, failure: markerFailure(marker) };
+    const live = verifyProvenance(repoRoot);
+    if (live.ok) return null;
+    // Nothing has run here yet. Once something has, a missing genesis counts.
+    if (live.code === "genesis_missing" && !fs.existsSync(provenanceDir(repoRoot))) return null;
+    return { active: true, activated_at: null, failure: { code: live.code, reason: live.reason, details: live.details } };
+}
+
+export function isJudgmentActive(repoRoot: string): boolean {
+    return activeJudgment(repoRoot) !== null;
+}
+
+// The marker is a record, not the lock: writes are refused even if this fails.
+// The caller must report a failed write.
+export function activateJudgment(
+    repoRoot: string,
+    failure: Extract<ProvenanceStatus, { ok: false }>
+): { written: true } | { written: false; error: string } {
     try {
         const dir = provenanceDir(repoRoot);
         ensureDir(dir);
@@ -805,8 +839,11 @@ export function activateJudgment(repoRoot: string, failure: Extract<ProvenanceSt
         };
         fs.writeFileSync(judgmentPath(repoRoot), JSON.stringify(record, null, 2) + "\n", "utf8");
         appendProvenanceAudit(repoRoot, { kind: "judgment.activated", data: record.failure });
-    } catch {
-        // ignore
+        return { written: true };
+    } catch (e) {
+        const error = e instanceof Error ? e.message : String(e);
+        appendProvenanceAudit(repoRoot, { kind: "judgment.write_failed", data: { error } });
+        return { written: false, error };
     }
 }
 

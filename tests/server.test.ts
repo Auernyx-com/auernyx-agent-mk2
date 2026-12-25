@@ -239,12 +239,12 @@ test("the wrong secret is rejected the same as no secret at all", async () => {
   }
 });
 
-test("with no secret configured, protected routes are open (single-machine dev default)", async () => {
+test("with no secret configured, protected routes still need the daemon's saved one", async () => {
   const repoRoot = makeServerRepoRoot();
   const daemon = await startTestDaemon(repoRoot); // no secret option
   try {
-    const r = await httpRequest(daemon.port, "GET", "/config");
-    assert.equal(r.status, 200);
+    assert.equal((await httpRequest(daemon.port, "GET", "/config", { noSecret: true })).status, 401);
+    assert.equal((await httpRequest(daemon.port, "GET", "/config")).status, 200);
   } finally {
     daemon.close();
   }

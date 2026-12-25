@@ -4,6 +4,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { createRouter } from "../core/router";
+import { ensureGenesisRecord } from "../core/provenance";
 import { createPolicy } from "../core/policy";
 import { writeGovernanceLock } from "../core/governanceLock";
 import { governanceUnlock } from "../capabilities/governanceUnlock";
@@ -35,6 +36,8 @@ function makeTempRepoRoot(): string {
       // WITHIN_TOLERANCE, the exact state that produced the deadlock.
     })
   );
+  // A run seals the install before the router is asked; do the same here.
+  assert.equal(ensureGenesisRecord(dir, { writeEnabled: true }).created, true);
   return dir;
 }
 

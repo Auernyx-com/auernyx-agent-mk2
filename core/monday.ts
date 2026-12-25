@@ -7,7 +7,7 @@ import * as path from "path";
 import { sha256Hex } from "./crypto";
 import { readOpenInfractions, type FenerisInfraction, type FenerisInfractionStatus } from "./feneris";
 import type { GovernanceLock } from "./governanceLock";
-import type { JudgmentRecord } from "./provenance";
+import type { ActiveJudgment } from "./provenance";
 
 // ─── LLM adapter interface ────────────────────────────────────────────────────
 
@@ -284,7 +284,7 @@ export function formatGovernanceLockForHuman(lock: GovernanceLock, repoRoot: str
 
 // ─── Obsidian's Judgment formatting ──────────────────────────────────────────
 
-export function formatJudgmentForHuman(judgment: JudgmentRecord, repoRoot: string): string {
+export function formatJudgmentForHuman(judgment: ActiveJudgment, repoRoot: string): string {
     const persona = loadMondayPersona(repoRoot);
 
     const lines: string[] = [
@@ -293,7 +293,7 @@ export function formatJudgmentForHuman(judgment: JudgmentRecord, repoRoot: strin
         `${persona.member}:`,
         `Provenance has failed. All non-read-only operations are blocked until the integrity issue is resolved.`,
         ``,
-        `Activated: ${judgment.activated_at}`,
+        `Activated: ${judgment.activated_at ?? "time unknown (the marker file is missing or unreadable)"}`,
         `Failure:   ${judgment.failure.code} — ${judgment.failure.reason}`,
     ];
 

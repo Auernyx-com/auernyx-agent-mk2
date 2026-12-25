@@ -44,12 +44,14 @@ import * as fs from "fs";
 import * as path from "path";
 import { getKintsugiPolicy, policyHash, verifyKintsugiIntegrity } from "./kintsugi/memory";
 import { runLifecycle } from "./runLifecycle";
-import { ensureGenesisRecord, verifyProvenance, activateJudgment, clearJudgment, appendProvenanceAudit, readJudgment, recordSealedCopyIfMissing } from "./provenance";
+import { ensureGenesisRecord, verifyProvenance, activateJudgment, clearJudgment, appendProvenanceAudit, judgmentInForce, recordSealedCopyIfMissing } from "./provenance";
+import { configuredDaemonSecret, loadOrCreateDaemonSecret } from "./daemonSecret";
+import { checkRequestSource } from "./requestSource";
 import { readGovernanceLock } from "./governanceLock";
 import { infractionLogProblem, readOpenInfractions } from "./feneris";
 import { getModuleHealthStatus } from "./moduleRegistry";
 
-function daemonLockPathForRepo(repoRoot: string): string {
+export function daemonLockPathForRepo(repoRoot: string): string {
     const normalized = path.resolve(repoRoot).toLowerCase();
     const hash = crypto.createHash("sha256").update(normalized).digest("hex").slice(0, 16);
     return path.join(os.tmpdir(), `auernyx-mk2-daemon-${hash}.lock`);
@@ -126,7 +128,11 @@ export function createCore(repoRoot: string): AuernyxCore {
     ensureGenesisRecord(repoRoot, { writeEnabled: cfg.writeEnabled });
     const prov = verifyProvenance(repoRoot);
     if (!prov.ok) {
-        activateJudgment(repoRoot, prov);
+        const marker = activateJudgment(repoRoot, prov);
+        if (!marker.written) {
+            // eslint-disable-next-line no-console
+            console.error(`[daemon] Judgment is on, but its marker file can't be written: ${marker.error}. Writes are still refused.`);
+        }
         appendProvenanceAudit(repoRoot, { kind: "startup.provenance.fail", data: prov });
     } else {
         clearJudgment(repoRoot);
@@ -367,7 +373,7 @@ function uiHtml(): string {
 
         <div class="row">
             <label for="secret">Secret</label>
-            <input id="secret" placeholder="Optional (x-auernyx-secret)" />
+            <input id="secret" type="password" autocomplete="off" placeholder="Paste once: AUERNYX_SECRET, or what is in .auernyx/daemon.secret" />
         </div>
 
         <div class="row">
@@ -862,10 +868,10 @@ function getHeader(req: http.IncomingMessage, name: string): string | undefined 
     return Array.isArray(header) ? header[0] : header;
 }
 
-function requireSecretIfConfigured(req: http.IncomingMessage, res: http.ServerResponse, secret: string): boolean {
-    if (secret.trim().length === 0) return true;
+function requireSecret(req: http.IncomingMessage, res: http.ServerResponse, secret: string): boolean {
     const provided = getHeader(req, "x-auernyx-secret");
-    if (typeof provided !== "string" || provided !== secret) {
+    const digest = (v: string) => crypto.createHash("sha256").update(v).digest();
+    if (typeof provided !== "string" || !crypto.timingSafeEqual(digest(provided), digest(secret))) {
         writeJson(res, 401, { ok: false, error: "unauthorized" } satisfies DaemonRunResponse);
         return false;
     }
@@ -966,7 +972,7 @@ interface TreeHealth {
 }
 
 async function computeTreeHealth(repoRoot: string): Promise<TreeHealth> {
-    const judgment = readJudgment(repoRoot);
+    const judgment = judgmentInForce(repoRoot);
     const lock = readGovernanceLock(repoRoot);
     const openInfractions = readOpenInfractions(repoRoot);
     // A damaged log reads as empty. Both counts are then unknown (null), not 0.
@@ -986,12 +992,12 @@ async function computeTreeHealth(repoRoot: string): Promise<TreeHealth> {
     ).length;
 
     return {
-        root:   judgment?.active          ? "OUT_OF_TOLERANCE" : "WITHIN_TOLERANCE",
+        root:   judgment                  ? "OUT_OF_TOLERANCE" : "WITHIN_TOLERANCE",
         trunk:  lock.locked               ? "OUT_OF_TOLERANCE" : "WITHIN_TOLERANCE",
         branch: (logProblem || criticalErrorCount > 0 || !kintsugi.ok || unreachableCount > 0) ? "OUT_OF_TOLERANCE" : "WITHIN_TOLERANCE",
         leaf:   (logProblem || warnInfoCount > 0) ? "OUT_OF_TOLERANCE" : "WITHIN_TOLERANCE",
         detail: {
-            root:   { judgment_active: Boolean(judgment?.active) },
+            root:   { judgment_active: judgment !== null },
             trunk:  { locked: lock.locked, ...(lock.reason ? { reason: lock.reason } : {}) },
             branch: { critical_error_infractions: logProblem ? null : criticalErrorCount, ...(logProblem ? { infraction_log_problem: logProblem } : {}), kintsugi_ok: kintsugi.ok, modules: moduleHealth },
             leaf:   { warn_info_infractions: logProblem ? null : warnInfoCount }
@@ -999,15 +1005,12 @@ async function computeTreeHealth(repoRoot: string): Promise<TreeHealth> {
     };
 }
 
-// Independent-audit finding (2026-09-08, round 10, medium): requireSecretIfConfigured()
-// fails OPEN when no secret is configured -- every /run, /plan, /step, and
-// every other route is reachable with zero authentication at all. That is a
-// reasonable default for the actual default (host 127.0.0.1 -- only local
-// processes on the same machine can reach it), but nothing here stops an
+// Independent-audit finding (2026-09-08, round 10, medium): nothing stops an
 // operator from setting AUERNYX_HOST to a non-loopback address (to expose
 // the daemon on a LAN or the open internet) without ALSO setting
-// AUERNYX_SECRET, silently combining "reachable from anywhere" with
-// "requires nothing to control it" -- including every controlled operation
+// AUERNYX_SECRET. Since 2026-12-25 the daemon always has a secret (it saves
+// its own when none is set), but going off this machine still takes one the
+// operator chose on purpose. What is at stake is everything it can do -- including every controlled operation
 // this daemon gates behind an Approval object, since approverIdentity is a
 // plain string match, not a real credential, and provides no protection on
 // its own against a caller who can just supply a matching value. Fail
@@ -1020,19 +1023,29 @@ export function assertSafeToBind(host: string, secretConfigured: boolean): void 
     throw new Error(
         `refusing to start: AUERNYX_HOST is ${JSON.stringify(host)} (not loopback) with no ` +
         `AUERNYX_SECRET/daemon.secret configured -- this would expose every capability, ` +
-        `including controlled operations, to anyone who can reach ${host} with zero ` +
-        `authentication. Set AUERNYX_SECRET (or config daemon.secret) before binding to a ` +
+        `including controlled operations, to anyone who can reach ${host}. ` +
+        `Set AUERNYX_SECRET (or config daemon.secret) before binding to a ` +
         `non-loopback host, or bind to 127.0.0.1 instead.`
     );
 }
 
 export function startDaemon(repoRoot: string) {
     const instance = acquireSingleInstanceLock(repoRoot);
+    try {
+        return startLockedDaemon(repoRoot, instance);
+    } catch (e) {
+        // A start that fails must not leave its lock for the next one to trip on.
+        instance.release();
+        throw e;
+    }
+}
+
+function startLockedDaemon(repoRoot: string, instance: { release: () => void }) {
     const cfg = loadConfig(repoRoot);
     const host = process.env.AUERNYX_HOST ?? cfg.daemon.host;
     const port = process.env.AUERNYX_PORT ? Number(process.env.AUERNYX_PORT) : cfg.daemon.port;
-    const secret = process.env.AUERNYX_SECRET ?? (cfg.daemon.secret ?? "");
-    assertSafeToBind(host, secret.trim().length > 0);
+    assertSafeToBind(host, configuredDaemonSecret(repoRoot) !== null);
+    const { secret, savedAt: secretSavedAt } = loadOrCreateDaemonSecret(repoRoot);
     const maxBodyBytes = Number(process.env.AUERNYX_MAX_BODY_BYTES ?? cfg.daemon.maxBodyBytes ?? 65536);
 
     const windowMs = Number(process.env.AUERNYX_RATE_WINDOW_MS ?? cfg.daemon.rateLimit?.windowMs ?? 10_000);
@@ -1059,9 +1072,47 @@ export function startDaemon(repoRoot: string) {
     const core = createCore(repoRoot);
     core.ledger.append(core.sessionId, "daemon.start", { host, port, repoRoot });
 
+    // Refusals go to the ledger, at most one entry per reason per minute: a web
+    // page can send thousands, and must not be able to fill the ledger.
+    const refusedState = new Map<string, { loggedAt: number; unlogged: number }>();
+    function recordRefusedRequest(req: http.IncomingMessage, reason: string) {
+        const now = Date.now();
+        const state = refusedState.get(reason);
+        if (state && now - state.loggedAt < 60_000) {
+            state.unlogged += 1;
+            return;
+        }
+        refusedState.set(reason, { loggedAt: now, unlogged: 0 });
+        const short = (v: string | undefined) => v?.slice(0, 200);
+        const data = {
+            reason,
+            method: req.method,
+            origin: short(getHeader(req, "origin")),
+            host: short(getHeader(req, "host")),
+            notLoggedSinceLast: state?.unlogged ?? 0,
+        };
+        try {
+            core.ledger.append(core.sessionId, "daemon.request_refused", data);
+        } catch (e) {
+            // eslint-disable-next-line no-console
+            console.error(`[daemon] refused a request (${reason}), NOT written to ledger: ${e instanceof Error ? e.message : String(e)}`);
+        }
+    }
+
     const server = http.createServer(async (req, res) => {
         if (!req.url || !req.method) {
             return writeJson(res, 400, { ok: false, error: "bad request" } satisfies DaemonRunResponse);
+        }
+
+        // Before any route: is this from a page or program that may talk to us at all?
+        const refused = checkRequestSource(req, host);
+        if (refused) {
+            recordRefusedRequest(req, refused.error);
+            return writeJson(res, refused.status, {
+                ok: false,
+                error: refused.error,
+                ...(refused.error === "forbidden_host" ? { hints: { reason: "To allow this host name, add it to AUERNYX_ALLOWED_HOSTS and restart the daemon." } } : {}),
+            } satisfies DaemonRunResponse);
         }
 
         // Was an exact `req.url === "/"` check, which only ever matches a
@@ -1150,7 +1201,7 @@ export function startDaemon(repoRoot: string) {
                     && health.leaf === "WITHIN_TOLERANCE";
 
             if (req.url === "/health/detail") {
-                if (!requireSecretIfConfigured(req, res, secret)) return;
+                if (!requireSecret(req, res, secret)) return;
                 return writeJson(res, ok ? 200 : 503, {
                     ok,
                     tree: {
@@ -1174,8 +1225,7 @@ export function startDaemon(repoRoot: string) {
         }
 
         if (req.method === "GET" && req.url === "/obsidian-judgment") {
-            const j = readJudgment(repoRoot);
-            return writeJson(res, 200, { active: Boolean(j?.active) });
+            return writeJson(res, 200, { active: judgmentInForce(repoRoot) !== null });
         }
 
         if (req.method === "GET" && req.url === "/obsidian-judgment-img") {
@@ -1193,7 +1243,7 @@ export function startDaemon(repoRoot: string) {
 
         if (req.method === "GET" && req.url.startsWith("/ledger")) {
             if (!checkRateLimit(req, res)) return;
-            if (!requireSecretIfConfigured(req, res, secret)) return;
+            if (!requireSecret(req, res, secret)) return;
 
             const url = new URL(req.url, `http://${host}:${port}`);
             const tail = toInt(url.searchParams.get("tail"), 50);
@@ -1213,7 +1263,7 @@ export function startDaemon(repoRoot: string) {
 
         if (req.method === "GET" && req.url.startsWith("/config")) {
             if (!checkRateLimit(req, res)) return;
-            if (!requireSecretIfConfigured(req, res, secret)) return;
+            if (!requireSecret(req, res, secret)) return;
 
             const allowlist = loadAllowlist(repoRoot);
             const kintsugiPolicy = getKintsugiPolicy(repoRoot);
@@ -1246,7 +1296,7 @@ export function startDaemon(repoRoot: string) {
 
         if (req.method === "GET" && req.url.startsWith("/receipts")) {
             if (!checkRateLimit(req, res)) return;
-            if (!requireSecretIfConfigured(req, res, secret)) return;
+            if (!requireSecret(req, res, secret)) return;
 
             const url = new URL(req.url, `http://${host}:${port}`);
             const segments = url.pathname.split("/").filter(Boolean);
@@ -1373,8 +1423,7 @@ export function startDaemon(repoRoot: string) {
             try {
                 if (!checkRateLimit(req, res)) return;
 
-                // Optional shared-secret auth (protects against random local processes).
-                if (!requireSecretIfConfigured(req, res, secret)) return;
+                if (!requireSecret(req, res, secret)) return;
 
                 const parsedBody = await readRequestBody(req, res, maxBodyBytes);
                 if (!parsedBody.ok) return;
@@ -1456,7 +1505,7 @@ export function startDaemon(repoRoot: string) {
         if (req.method === "POST" && req.url === "/plan") {
             try {
                 if (!checkRateLimit(req, res)) return;
-                if (!requireSecretIfConfigured(req, res, secret)) return;
+                if (!requireSecret(req, res, secret)) return;
 
                 const parsedBody = await readRequestBody(req, res, maxBodyBytes);
                 if (!parsedBody.ok) return;
@@ -1508,7 +1557,7 @@ export function startDaemon(repoRoot: string) {
         if (req.method === "POST" && req.url === "/step") {
             try {
                 if (!checkRateLimit(req, res)) return;
-                if (!requireSecretIfConfigured(req, res, secret)) return;
+                if (!requireSecret(req, res, secret)) return;
 
                 const parsedBody = await readRequestBody(req, res, maxBodyBytes);
                 if (!parsedBody.ok) return;
@@ -1581,6 +1630,9 @@ export function startDaemon(repoRoot: string) {
         // Deterministic, short status line.
         // eslint-disable-next-line no-console
         console.log(`Auernyx daemon listening on http://${host}:${port}`);
+        // The file, never the secret itself.
+        // eslint-disable-next-line no-console
+        if (secretSavedAt) console.log(`Secret for the /ui page is in ${secretSavedAt} (same one every start)`);
     });
 
     const cleanup = () => {

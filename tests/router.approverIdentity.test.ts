@@ -4,6 +4,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { createRouter } from "../core/router";
+import { ensureGenesisRecord } from "../core/provenance";
 import { createPolicy } from "../core/policy";
 
 // Regression coverage for a fail-open default found in the same 2026-09-05
@@ -30,6 +31,8 @@ function makeTempRepoRoot(approverIdentity: string): string {
       writeEnabled: true
     })
   );
+  // A run seals the install before the router is asked; do the same here.
+  assert.equal(ensureGenesisRecord(dir, { writeEnabled: true }).created, true);
   return dir;
 }
 

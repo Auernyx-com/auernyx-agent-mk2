@@ -104,6 +104,7 @@ test("governance config drift after genesis is caught (expected behavior, not a 
 
 test("Obsidian's Judgment: activate, read, and clear round-trip correctly", () => {
   const repoRoot = makeRepoRoot();
+  ensureGenesisRecord(repoRoot, { writeEnabled: true }); // unsealed would itself count as Judgment
   assert.equal(isJudgmentActive(repoRoot), false, "no judgment file yet means not active");
 
   activateJudgment(repoRoot, { ok: false, code: "genesis_missing", reason: "test activation" });

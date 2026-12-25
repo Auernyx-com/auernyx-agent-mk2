@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import { createCore } from "../../core/server";
 import * as fs from "fs";
 import * as path from "path";
-import { DAEMON_BUSY, DAEMON_CHANGED, tryRunViaDaemon } from "../../core/daemonClient";
+import { DAEMON_BUSY, DAEMON_CHANGED, DAEMON_UNAUTHORIZED, tryRunViaDaemon } from "../../core/daemonClient";
 import { Approval, createHumanApproval } from "../../core/approvals";
 import { loadConfig } from "../../core/config";
 import { Plan, planForIntent } from "../../core/planner";
@@ -82,7 +82,9 @@ const NOTHING_RAN_TITLES: Record<string, string> = {
     [DAEMON_GONE]: "DAEMON STOPPED",
     [DAEMON_CHANGED]: "DAEMON CHANGED",
     [DAEMON_OTHER_REPO]: "DAEMON IS FOR ANOTHER REPO",
-    [DAEMON_OUTDATED]: "DAEMON NEEDS A RESTART"
+    [DAEMON_OUTDATED]: "DAEMON NEEDS A RESTART",
+    // Most often a daemon started for another repo: each repo saves its own secret.
+    [DAEMON_UNAUTHORIZED]: "DAEMON DID NOT ACCEPT THE SECRET"
 };
 
 // Every step counts: a plan can start with a read-only preview and then write.

@@ -299,7 +299,9 @@ test("a crash reply to a write step says it may have run; to a read-only step it
 test("the receipt is looked up in the daemon's repo, not the client's", async () => {
   const { repoRoot } = makeSlowApplyRepo(1500);
   const clientRoot = makeServerRepoRoot();
-  const daemon = await startTestDaemon(repoRoot, { writeEnabled: true });
+  const daemon = await startTestDaemon(repoRoot, { writeEnabled: true, secret: "shared" });
+  const savedSecret = process.env.AUERNYX_SECRET;
+  process.env.AUERNYX_SECRET = "shared"; // or this repo's daemon would refuse the other repo's client
   try {
     const r = await withPort(daemon.port, () =>
       tryRunViaDaemon({ repoRoot: clientRoot, stepTimeoutMs: 1000 }, "skjoldr apply profile home", { profile: "home" }, approval));
@@ -307,6 +309,8 @@ test("the receipt is looked up in the daemon's repo, not the client's", async ()
     const id = requestIdIn(r!.reason!);
     await waitFor(() => findReceiptsByRequestId(receiptsIn(repoRoot), id)[0]?.status !== undefined);
   } finally {
+    if (savedSecret === undefined) delete process.env.AUERNYX_SECRET;
+    else process.env.AUERNYX_SECRET = savedSecret;
     daemon.close();
   }
 });
