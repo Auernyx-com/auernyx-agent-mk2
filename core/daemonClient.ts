@@ -2,6 +2,7 @@ import * as crypto from "crypto";
 import * as http from "http";
 import * as path from "path";
 import { loadConfig } from "./config";
+import { daemonSecretPath, findDaemonSecret } from "./daemonSecret";
 import { findReceiptsByRequestId } from "./receipts";
 
 export interface DaemonRunResponse {
@@ -147,10 +148,12 @@ export function getDaemonAddress(repoRoot: string): { host: string; port: number
     };
 }
 
-function getDaemonSecret(repoRoot: string): string {
-    const cfg = loadConfig(repoRoot);
-    const secret = process.env.AUERNYX_SECRET ?? (cfg.daemon.secret ?? "");
-    return typeof secret === "string" ? secret : "";
+// The daemon's own 401: it refused before doing anything with the request.
+export const DAEMON_UNAUTHORIZED = "unauthorized";
+
+function unauthorizedReason(repoRoot: string, doneStepIds: string[] = []): string {
+    const ran = doneStepIds.length ? `Earlier steps already run: ${doneStepIds.join(",")}.` : "Nothing ran.";
+    return `The daemon did not accept this command's secret. ${ran} The secret comes from AUERNYX_SECRET, then daemon.secret in the config, then ${daemonSecretPath(repoRoot)}. If the daemon was started for another repo or with its own AUERNYX_SECRET, use the same one here.`;
 }
 
 function receiptDirIn(holder: any): Pick<DaemonRunResponse, "receiptDirPath"> {
@@ -183,8 +186,8 @@ export async function tryRunViaDaemon(
     approval?: unknown
 ): Promise<DaemonRunResponse | null> {
     const { host, port } = getDaemonAddress(opts.repoRoot);
-    const secret = getDaemonSecret(opts.repoRoot);
-    const headers = secret.trim().length > 0 ? { "x-auernyx-secret": secret } : undefined;
+    const secret = findDaemonSecret(opts.repoRoot);
+    const headers = secret !== null ? { "x-auernyx-secret": secret } : undefined;
 
     const post = async (path: string, body: unknown, replyTimeoutMs: number) =>
         requestJson(
@@ -229,7 +232,8 @@ export async function tryRunViaDaemon(
                 return {
                     ok: false,
                     capability: typeof resp.capability === "string" ? resp.capability : undefined,
-                    error: typeof resp.error === "string" ? resp.error : `HTTP ${status}`
+                    error: typeof resp.error === "string" ? resp.error : `HTTP ${status}`,
+                    ...(status === 401 ? { reason: unauthorizedReason(opts.repoRoot) } : {})
                 };
             }
 
@@ -261,6 +265,7 @@ export async function tryRunViaDaemon(
                 capability,
                 error: typeof planJson.error === "string" ? planJson.error : `HTTP ${planResp.status}`,
                 ...(typeof planJson.hints?.reason === "string" ? { reason: planJson.hints.reason } : {}),
+                ...(planResp.status === 401 ? { reason: unauthorizedReason(opts.repoRoot) } : {}),
                 ...receiptFailureDetail(planJson)
             };
         }
@@ -331,6 +336,7 @@ export async function tryRunViaDaemon(
                     capability: lastCapability,
                     error: typeof stepJson?.error === "string" ? stepJson.error : `HTTP ${stepResp.status}`,
                     ...(typeof stepJson?.hints?.reason === "string" ? { reason: stepJson.hints.reason } : {}),
+                    ...(stepResp.status === 401 ? { reason: unauthorizedReason(opts.repoRoot, doneStepIds) } : {}),
                     ...receiptDirIn(stepJson?.hints),
                     ...(writes.length ? {
                         mayHaveRun: true,

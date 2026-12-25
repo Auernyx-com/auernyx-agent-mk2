@@ -90,7 +90,7 @@ Most common intents:
 
 ## 5) Provenance / Judgment: how to recover
 
-Judgment becomes active when provenance verification fails (e.g., missing genesis while writes are disabled).
+Judgment becomes active when provenance verification fails (e.g., missing genesis while writes are disabled). The router checks the seal itself before every write, so writes are refused even if `judgment.json` is missing or can't be written.
 
 Quick recovery options:
 

@@ -789,12 +789,39 @@ export function readJudgment(repoRoot: string): JudgmentRecord | null {
     }
 }
 
-export function isJudgmentActive(repoRoot: string): boolean {
-    const j = readJudgment(repoRoot);
-    return Boolean(j?.active);
+// Why writes must be refused right now, or null. The seal itself decides, so a
+// marker that is missing, damaged or could not be written changes nothing. An
+// active marker still counts until a passing run clears it.
+export function judgmentInForce(repoRoot: string): JudgmentRecord["failure"] | null {
+    const live = verifyProvenance(repoRoot);
+    if (!live.ok) return { code: live.code, reason: live.reason, details: live.details };
+    const marker = readJudgment(repoRoot);
+    return marker?.active ? marker.failure : null;
 }
 
-export function activateJudgment(repoRoot: string, failure: Extract<ProvenanceStatus, { ok: false }>) {
+// For showing the state outside a run. An install that has never been sealed
+// isn't under Judgment until a run says so; the router refuses its writes
+// either way (judgmentInForce). activated_at is null when no marker says when.
+export type ActiveJudgment = Omit<JudgmentRecord, "activated_at"> & { activated_at: string | null };
+
+export function activeJudgment(repoRoot: string): ActiveJudgment | null {
+    const marker = readJudgment(repoRoot);
+    if (marker?.active) return marker;
+    const live = verifyProvenance(repoRoot);
+    if (live.ok || live.code === "genesis_missing") return null;
+    return { active: true, activated_at: null, failure: { code: live.code, reason: live.reason, details: live.details } };
+}
+
+export function isJudgmentActive(repoRoot: string): boolean {
+    return activeJudgment(repoRoot) !== null;
+}
+
+// The marker is a record, not the lock: writes are refused even if this fails.
+// The caller must report a failed write.
+export function activateJudgment(
+    repoRoot: string,
+    failure: Extract<ProvenanceStatus, { ok: false }>
+): { written: true } | { written: false; error: string } {
     try {
         const dir = provenanceDir(repoRoot);
         ensureDir(dir);
@@ -805,8 +832,11 @@ export function activateJudgment(repoRoot: string, failure: Extract<ProvenanceSt
         };
         fs.writeFileSync(judgmentPath(repoRoot), JSON.stringify(record, null, 2) + "\n", "utf8");
         appendProvenanceAudit(repoRoot, { kind: "judgment.activated", data: record.failure });
-    } catch {
-        // ignore
+        return { written: true };
+    } catch (e) {
+        const error = e instanceof Error ? e.message : String(e);
+        appendProvenanceAudit(repoRoot, { kind: "judgment.write_failed", data: { error } });
+        return { written: false, error };
     }
 }
 

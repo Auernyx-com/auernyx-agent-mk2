@@ -250,7 +250,9 @@ async function executeRun(
     if (!prov.ok) {
         appendProvenanceAudit(args.ctx.repoRoot, { kind: "provenance.fail", data: prov });
         receipt.appendEvent("provenance.fail", prov);
-        activateJudgment(args.ctx.repoRoot, prov);
+        const marker = activateJudgment(args.ctx.repoRoot, prov);
+        // Writes are refused anyway (the router checks the seal), but say so.
+        if (!marker.written) receipt.appendEvent("judgment.write_failed", { error: marker.error });
 
         // Allow read-only intents to continue; refuse privileged operations.
         // We do not attempt to explain here beyond the refusal/receipt.

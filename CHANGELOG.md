@@ -1,5 +1,41 @@
 # Changelog
 
+## 2026-12-25 — The daemon always needs a secret, and writes check the seal itself
+
+**Daemon**
+
+- The daemon always needs a secret now. If you haven't set one (`AUERNYX_SECRET`
+  or `daemon.secret`), it makes one the first time it starts, saves it in
+  `.auernyx/daemon.secret`, and reuses it at every later start. On Linux and macOS
+  only your user can open that file. Delete it to get a new one.
+- The CLI and VS Code read the file themselves. On `/ui`, paste it into the Secret
+  field once; the browser remembers it. The daemon prints where the file is, never
+  what is in it.
+- It won't start if the secret can't be saved, is damaged, or can be opened by
+  other users, and says what to do.
+- It refuses requests from other websites (`forbidden_origin`), under a host name
+  that isn't its own (`forbidden_host`), and commands not sent as JSON
+  (`json_required`). These go in the ledger, at most one entry per reason a minute.
+- A client with the wrong secret is told where the secret comes from. VS Code
+  offers to run a read-only command locally instead, as it does for a daemon that
+  belongs to another repo.
+- **Restart any daemon started before this change.** Scripts that call the daemon
+  directly must send `x-auernyx-secret` and `content-type: application/json`.
+
+**Judgment**
+
+- The router checks the seal right before every write, not only the marker file
+  `judgment.json`. A marker that can't be written no longer matters: the write is
+  refused. `provenanceReseal` is still the way out.
+- An install that can't be sealed at all refuses writes too.
+- A marker that can't be written is reported in the receipt
+  (`judgment.write_failed`) and on the daemon's error output.
+- `/health`, `/obsidian-judgment`, `mondaySystemStatus`, Feneris and VS Code
+  check the seal too, so none of them says all is well while writes are refused.
+
+NOT TESTED on Windows, where the secret file gets the folder's permissions, in
+real VS Code, or in a real browser.
+
 ## 2026-12-25 — Smoke Topdown can pass, and stops its own daemon
 
 `tools/smoke-topdown.ps1` ended in FAIL on a healthy repo, and left its daemon

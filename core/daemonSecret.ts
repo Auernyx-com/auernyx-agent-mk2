@@ -1,0 +1,93 @@
+import * as crypto from "crypto";
+import * as fs from "fs";
+import * as path from "path";
+import { loadConfig } from "./config";
+
+// The secret every daemon command needs. A secret set by the operator
+// (AUERNYX_SECRET, or daemon.secret in the config) is used as is. Otherwise the
+// daemon makes one the first time it starts, saves it here, and reuses it at
+// every later start. The CLI and VS Code read the same file.
+export function daemonSecretPath(repoRoot: string): string {
+    return path.join(repoRoot, ".auernyx", "daemon.secret");
+}
+
+const SAVED_SECRET = /^[A-Za-z0-9_-]{43}$/; // 32 random bytes, base64url
+
+export function configuredDaemonSecret(repoRoot: string): string | null {
+    const secret = process.env.AUERNYX_SECRET ?? (loadConfig(repoRoot).daemon.secret ?? "");
+    return secret.trim().length > 0 ? secret : null;
+}
+
+function unusable(file: string, why: string): Error {
+    return new Error(
+        `refusing to start: ${file} ${why}. Delete it and start again to make a new one, ` +
+        `or set AUERNYX_SECRET.`
+    );
+}
+
+// null when there is no file yet. Throws when there is one that can't be trusted.
+function readSavedSecret(file: string): string | null {
+    let st: fs.Stats;
+    try {
+        st = fs.lstatSync(file);
+    } catch (e) {
+        if ((e as NodeJS.ErrnoException).code === "ENOENT") return null;
+        throw unusable(file, `can't be read (${(e as Error).message})`);
+    }
+    if (!st.isFile()) throw unusable(file, "is not a regular file");
+    // Windows has no such mode bits; the file takes the folder's permissions there.
+    if (process.platform !== "win32") {
+        if (st.uid !== process.getuid?.()) throw unusable(file, "belongs to another user");
+        if (st.mode & 0o077) throw unusable(file, "can be opened by other users");
+    }
+    let text: string;
+    try {
+        text = fs.readFileSync(file, "utf8").trim();
+    } catch (e) {
+        throw unusable(file, `can't be read (${(e as Error).message})`);
+    }
+    if (!SAVED_SECRET.test(text)) throw unusable(file, "is damaged");
+    return text;
+}
+
+// For the daemon. Throws rather than ever running without a secret.
+export function loadOrCreateDaemonSecret(repoRoot: string): { secret: string; savedAt: string | null } {
+    const configured = configuredDaemonSecret(repoRoot);
+    if (configured !== null) return { secret: configured, savedAt: null };
+
+    const file = daemonSecretPath(repoRoot);
+    const saved = readSavedSecret(file);
+    if (saved !== null) return { secret: saved, savedAt: file };
+
+    const secret = crypto.randomBytes(32).toString("base64url");
+    // Written in full under another name first, so a crash can't leave half a file.
+    const tmp = `${file}.${process.pid}.tmp`;
+    try {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.rmSync(tmp, { force: true });
+        fs.writeFileSync(tmp, secret + "\n", { encoding: "utf8", mode: 0o600, flag: "wx" });
+        fs.renameSync(tmp, file);
+    } catch (e) {
+        try {
+            fs.rmSync(tmp, { force: true });
+        } catch {
+            // The error below already stops the daemon and names the folder.
+        }
+        throw new Error(
+            `refusing to start: the daemon secret can't be saved to ${file} (${(e as Error).message}). ` +
+            `Fix that, or set AUERNYX_SECRET.`
+        );
+    }
+    return { secret, savedAt: file };
+}
+
+// For clients. null = none to send; the daemon then answers 401.
+export function findDaemonSecret(repoRoot: string): string | null {
+    const configured = configuredDaemonSecret(repoRoot);
+    if (configured !== null) return configured;
+    try {
+        return readSavedSecret(daemonSecretPath(repoRoot));
+    } catch {
+        return null;
+    }
+}

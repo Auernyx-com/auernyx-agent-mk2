@@ -67,7 +67,7 @@ AUERNYX_WRITE_ENABLED=1 node dist/clients/cli/auernyx.js baseline pre --reason "
   - Set to `1` to enable writes (overrides config file)
   - Set to `0` to disable writes (overrides config file)
   - If unset, falls back to `config/auernyx.config.json` `writeEnabled` field (default: false)
-- `AUERNYX_SECRET`: Daemon authentication secret (optional, for production)
+- `AUERNYX_SECRET`: Daemon authentication secret (if unset, the daemon saves its own in `.auernyx/daemon.secret` and reuses it)
 - `AUERNYX_RECEIPTS_ENABLED`: Enable/disable receipt generation (default: enabled)
 - `AUERNYX_PORT`: Daemon port (default: 43117)
 - `AUERNYX_HOST`: Daemon host (default: 127.0.0.1)

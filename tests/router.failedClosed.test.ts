@@ -4,6 +4,7 @@ import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
 import { createRouter } from "../core/router";
+import { ensureGenesisRecord } from "../core/provenance";
 import { createPolicy } from "../core/policy";
 
 // 2026-11-27 Kintsugi fail-closed plan, step 3. The router's only use of
@@ -24,6 +25,8 @@ function makeTempRepoRoot(riskTolerance?: unknown): string {
     path.join(dir, "config", "auernyx.config.json"),
     JSON.stringify({ governance: { approverIdentity: "Test Approver" }, writeEnabled: true })
   );
+  // A run seals the install before the router is asked; do the same here.
+  assert.equal(ensureGenesisRecord(dir, { writeEnabled: true }).created, true);
   if (riskTolerance !== undefined) {
     const policyDir = path.join(dir, ".auernyx", "kintsugi", "policy");
     fs.mkdirSync(policyDir, { recursive: true });

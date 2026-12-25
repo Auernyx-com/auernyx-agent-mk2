@@ -223,7 +223,7 @@ By default it binds to `127.0.0.1:43117`.
 Environment overrides:
 - `AUERNYX_HOST` (default: `127.0.0.1`)
 - `AUERNYX_PORT` (default: `43117`)
-- `AUERNYX_SECRET` (default: empty/disabled on the loopback default — but **enforced**, not optional, the moment `AUERNYX_HOST` is set to anything non-loopback: the daemon refuses to start without it, see `SECURITY.md`)
+- `AUERNYX_SECRET` (default: the daemon makes one at its first start, saves it in `.auernyx/daemon.secret` and reuses it. You must set your own the moment `AUERNYX_HOST` is set to anything non-loopback: the daemon refuses to start without it, see `SECURITY.md`)
 - `AUERNYX_MAX_BODY_BYTES` (default: `65536`)
 - `AUERNYX_RATE_WINDOW_MS` (default: `10000`)
 - `AUERNYX_RATE_MAX` (default: `30`)
@@ -427,6 +427,11 @@ Commands:
 
 ## Daemon HTTP API
 
+Every request:
+- `Host` must be an IP address, `localhost` or the name in `AUERNYX_HOST`, else `403 forbidden_host`.
+- `Origin`, when a browser sends one, must be the daemon's own page, else `403 forbidden_origin`.
+- A `POST` must be `content-type: application/json`, else `415 json_required`.
+
 ### GET /health
 Returns:
 - `200` with `"ok": true` when all four levels are `WITHIN_TOLERANCE`, otherwise `503` with `"ok": false`
@@ -441,7 +446,7 @@ Returns:
 - The same status codes and levels, with the reasons for each level. With a damaged infraction log, the infraction counts are `null` (unknown) and `branch.infraction_log_problem` says what is wrong.
 
 Headers:
-- `x-auernyx-secret: <shared secret>` (required if a daemon secret is configured)
+- `x-auernyx-secret: <shared secret>` (always required: yours, or the one saved in `.auernyx/daemon.secret`)
 
 ### GET /ledger
 Purpose:
@@ -451,7 +456,7 @@ Query params:
 - `tail` (optional, default `50`, max `1000`) — how many entries to return from the end.
 
 Headers:
-- `x-auernyx-secret: <shared secret>` (required if a daemon secret is configured)
+- `x-auernyx-secret: <shared secret>` (always required: yours, or the one saved in `.auernyx/daemon.secret`)
 
 Returns:
 - `{ "ok": true, "count": <n>, "entries": [ ... ] }`
@@ -464,20 +469,20 @@ Purpose:
 - Read-only inspection of the daemon’s *effective* configuration (for future dev inspection).
 
 Headers:
-- `x-auernyx-secret: <shared secret>` (required if a daemon secret is configured)
+- `x-auernyx-secret: <shared secret>` (always required: yours, or the one saved in `.auernyx/daemon.secret`)
 
 Returns:
 - `{ "ok": true, "result": { "repoRoot": "...", "daemon": { ... }, "paths": { ... }, "allowlist": { ... } } }`
 
 Notes:
-- The shared secret value is never returned (only `secretEnabled: true|false`).
+- The shared secret value is never returned (only `secretEnabled`, always `true` since 2026-12-25).
 
 ### POST /run
 Request body:
 - `{ "intent": "<string>", "input": <optional>, "approval": <required> }`
 
 Headers:
-- `x-auernyx-secret: <shared secret>` (required if a daemon secret is configured)
+- `x-auernyx-secret: <shared secret>` (always required: yours, or the one saved in `.auernyx/daemon.secret`)
 
 Response body (success):
 - `{ "ok": true, "capability": "scanRepo", "result": { ... } }`

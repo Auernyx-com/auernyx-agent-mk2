@@ -8,6 +8,11 @@ import * as path from "path";
 import * as http from "http";
 import { execFileSync } from "child_process";
 import { startDaemon } from "../../core/server";
+import { findDaemonSecret } from "../../core/daemonSecret";
+
+// Daemons started without a secret save their own. httpRequest sends it, the
+// way the CLI does, unless a test sets the header itself or asks for noSecret.
+const savedSecrets = new Map<number, string>();
 
 export function makeServerRepoRoot(allowedCapabilities: string[] = ["scanRepo", "memoryCheck"]): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mk2-server-test-"));
@@ -98,6 +103,11 @@ export async function startTestDaemon(repoRoot: string, opts: TestDaemonOptions 
 
   await new Promise<void>((resolve) => server.once("listening", resolve));
   const port = (server.address() as { port: number }).port;
+  savedSecrets.delete(port);
+  if (opts.secret === undefined) {
+    const secret = findDaemonSecret(repoRoot);
+    if (secret !== null) savedSecrets.set(port, secret);
+  }
 
   return {
     server,
@@ -120,11 +130,13 @@ export function httpRequest(
   port: number,
   method: string,
   urlPath: string,
-  options: { headers?: Record<string, string>; body?: string } = {}
+  options: { headers?: Record<string, string>; body?: string; noSecret?: boolean } = {}
 ): Promise<HttpResult> {
+  const secret = options.noSecret ? undefined : savedSecrets.get(port);
+  const headers = { ...(secret ? { "x-auernyx-secret": secret } : {}), ...options.headers };
   return new Promise((resolve, reject) => {
     const r = http.request(
-      { host: "127.0.0.1", port, path: urlPath, method, headers: options.headers },
+      { host: "127.0.0.1", port, path: urlPath, method, headers },
       (res) => {
         const chunks: Buffer[] = [];
         res.on("data", (c) => chunks.push(c));

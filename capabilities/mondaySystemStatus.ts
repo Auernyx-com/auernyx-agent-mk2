@@ -11,12 +11,12 @@ import {
 } from "../core/monday";
 import { infractionLogProblem } from "../core/feneris";
 import { readGovernanceLock } from "../core/governanceLock";
-import { readJudgment } from "../core/provenance";
+import { activeJudgment } from "../core/provenance";
 
 export async function mondaySystemStatus(ctx: RouterContext, _input?: unknown): Promise<unknown> {
     const persona = loadMondayPersona(ctx.repoRoot);
     const lock = readGovernanceLock(ctx.repoRoot);
-    const judgment = readJudgment(ctx.repoRoot);
+    const judgment = activeJudgment(ctx.repoRoot);
     // Reconciled against recorded dispositions — see getTrulyOpenInfractions's
     // own comment for why this isn't just readOpenInfractions directly.
     const openInfractions = getTrulyOpenInfractions(ctx.repoRoot);
@@ -25,7 +25,7 @@ export async function mondaySystemStatus(ctx: RouterContext, _input?: unknown): 
     const logProblem = infractionLogProblem(ctx.repoRoot);
 
     const alerts: string[] = [];
-    if (judgment?.active) alerts.push("OBSIDIAN_JUDGMENT");
+    if (judgment) alerts.push("OBSIDIAN_JUDGMENT");
     if (lock.locked) alerts.push("GOVERNANCE_LOCK");
     if (logProblem) alerts.push("INFRACTION_LOG_UNREADABLE");
     else if (openInfractions.length > 0) alerts.push(`OPEN_INFRACTIONS(${openInfractions.length})`);
@@ -36,7 +36,7 @@ export async function mondaySystemStatus(ctx: RouterContext, _input?: unknown): 
         alerts
     };
 
-    sections["obsidian_judgment"] = judgment?.active
+    sections["obsidian_judgment"] = judgment
         ? { active: true, activated_at: judgment.activated_at, failure_code: judgment.failure.code, human_readable: formatJudgmentForHuman(judgment, ctx.repoRoot) }
         : { active: false };
 

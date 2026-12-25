@@ -100,7 +100,7 @@ If VS Code is unavailable, start the daemon and open the built-in UI in a browse
 
 Notes:
 
-- If you set a daemon secret (`AUERNYX_SECRET` or `config/auernyx.config.json`), enter it into the UI “Secret” field.
+- The daemon always needs a secret. Paste it into the UI “Secret” field once; the browser remembers it. It is the one you set (`AUERNYX_SECRET` or `config/auernyx.config.json`), or else the one the daemon saved in `.auernyx/daemon.secret`, which stays the same at every start.
 - The agent is **read-only by default**. Enable disk writes only when you’re intentionally working on the repo:
 	- `AUERNYX_WRITE_ENABLED=1`
 
@@ -133,7 +133,7 @@ If receipts are enabled and a run produces a receipt, the daemon can serve recei
 
 Notes:
 
-- These endpoints require the daemon secret when one is configured.
+- These endpoints require the daemon secret.
 - Receipts are stored under `.auernyx/receipts/`.
 - Receipts can be disabled with `AUERNYX_RECEIPTS_ENABLED=0`.
 
