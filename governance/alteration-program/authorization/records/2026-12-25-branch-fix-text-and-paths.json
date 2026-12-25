@@ -1,0 +1,9 @@
+{
+  "governance_record": "2026-12-25-branch-fix-text-and-paths",
+  "authorization_logic": "Ghostwolf101 authorized via allowlist for branch fix/text-and-paths: fix: text and paths no longer change what runs (record committed by the author in the PR's first push, tools/open-pr.sh)",
+  "signature": "Ghostwolf101-2026-12-25-fix/text-and-paths",
+  "authorizedBy": "Ghostwolf101",
+  "authorizedAt": "2026-12-25",
+  "reason": "fix/text-and-paths: fix: text and paths no longer change what runs",
+  "branch": "fix/text-and-paths"
+}
