@@ -32,12 +32,19 @@ export function auditLedgerLost(repoRoot: string): boolean {
 // Blank lines are not entries. A file that can't be read counts as having some:
 // it is there, and its own check reports it.
 export function auditLedgerHasEntries(repoRoot: string): boolean {
-    const p = path.join(repoRoot, "logs", "ledger.ndjson");
+    let fd: number | undefined;
     try {
-        const { size } = fs.statSync(p);
-        return size > 0 && (size > 4096 || fs.readFileSync(p, "utf8").trim() !== "");
+        fd = fs.openSync(path.join(repoRoot, "logs", "ledger.ndjson"), "r");
+        const chunk = Buffer.alloc(4096);
+        // Stops at the first chunk with text in it, normally the first one.
+        for (let n; (n = fs.readSync(fd, chunk, 0, chunk.length, null)) > 0; ) {
+            if (chunk.toString("latin1", 0, n).trim() !== "") return true;
+        }
+        return false;
     } catch (e) {
         return !isAbsent(e);
+    } finally {
+        if (fd !== undefined) fs.closeSync(fd);
     }
 }
 

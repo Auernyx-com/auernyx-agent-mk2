@@ -82,7 +82,7 @@ test("a deleted ledger on a sealed install: locked, said so, and unlock records 
 });
 
 test("unlock works as the very first command after the ledger was deleted or emptied", async () => {
-  for (const lose of [(p: string) => fs.rmSync(p), (p: string) => fs.writeFileSync(p, ""), (p: string) => fs.writeFileSync(p, "\n")]) {
+  for (const lose of [(p: string) => fs.rmSync(p), (p: string) => fs.writeFileSync(p, ""), (p: string) => fs.writeFileSync(p, "\n".repeat(5000))]) {
     const root = sealedRepo();
     lose(ledgerFile(root));
     assert.equal(readGovernanceLock(root).locked, true);
@@ -550,7 +550,9 @@ test("a loss accepted while the policy could not be reset still needs the reset"
   });
   await assert.rejects(() => unlock(root, confirm), /EPERM/);
   t.mock.restoreAll();
-  assert.equal((await verifyKintsugiIntegrity(root)).ok, false);
+  assert.equal(readGovernanceLock(root).locked, true, "nothing else runs until the reset is done");
+  await proposeFixes(ctx(root), { apply: true, suggestionId: "enable-strictPreflightForArtifactWrites" });
+  assert.equal((await verifyKintsugiIntegrity(root)).ok, false, "another policy change is not the reset");
   assert.equal((await unlock(root, undefined, { approval: { ...typed, confirm: undefined } })).error, "HIL_REQUIRED");
   assert.equal((await unlock(root)).ok, true);
   assert.equal(getKintsugiPolicy(root).riskTolerance, "WITHIN_TOLERANCE");
@@ -599,4 +601,38 @@ test("two processes at once: a first start never locks itself, and a check never
     await new Promise((r) => setImmediate(r));
   }
   await writing;
+});
+
+test("a new record doesn't hide that all earlier ones are gone, and one survivor without a tip is a loss", async () => {
+  const root = sealedRepo();
+  const first = await refusal(root);
+  for (let i = 0; i < 3; i++) await refusal(root);
+  for (const f of fs.readdirSync(recordsDir(root))) if (!f.includes(first.refusal_id)) fs.rmSync(path.join(recordsDir(root), f));
+  fs.rmSync(tipFile(root));
+  assert.equal((await verifyKintsugiIntegrity(root)).ok, false, "one survivor");
+
+  fs.rmSync(path.dirname(recordsDir(root)), { recursive: true });
+  await refusal(root);
+  assert.equal((await verifyKintsugiIntegrity(root)).ok, false, "a fresh record on top");
+  assert.equal((await unlock(root, (await unlock(root)).confirm)).ok, true);
+  assert.equal((await verifyKintsugiIntegrity(root)).ok, true);
+});
+
+test("a chain tip that can't be read doesn't stop the way out", async (t) => {
+  const root = sealedRepo();
+  await refusal(root);
+  const read = fs.readFileSync;
+  let replaced = false;
+  const rename = fs.renameSync;
+  t.mock.method(require("fs"), "renameSync", (a: any, b: any) => {
+    rename(a, b);
+    if (String(b) === tipFile(root)) replaced = true; // a new file is ours to read
+  });
+  t.mock.method(require("fs"), "readFileSync", (p: any, o: any) => {
+    if (p === tipFile(root) && !replaced) throw Object.assign(new Error("EACCES"), { code: "EACCES" });
+    return read(p, o);
+  });
+  const { confirm } = await unlock(root);
+  assert.equal((await unlock(root, confirm)).ok, true);
+  assert.equal((await verifyKintsugiIntegrity(root)).ok, true);
 });

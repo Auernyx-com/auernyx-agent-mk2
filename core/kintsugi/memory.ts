@@ -528,10 +528,12 @@ const recordsStartedPath = (repoRoot: string) => path.join(repoRoot, KINTSUGI_DI
 function chainTipProblems(repoRoot: string, records: KintsugiLedgerRecord[]): string[] {
     const tip = readChainTip(path.join(repoRoot, LEDGER_RECORDS_DIR));
     const out: string[] = [];
-    if (tip.state === "missing" && !records.length && fs.existsSync(recordsStartedPath(repoRoot))) out.push("All Kintsugi records are missing");
+    const started = fs.existsSync(recordsStartedPath(repoRoot));
+    if (tip.state === "missing" && !records.length && started) out.push("All Kintsugi records are missing");
     if (tip.state === "damaged") out.push("The Kintsugi chain tip file is damaged");
-    // One record without a tip can be a crash on the very first write.
-    if (tip.state === "missing" && records.length > 1) out.push("The Kintsugi chain tip file is missing");
+    // One record without a tip can be a crash on the very first write, but not once
+    // records-started is there: that is written after the first tip.
+    if (tip.state === "missing" && (records.length > 1 || (records.length === 1 && started))) out.push("The Kintsugi chain tip file is missing");
     if (tip.state === "ok" && !records.some((r) => r.record_hash === tip.hash)) {
         out.push(`The newest Kintsugi record is missing or damaged: no record with hash ${tip.hash.slice(0, 8)}`);
     }
@@ -696,7 +698,8 @@ export function appendRecord(repoRoot: string, record: KintsugiLedgerRecord, com
             return writeRecord(base, record, landed ? tip.pending : tip.hash, commit);
         }
         const last = getLastLedgerRecordSync(base)?.record_hash;
-        return writeRecord(base, last ? { ...record, chain_tip_was_missing: true } : record, last, commit);
+        const lost = last !== undefined || tip.state === "damaged" || fs.existsSync(recordsStartedPath(repoRoot));
+        return writeRecord(base, lost ? { ...record, chain_tip_was_missing: true } : record, last, commit);
     });
 }
 
@@ -712,7 +715,13 @@ function writeRecord(base: string, record: KintsugiLedgerRecord, prevHash: strin
 
     const tipPath = chainTipPath(base);
     const tip = readChainTip(base);
-    const tipBefore = fs.existsSync(tipPath) ? fs.readFileSync(tipPath, "utf8") : undefined;
+    let tipBefore: string | undefined;
+    let tipUnreadable = false;
+    try {
+        tipBefore = fs.readFileSync(tipPath, "utf8");
+    } catch (e) {
+        tipUnreadable = (e as NodeJS.ErrnoException).code !== "ENOENT"; // it can still be replaced
+    }
     // Not over a missing or damaged tip: that is the only sign of a loss until this
     // record, which says so, is saved.
     if (prevHash && tip.state === "ok") writeWhole(tipPath, JSON.stringify({ lastRecordHash: prevHash, pending: recordHash }) + "\n");
@@ -724,7 +733,7 @@ function writeRecord(base: string, record: KintsugiLedgerRecord, prevHash: strin
         // The caller is told it failed, so it must not count.
         fs.rmSync(filePath, { force: true });
         if (tipBefore !== undefined) writeWhole(tipPath, tipBefore);
-        else fs.rmSync(tipPath, { force: true });
+        else if (!tipUnreadable) fs.rmSync(tipPath, { force: true });
         throw e;
     }
     const started = path.join(base, "..", "..", "records-started");
@@ -1148,7 +1157,11 @@ function findActivePolicyProblem(repoRoot: string, records: KintsugiLedgerRecord
     // Accepting a loss and resetting the policy are two writes. Until the second one
     // is on record too, a looser policy must not stay in force.
     const restart = newestAcceptedLoss(records);
-    if (restart && !segmentFrom(records, restart).some(isPolicyChange)) {
+    const resetTo = (hash?: string) => policyHistoryFiles(repoRoot).some((f) => {
+        const policy = readPolicySnapshot(repoRoot, f);
+        return policy?.riskTolerance === "WITHIN_TOLERANCE" && policyHash(policy) === hash;
+    });
+    if (restart && !segmentFrom(records, restart).some((r) => isPolicyChange(r) && resetTo(r.policy_after_hash))) {
         return "Lost Kintsugi records were accepted, but the policy was not put back to WITHIN_TOLERANCE yet";
     }
     const approved = lastPolicyChange(records)?.policy_after_hash;

@@ -2,14 +2,14 @@ import type { RouterContext } from "../core/router";
 import { verifyLedgerIntegrity } from "../core/integrity";
 import { recordLostLedger } from "../core/ledger";
 import { appendInfraction, checkKintsugiPolicy } from "../core/feneris";
-import { readGovernanceLock, writeGovernanceLock } from "../core/governanceLock";
+import { readGovernanceLock, tripGovernanceLock, writeGovernanceLock } from "../core/governanceLock";
 import { runSelfTestChecks } from "../core/selfTestChecks";
 import { acceptRecordLoss, isRiskToleranceFailClosed, lastRecordedPolicy, policyHash, readKintsugiPolicy, recordHumanApprovedPolicyChange, verifyKintsugiIntegrity } from "../core/kintsugi/memory";
 
 export async function governanceUnlock(ctx: RouterContext, input?: unknown): Promise<unknown> {
     // A lost audit ledger is recorded first; that turns the lock on.
     recordLostLedger(ctx);
-    const current = readGovernanceLock(ctx.repoRoot);
+    let current = readGovernanceLock(ctx.repoRoot);
 
     // governanceUnlock is also the one way out of Kintsugi FAILED_CLOSED
     // (Justin's decision, 2026-11-27), including an unknown riskTolerance
@@ -82,6 +82,10 @@ export async function governanceUnlock(ctx: RouterContext, input?: unknown): Pro
                     (acceptLoss ? ". The hash given does not match this list: it changed since it was shown" : ""),
             };
         }
+        // Locked until the policy is reset too: if a later step here fails, a looser
+        // policy must not stay in use.
+        tripGovernanceLock(ctx.repoRoot, "A loss of Kintsugi records is being accepted; run governanceUnlock again to finish");
+        current = readGovernanceLock(ctx.repoRoot);
         const { accepted } = acceptRecordLoss(ctx.repoRoot, acceptLoss, String(ctx.approval?.reason ?? ""));
         ctx.ledger?.append(ctx.sessionId, "governance.unlock.loss_accepted", { accepted });
     }
