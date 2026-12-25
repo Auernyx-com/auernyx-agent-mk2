@@ -31,9 +31,11 @@ export interface ModuleRegistryEntry {
     identifier: string;
     version: string;
     attached_at: string;
+    // false: left off on purpose. Health then shows "off" instead of a problem.
+    enabled?: boolean;
     capabilities: CapabilityName[];
     // The single capability that proves this module is reachable.
-    // Health check: if indicator_capability is missing from the allowlist, branch is OUT_OF_TOLERANCE.
+    // Health check: if it is missing from the allowlist, branch is OUT_OF_TOLERANCE, unless enabled is false.
     indicator_capability: CapabilityName;
     // Tier 2 descriptors for this module's high-risk capabilities only.
     // Core capability descriptors (rollback, governanceUnlock, provenanceReseal, docker) are hardcoded in
@@ -105,16 +107,20 @@ export function getModuleOnboardingQuestions(repoRoot: string): ModuleOnboarding
     return registry.modules.filter(m => m.onboarding).map(m => m.onboarding!);
 }
 
+export type ModuleState = "on" | "off" | "missing";
+
 // Returns health status per registered module: is the indicator capability in the allowlist?
+// "off" was chosen (enabled: false); "missing" was not, and is a problem.
 export function getModuleHealthStatus(
     repoRoot: string,
     allowedSet: Set<string>
-): Array<{ id: string; name: string; indicator_capability: CapabilityName; reachable: boolean }> {
+): Array<{ id: string; name: string; indicator_capability: CapabilityName; reachable: boolean; state: ModuleState }> {
     const registry = readModuleRegistry(repoRoot);
     return registry.modules.map(m => ({
         id: m.id,
         name: m.name,
         indicator_capability: m.indicator_capability,
-        reachable: allowedSet.has(m.indicator_capability)
+        reachable: allowedSet.has(m.indicator_capability),
+        state: allowedSet.has(m.indicator_capability) ? "on" : m.enabled === false ? "off" : "missing"
     }));
 }

@@ -23,6 +23,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 2 # the merge commit and its first parent, the base
 
       - name: Setup Node
         uses: actions/setup-node@v4
@@ -36,39 +38,24 @@ jobs:
       - name: Build CLI
         run: npm run compile
 
-      - name: Run Auernyx dependency analysis scaffold
-        id: auernyx-analysis
-        run: |
-          set +e
-          node ./dist/clients/cli/auernyx.js "analyze dependency" --no-daemon --reason "dependabot scaffold analysis"
-          EXIT_CODE=$?
-          echo "exit_code=$EXIT_CODE" >> $GITHUB_OUTPUT
-          exit 0
+      # Red if a changed package could not be checked or was rejected.
+      - name: Check every changed package
+        run: node tools/dependency-review.mjs HEAD^1 HEAD "$RUNNER_TEMP/dependency-review.md"
 
-      - name: Comment analysis integration points
+      - name: Comment the results
+        if: always()
         uses: actions/github-script@v7
         with:
           script: |
-            const exitCode = '${{ steps.auernyx-analysis.outputs.exit_code }}' || 'unknown';
-            const analysisStatus = exitCode === '0' ? '✅ Success' : `⚠️ Failed (exit code: ${exitCode})`;
-
-            const body = [
-              '## Auernyx dependency analysis (scaffold)',
-              '',
-              `**Analysis Status:** ${analysisStatus}`,
-              '',
-              '- Capability: `analyzeDependency` (read-only scaffold)',
-              '- npm registry integration point: `capabilities/analyzeDependency.ts`',
-              '- security advisory integration point: `capabilities/analyzeDependency.ts`',
-              '- breaking-change and risk scoring integration point: `capabilities/analyzeDependency.ts`',
-              '- governance evidence: ledger events emitted by capability',
-              '',
-              'This workflow is scaffold-only and intended for iterative hardening.'
-            ].join('\n');
+            const fs = require('fs');
+            const file = `${process.env.RUNNER_TEMP}/dependency-review.md`;
+            const body = fs.existsSync(file)
+              ? fs.readFileSync(file, 'utf8')
+              : '## Auernyx dependency check\n\n**CHECK FAILED:** the check did not run. See the workflow log.';
 
             await github.rest.issues.createComment({
               owner: context.repo.owner,
               repo: context.repo.repo,
               issue_number: context.payload.pull_request.number,
-              body
+              body: body.slice(0, 60000)
             });

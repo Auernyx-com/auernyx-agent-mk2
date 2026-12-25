@@ -1,5 +1,40 @@
 # Changelog
 
+## 2026-12-25 — A failure no longer reads as OK
+
+**After updating:** a script that runs the CLI can now see exit code 6 where it used to
+see 0. The branch launchers refuse to run without a baseline script. If your config still
+has the onboarding placeholder as `daemon.secret`, clear it: the daemon won't start with it.
+
+- **CLI exit code 6:** the command ran, but its own answer is a failure (`ok:false` or
+  `approved:false`). The answer is still printed. `npm run verify` and the weekly audit
+  now fail when `memory` finds a broken audit chain.
+- **`fenerisSecurityStatus`:** if Feneris can't be reached or reports a state Mk2 doesn't
+  know, the answer is `ok:false`, never "nominal" or `CONTROLLED`.
+- **`rollbackKnownGood`:** checks the snapshot's allowlist and config before changing
+  anything, and refuses if they can't be restored. `policyOnly` (CLI `--policy-only`)
+  rolls back just the policy. A restore that fails halfway is `ok:false`.
+- **Skjoldr:** a restore stops if its own backup failed. An export whose reported hash
+  doesn't match the file gives no hash to pin. A command that times out is stopped with
+  everything it started. A configured command that doesn't exist is not `available`.
+- **`mondayOnboarding`:** a "no" to the HIPAA policy, the approver identity or the genesis
+  seal is `blocked`, with no config. The recommended config no longer carries a secret.
+- **`/health`:** a module with `"enabled": false` in the registry shows as `off`. SQUAD
+  Battalion is marked that way, so the shipped config can be healthy again.
+- **`wyerdTraderTradingCycle`:** refuses a confidence that isn't a number from 0 to 100.
+- **Dependabot PRs:** the dependency check now gets the real packages and versions, and is
+  red if one could not be checked. CLI: `analyze dependency --package --from --to`.
+- **Scripts:** the top-level `weekly-audit.ps1` passes the exit code on. The smoke window
+  shows the real one. `mk2_momentum.ps1` fails on an unknown payload and no longer claims
+  a Kotlin proof it never ran. `audit-dependabot.py` fails without a working git, and the
+  restore script then stops. The path scan passes on its second scan's failure and no
+  longer crashes on one hit; "citadel" is no longer a retired word.
+- **Branch launchers:** without a working baseline before it, the branch doesn't run
+  (exit 4); a failed one after it gives exit 5. The receipt says why, and receipts can't
+  overwrite each other.
+- **`proof-battery-release.ps1`:** asks for the approver, and each step must leave its own
+  receipt with the expected answer. Otherwise the evidence is marked `FAIL`, exit 1.
+
 ## 2026-12-25 — Missing, cut or damaged audit records are noticed
 
 **After updating:** a sealed install whose `logs/ledger.ndjson` is missing is locked

@@ -161,6 +161,7 @@ function Invoke-BaselinePhase {
       label     = $Label
       stdout    = ''
       bundleDir = ''
+      problem   = 'no baseline script found (set AUERNYX_BASELINE_SCRIPT)'
     }
   }
 
@@ -170,14 +171,15 @@ function Invoke-BaselinePhase {
 
   $p = Start-Process -FilePath 'powershell' -ArgumentList @(
       '-NoProfile','-ExecutionPolicy','Bypass',
-      '-File', $baselineScript,
+      '-File', ('"{0}"' -f $baselineScript), # Start-Process doesn't quote spaces
       $Mode,
       '-Label', $Label,
-      '-LedgerRoot', $TrunkRoot
+      '-LedgerRoot', ('"{0}"' -f $TrunkRoot)
     ) -WorkingDirectory (Split-Path -Parent $baselineScript) -Wait -PassThru -NoNewWindow -RedirectStandardOutput $out -RedirectStandardError $err
 
   $stdout = ''
-  if (Test-Path -LiteralPath $out) { $stdout = Get-Content -LiteralPath $out -Raw }
+  # An empty file reads as null, which the search below can't take.
+  if (Test-Path -LiteralPath $out) { $stdout = [string](Get-Content -LiteralPath $out -Raw) }
   if (Test-Path -LiteralPath $err) {
     $stderr = Get-Content -LiteralPath $err -Raw
     if (-not [string]::IsNullOrWhiteSpace($stderr)) { $stdout = ($stdout + "\n" + $stderr) }
@@ -195,6 +197,16 @@ function Invoke-BaselinePhase {
     stdout    = (Limit-Text -Text $stdout)
     bundleDir = $bundle
     exitCode  = $p.ExitCode
+    problem   = if ($p.ExitCode -ne 0) { "the baseline script failed (exit $($p.ExitCode))" } else { '' }
+  }
+}
+
+# A baseline that can't even start is a failed baseline, and still gets a receipt.
+function Invoke-CheckedBaseline([string]$Mode, [string]$TrunkRoot, [string]$Label) {
+  try {
+    return Invoke-BaselinePhase -Mode $Mode -TrunkRoot $TrunkRoot -Label $Label
+  } catch {
+    return [pscustomobject]@{ enabled = $false; mode = $Mode; label = $Label; problem = "the baseline script did not run: $($_.Exception.Message)" }
   }
 }
 
@@ -221,10 +233,10 @@ function Invoke-ExternalEntry {
   $stderrPath = Join-Path $env:TEMP ('branchinvoke-{0}-err.txt' -f ([Guid]::NewGuid().ToString('n')))
 
   if ($kind -eq 'cmd') {
-    $argList = @('/c', $resolved) + $EntryArgs
+    $argList = @('/d', '/s', '/c', ('"{0}"' -f ((@('"{0}"' -f $resolved) + $EntryArgs) -join ' ')))
     $proc = Start-Process -FilePath 'cmd.exe' -ArgumentList $argList -WorkingDirectory $workDir -Wait -PassThru -NoNewWindow -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
   } else {
-    $argList = @('-NoProfile','-ExecutionPolicy','Bypass','-File', $resolved) + $EntryArgs
+    $argList = @('-NoProfile','-ExecutionPolicy','Bypass','-File', ('"{0}"' -f $resolved)) + $EntryArgs
     $proc = Start-Process -FilePath 'powershell' -ArgumentList $argList -WorkingDirectory $workDir -Wait -PassThru -NoNewWindow -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath
   }
 
@@ -250,8 +262,9 @@ function Write-TrunkReceipt {
   $dir = Join-Path $TrunkRoot 'artifacts\receipts\branches'
   New-Item -ItemType Directory -Path $dir -Force | Out-Null
 
+  # The random part keeps two runs in the same second apart.
   $stamp = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
-  $path = Join-Path $dir ("{0}-{1}.json" -f $stamp, $BranchName)
+  $path = Join-Path $dir ("{0}-{1}-{2}.json" -f $stamp, $BranchName, ([Guid]::NewGuid().ToString('n').Substring(0, 8)))
 
   $json = ($Receipt | ConvertTo-Json -Depth 12)
   Set-Content -LiteralPath $path -Value $json -Encoding UTF8
@@ -306,14 +319,25 @@ function Invoke-BranchWithReceipt {
   $pre = $null
   $post = $null
   if ($RunBaseline) {
-    $pre = Invoke-BaselinePhase -Mode 'pre' -TrunkRoot $trunkRoot -Label $baselineLabel
+    $pre = Invoke-CheckedBaseline -Mode 'pre' -TrunkRoot $trunkRoot -Label $baselineLabel
   }
 
-  $exec = Invoke-ExternalEntry -EntryPath $entryPath -Type $cfg.type -Args $EntryArgs
-
-  if ($RunBaseline) {
-    $post = Invoke-BaselinePhase -Mode 'post' -TrunkRoot $trunkRoot -Label $baselineLabel
+  # Exit codes of our own: 4 = no baseline, so the branch was not run.
+  # 5 = the branch ran, but the baseline after it failed.
+  $problem = ''
+  if ($RunBaseline -and $pre.problem) {
+    $problem = "REFUSED: $($pre.problem). The branch was not run."
+    $exec = [pscustomobject]@{ exitCode = 4; stdout = ''; stderr = $problem; kind = 'not_run'; workDir = '' }
+  } else {
+    $exec = Invoke-ExternalEntry -EntryPath $entryPath -Type $cfg.type -Args $EntryArgs
+    if ($RunBaseline) {
+      $post = Invoke-CheckedBaseline -Mode 'post' -TrunkRoot $trunkRoot -Label $baselineLabel
+      if ($post.problem) { $problem = "The branch ran, but the baseline after it failed: $($post.problem)." }
+    }
   }
+  if ($problem) { Write-Host ("{0}: {1}" -f $BranchName, $problem) }
+  $exitCode = $exec.exitCode
+  if ($problem -and $exitCode -eq 0) { $exitCode = 5 }
 
   $receipt = [ordered]@{
     schema = 'trunk-branch-receipt.v1'
@@ -337,7 +361,9 @@ function Invoke-BranchWithReceipt {
       stderr   = $exec.stderr
     }
     baseline = [ordered]@{
-      enabled = $RunBaseline.IsPresent
+      requested = $RunBaseline.IsPresent
+      enabled = [bool]($pre -and $pre.enabled -and $post -and $post.enabled)
+      problem = $problem
       label   = $baselineLabel
       pre     = if ($pre) { $pre } else { [pscustomobject]@{ enabled = $false } }
       post    = if ($post) { $post } else { [pscustomobject]@{ enabled = $false } }
@@ -351,7 +377,7 @@ function Invoke-BranchWithReceipt {
   $written = Write-TrunkReceipt -TrunkRoot $trunkRoot -BranchName $BranchName -Receipt $receipt
 
   return [pscustomobject]@{
-    exitCode    = $exec.exitCode
+    exitCode    = $exitCode
     receiptPath = $written.receiptPath
     receiptSha256 = $written.receiptSha256
     trunkRoot   = $trunkRoot

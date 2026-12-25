@@ -3,11 +3,16 @@
 param(
   [switch] $ScanBranches,
 
-  # Retired token to forbid in active areas.
-  [string] $Token = 'citadel'
+  # Retired word to forbid in active areas. None right now: "citadel" is in use again.
+  [string] $Token = ''
 )
 
 $ErrorActionPreference = 'Stop'
+
+if ([string]::IsNullOrWhiteSpace($Token)) {
+  Write-Host 'NOTE: no retired word is set, so nothing was scanned. Use -Token <word> to scan for one.'
+  exit 0
+}
 
 function Get-TrunkRoot {
   $here = (Resolve-Path -LiteralPath $PSScriptRoot).Path
@@ -26,7 +31,7 @@ function Get-ScanFiles([string]$Root) {
 
       $rel = $_.FullName.Substring($Root.Length).TrimStart('\','/')
       foreach ($d in $skipDirs) {
-        if ($rel -like "$d\*") { return $false }
+        if ($rel -like "$d\*" -or $rel -like "$d/*") { return $false }
       }
       return $true
     }
@@ -73,8 +78,8 @@ function Read-BranchesConfig([string]$TrunkRoot) {
 $trunkRoot = Get-TrunkRoot
 
 $allHits = New-Object System.Collections.Generic.List[object]
-$trunkHits = Find-RetiredBrandHits -Root $trunkRoot -Label 'TRUNK'
-if ($trunkHits) { $allHits.AddRange($trunkHits) }
+$trunkHits = @(Find-RetiredBrandHits -Root $trunkRoot -Label 'TRUNK')
+foreach ($h in $trunkHits) { $allHits.Add($h) }
 
 if ($ScanBranches) {
   $cfg = Read-BranchesConfig -TrunkRoot $trunkRoot
@@ -87,8 +92,8 @@ if ($ScanBranches) {
       if (-not (Test-Path -LiteralPath $entry)) { continue }
       $entryPath = (Resolve-Path -LiteralPath $entry).Path
       $root = Split-Path -Parent $entryPath
-      $branchHits = Find-RetiredBrandHits -Root $root -Label ("BRANCH:{0}" -f $bName)
-      if ($branchHits) { $allHits.AddRange($branchHits) }
+      $branchHits = @(Find-RetiredBrandHits -Root $root -Label ("BRANCH:{0}" -f $bName))
+      foreach ($h in $branchHits) { $allHits.Add($h) }
     }
   }
 }

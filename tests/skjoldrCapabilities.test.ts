@@ -7,6 +7,8 @@ import { skjoldrFirewallApplyRulesetFile } from "../capabilities/skjoldrFirewall
 import { skjoldrFirewallExportBaseline } from "../capabilities/skjoldrFirewallExportBaseline";
 import { skjoldrFirewallRestoreBaseline } from "../capabilities/skjoldrFirewallRestoreBaseline";
 import { skjoldrFirewallAdviseInboundRuleSets } from "../capabilities/skjoldrFirewallAdviseInboundRuleSets";
+import { isBeforeAnyChange } from "../core/governanceRefusal";
+import { sha256FileHex } from "../core/integrity";
 import { makeSkjoldrRepoRoot } from "./helpers/fakeSkjoldrCli";
 
 // First test coverage for all 6 skjoldrFirewall* capability wrappers, using
@@ -138,4 +140,49 @@ test("skjoldrFirewallAdviseInboundRuleSets: returns advisory recommendations wit
   assert.equal(result.ok, true);
   assert.ok(result.advice.length > 0);
   assert.ok(result.notes.some((n: string) => n.includes("read-only")));
+});
+
+test("skjoldrFirewallRestoreBaseline: stops before restoring when its own backup reports a failure", async () => {
+  const { repoRoot } = makeSkjoldrRepoRoot("mk2-skjoldr-restore-nobackup-");
+  const snap = repoRoot + "/snap.json";
+  fs.writeFileSync(snap, "{}");
+  const calls = repoRoot + "/calls.txt";
+  process.env.FAKE_SKJOLDR_FAIL_VERB = "export";
+  process.env.FAKE_SKJOLDR_LOG = calls;
+  try {
+    await assert.rejects(
+      () => skjoldrFirewallRestoreBaseline(ctx(repoRoot), { baselineSnapshotPath: snap, baselineSnapshotHash: sha256FileHex(snap) }),
+      (e: any) => /export returned ok=false/.test(e.message) && isBeforeAnyChange(e)
+    );
+    assert.deepEqual(fs.readFileSync(calls, "utf8").trim().split("\n"), ["export"]);
+  } finally {
+    delete process.env.FAKE_SKJOLDR_FAIL_VERB;
+    delete process.env.FAKE_SKJOLDR_LOG;
+  }
+});
+
+test("skjoldrFirewallExportBaseline: a hash from Skjoldr that differs from the file fails, with nothing to pin", async () => {
+  const { repoRoot } = makeSkjoldrRepoRoot("mk2-skjoldr-export-badhash-");
+  process.env.FAKE_SKJOLDR_HASH = "a".repeat(64);
+  try {
+    const result = (await skjoldrFirewallExportBaseline(ctx(repoRoot))) as any;
+    assert.equal(result.ok, false);
+    assert.equal(result.baselineSnapshotHash, undefined);
+    assert.equal(result.reportedHash, "a".repeat(64));
+    assert.match(result.error, /does not match/);
+  } finally {
+    delete process.env.FAKE_SKJOLDR_HASH;
+  }
+});
+
+test("skjoldrFirewallExportBaseline: the same hash in capitals or with a sha256: prefix is a match", async () => {
+  const { repoRoot } = makeSkjoldrRepoRoot("mk2-skjoldr-export-caps-");
+  process.env.FAKE_SKJOLDR_HASH = "CAPS";
+  try {
+    const result = (await skjoldrFirewallExportBaseline(ctx(repoRoot))) as any;
+    assert.equal(result.ok, true);
+    assert.equal(result.baselineSnapshotHash, sha256FileHex(result.baselineSnapshotPath));
+  } finally {
+    delete process.env.FAKE_SKJOLDR_HASH;
+  }
 });

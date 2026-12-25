@@ -11,3 +11,4 @@ if (-not (Test-Path -LiteralPath $toolsScript)) {
 
 # Delegate to the tools script, forwarding all arguments
 & $toolsScript @args
+exit $LASTEXITCODE

@@ -22,6 +22,7 @@ import { capabilityRequiresApproval, CapabilityName, getCapabilityMeta } from ".
 import { runLifecycle } from "../../core/runLifecycle";
 import { loadConfig } from "../../core/config";
 import { planForIntent } from "../../core/planner";
+import { reportedFailure } from "../../core/reportedFailure";
 import * as readline from "readline";
 
 function planLooksReadOnly(plan: any): boolean {
@@ -66,11 +67,12 @@ function usageAndExit(): never {
             "  auernyx memory",
             "  auernyx baseline pre",
             "  auernyx rollback list [--limit <n>]",
-            "  auernyx rollback restore <KGS_ID>",
+            "  auernyx rollback restore <KGS_ID> [--policy-only]",
             "  auernyx propose [--limit <n>]",
             "  auernyx propose apply <SUGGESTION_ID>",
             "  auernyx governance self-test",
             "  auernyx governance unlock [--accept-loss <hash>]",
+            "  auernyx analyze dependency --package <NAME> --from <VERSION> --to <VERSION>",
             "  auernyx skjoldr status",
             "  auernyx skjoldr apply-profile <NAME>",
             "  auernyx skjoldr apply-ruleset <FILE>",
@@ -86,7 +88,15 @@ function usageAndExit(): never {
             "",
             "Execution routing:",
             "  --no-daemon             Force local execution (skip daemon)",
-            "  --local                 Alias for --no-daemon"
+            "  --local                 Alias for --no-daemon",
+            "",
+            "Exit codes:",
+            "  0  ran, and its own answer is OK",
+            "  1  wrong usage          2  no such command",
+            "  3  refused              4  not approved",
+            "  5  something ran or may have: check the receipt, don't just retry",
+            "  6  ran, but its own answer is a failure (ok:false or approved:false)",
+            "  99 crashed"
         ].join("\n")
     );
     process.exit(1);
@@ -152,6 +162,18 @@ function buildStructuredInput(argv: string[]): { daemonInput: unknown; daemonInt
         return { daemonInput, daemonIntent, controlled };
     }
 
+    if (primary === "analyze" && (argv[1] ?? "").toLowerCase() === "dependency") {
+        // Only the fixed words are routed: a package name could contain any other command's.
+        daemonIntent = "analyze dependency";
+        daemonInput = {
+            packageName: parseStringFlag(argv, "--package"),
+            oldVersion: parseStringFlag(argv, "--from"),
+            newVersion: parseStringFlag(argv, "--to"),
+            ecosystem: parseStringFlag(argv, "--ecosystem")
+        };
+        return { daemonInput, daemonIntent, controlled };
+    }
+
     if (primary === "rollback") {
         const action = (typeof argv[1] === "string" && !argv[1].startsWith("--") ? argv[1] : "list").toLowerCase();
         if (action === "list") {
@@ -166,7 +188,7 @@ function buildStructuredInput(argv: string[]): { daemonInput: unknown; daemonInt
                 console.error("Missing KGS_ID for rollback restore");
                 process.exit(1);
             }
-            daemonInput = { action: "restore", kgsId };
+            daemonInput = { action: "restore", kgsId, ...(hasFlag(argv, "--policy-only") ? { policyOnly: true } : {}) };
             controlled = true;
             return { daemonInput, daemonIntent, controlled };
         }
@@ -303,6 +325,16 @@ function printStepOutputs(outputs: unknown): void {
     console.error("Steps that already ran:\n" + JSON.stringify(outputs, null, 2));
 }
 
+// The command ran, but its own answer is a failure. Scripts must see that too.
+function exitIfReportedFailure(result: unknown): void {
+    const failure = reportedFailure(result);
+    if (!failure) return;
+    // eslint-disable-next-line no-console
+    console.error(failure);
+    // Not process.exit(): that could cut off the result still being printed.
+    process.exitCode = 6;
+}
+
 function onSlowStep(): void {
     // eslint-disable-next-line no-console
     console.error("Daemon is still working. Stopping this command won't stop the run.");
@@ -437,6 +469,7 @@ async function main() {
 
             // eslint-disable-next-line no-console
             console.log(JSON.stringify({ capability: daemonResp.capability, result: daemonResp.result }, null, 2));
+            exitIfReportedFailure(daemonResp.result);
             return;
         }
     }
@@ -510,6 +543,7 @@ async function main() {
 
     // eslint-disable-next-line no-console
     console.log(JSON.stringify({ capability: lifecycle.capability, result: lifecycle.result, receipt: lifecycle.receipt }, null, 2));
+    exitIfReportedFailure(lifecycle.result);
 }
 
 main().catch((err) => {

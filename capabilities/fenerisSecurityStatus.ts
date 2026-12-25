@@ -23,6 +23,7 @@ interface FenerisState {
 }
 
 interface FenerisStatusResult {
+  ok: boolean; // false: FAILED_CLOSED, or the real state is not known
   system_state: string;
   last_event:   string | null;
   last_ts:      string | null;
@@ -49,8 +50,10 @@ function queryFenerisSocket(): Promise<FenerisState> {
       if (line) {
         clearTimeout(timer);
         sock.destroy();
-        try { resolve(JSON.parse(line) as FenerisState); }
-        catch { reject(new Error("Feneris: malformed response")); }
+        let parsed: unknown;
+        try { parsed = JSON.parse(line); } catch { /* handled below */ }
+        if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) resolve(parsed as FenerisState);
+        else reject(new Error("Feneris: malformed response"));
       }
     });
 
@@ -83,8 +86,10 @@ export async function fenerisSecurityStatus(ctx: RouterContext): Promise<Feneris
       ? "Socket permission denied — echostation user not in feneris group. Run: sudo groupadd feneris && sudo usermod -aG feneris echostation && sudo systemctl restart feneris-watchdog"
       : `Socket unreachable: ${msg}`;
 
+    // Not a Feneris state: nobody knows what the state is.
     return {
-      system_state: "CONTROLLED",
+      ok: false,
+      system_state: "UNKNOWN",
       last_event:   null,
       last_ts:      null,
       summary,
@@ -92,7 +97,7 @@ export async function fenerisSecurityStatus(ctx: RouterContext): Promise<Feneris
     };
   }
 
-  const systemState = state.system_state ?? "UNKNOWN";
+  const systemState = typeof state.system_state === "string" && state.system_state ? state.system_state : "UNKNOWN";
   const last        = state.last ?? null;
   const lastEvent   = last ? String(last.event_type ?? last.event ?? "unknown") : null;
   const lastTs      = last?.ts ? String(last.ts).substring(0, 19).replace("T", " ") : null;
@@ -108,12 +113,15 @@ export async function fenerisSecurityStatus(ctx: RouterContext): Promise<Feneris
     summary += ". Honeypot or circuit breaker tripped — review Feneris ledger.";
   } else if (systemState === "CONTROLLED") {
     summary += ". Anomaly detected and contained — monitoring active.";
-  } else {
+  } else if (systemState === "WITHIN_TOLERANCE") {
     summary += ". Network security nominal.";
+  } else {
+    summary += ". Mk2 doesn't know this state, so it can't say the network is fine — check Feneris directly.";
   }
   if (lastEvent) summary += ` Last event: ${lastEvent}${lastTs ? " at " + lastTs : ""}.`;
 
   return {
+    ok: systemState === "WITHIN_TOLERANCE" || systemState === "CONTROLLED",
     system_state: systemState,
     last_event:   lastEvent,
     last_ts:      lastTs,

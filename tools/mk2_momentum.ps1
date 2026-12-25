@@ -26,6 +26,7 @@ try {
       $payloadDirs = @($payloadDirs | Where-Object { $_.Name -eq $PayloadId })
     }
   }
+  if ($PayloadId -and $payloadDirs.Count -eq 0) { Fail "Payload '$PayloadId' was not found in updates/incoming." }
 
   $applyStatus = "skipped"
   $appliedPayload = ""
@@ -44,6 +45,7 @@ try {
     if ($PayloadId) { $applyArgs += @("-PayloadId", $PayloadId) }
     if ($EnforceIntentIdInRepo) { $applyArgs += @("-EnforceIntentIdInRepo") }
     & pwsh @applyArgs | Write-Host
+    if ($LASTEXITCODE -ne 0) { Fail "Applying payload '$appliedPayload' failed (exit $LASTEXITCODE)." }
     $applyStatus = "applied"
   } elseif ($RequirePayload) {
     Fail "No payload found in updates/incoming."
@@ -61,13 +63,18 @@ try {
   $obj = $summaryJson | ConvertFrom-Json
   $mk2Gate = if ($obj.mk2Gate) { $obj.mk2Gate } else { "unknown" }
   $headCommit = if ($obj.headCommit) { $obj.headCommit } else { "unknown" }
-  $manifest = if ($obj.lastApply -and $obj.lastApply.manifestSha256) { $obj.lastApply.manifestSha256 } else { "none" }
-  $payload = if ($obj.lastApply -and $obj.lastApply.payloadId) { $obj.lastApply.payloadId } else { $appliedPayload }
+  $manifest = "none"
+  $payload = "none"
+  if ($applyStatus -eq "applied") {
+    # Only this run's payload. The last apply on record could be an older one.
+    $lastPayload = if ($obj.lastApply) { [string]$obj.lastApply.payloadId } else { "" }
+    if ($lastPayload -ne $appliedPayload) { Fail "Payload '$appliedPayload' was applied, but the last apply on record is '$lastPayload'." }
+    $payload = $appliedPayload
+    if ($obj.lastApply.manifestSha256) { $manifest = $obj.lastApply.manifestSha256 }
+  }
 
   Write-Host ("MOMENTUM OK: apply={0} payload={1} mk2Gate={2} headCommit={3} manifestSha256={4}" -f $applyStatus, $payload, $mk2Gate, $headCommit, $manifest)
-  $repoHead = "unknown"
-  try { $repoHead = (git -C $repo rev-parse HEAD 2>$null).Trim() } catch { $repoHead = "unknown" }
-  Write-Host ("Mk2 Alteration Program closed at {0}. Kotlin proof battery PASS. Evidence archived with hashes." -f $repoHead)
+  Write-Host "NOTE: this script does not run the Kotlin proof battery (npm run verify:kotlin)."
 } finally {
   Pop-Location
 }

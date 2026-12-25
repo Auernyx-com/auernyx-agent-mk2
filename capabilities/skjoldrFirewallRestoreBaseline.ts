@@ -20,7 +20,12 @@ export async function skjoldrFirewallRestoreBaseline(ctx: RouterContext, input?:
     const common = ["--json", "--timeout", String(status.timeoutMs)];
 
     const command = status.resolvedCommand;
-    const pre = await preflight(() => runSkjoldrJsonCommand(command, ["export", ...common], status.timeoutMs));
+    // Without a backup of the current rules there is no way back, so stop here.
+    const pre = await preflight(async () => {
+        const exported = await runSkjoldrJsonCommand(command, ["export", ...common], status.timeoutMs);
+        if (!exported.ok) throw new Error("Skjoldr export returned ok=false; nothing was restored");
+        return exported;
+    });
     const restored = await runSkjoldrJsonCommand(
         status.resolvedCommand,
         ["restore", "--snapshot", baselineSnapshotPath, ...common],
@@ -28,7 +33,7 @@ export async function skjoldrFirewallRestoreBaseline(ctx: RouterContext, input?:
     );
     const postStatus = await runSkjoldrJsonCommand(status.resolvedCommand, ["status", ...common], status.timeoutMs);
 
-    if (!pre.ok || !restored.ok || !postStatus.ok) throw new Error("Skjoldr restore flow returned ok=false");
+    if (!restored.ok || !postStatus.ok) throw new Error("Skjoldr restore flow returned ok=false");
 
     return { ok: true, baselineSnapshotPath, baselineSnapshotHash, pre, restored, postStatus };
 }

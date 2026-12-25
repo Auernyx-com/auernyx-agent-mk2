@@ -111,6 +111,18 @@ export async function wyerdTraderTradingCycle(ctx: RouterContext, input?: unknow
         };
     }
 
+    // Checked before the floor: a missing number is never "below 60", so it used to pass.
+    const badConfidence = data.verdicts.filter(v => !(typeof v.confidence === "number" && v.confidence >= 0 && v.confidence <= 100));
+    if (badConfidence.length > 0) {
+        const badSeats = badConfidence.map(v => v.seat);
+        ctx.ledger?.append(ctx.sessionId, "wyerd-trader.cycle.bad_confidence", { cycle_id: data.cycle_id, seats: badSeats });
+        return {
+            approved: false,
+            reasoning: `REFUSED: confidence must be a number from 0 to 100 — missing or wrong on [${badSeats.join(", ")}]`,
+            hil_gate: HIL_GATE,
+        };
+    }
+
     // BASTION confidence floor: binding, not advisory
     const CONFIDENCE_FLOOR = 60;
     if (bastion && bastion.confidence < CONFIDENCE_FLOOR) {

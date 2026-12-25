@@ -14,10 +14,21 @@ export function daemonSecretPath(repoRoot: string): string {
 
 const SAVED_SECRET = /^[A-Za-z0-9_-]{43}$/; // 32 random bytes, base64url
 
+// Onboarding once put this text in the config it recommended. The repo is
+// public, so as a secret it would be one everybody knows.
+const PLACEHOLDER = /^\s*<set AUERNYX_SECRET\b/;
+
 export function configuredDaemonSecret(repoRoot: string): string | null {
     // An empty AUERNYX_SECRET counts as not set; it must not hide the config's.
     for (const secret of [process.env.AUERNYX_SECRET, loadConfig(repoRoot).daemon.secret]) {
-        if (secret && secret.trim().length > 0) return secret;
+        if (!secret || secret.trim().length === 0) continue;
+        if (PLACEHOLDER.test(secret)) {
+            throw new Error(
+                "refusing to start: the daemon secret is still the public placeholder text from onboarding. " +
+                "Clear daemon.secret in config/auernyx.config.json and the daemon makes its own, or set AUERNYX_SECRET."
+            );
+        }
+        return secret;
     }
     return null;
 }
@@ -151,9 +162,9 @@ export function loadOrCreateDaemonSecret(repoRoot: string): { secret: string; sa
 
 // For clients. null = none to send; the daemon then answers 401.
 export function findDaemonSecret(repoRoot: string): string | null {
-    const configured = configuredDaemonSecret(repoRoot);
-    if (configured !== null) return configured;
     try {
+        const configured = configuredDaemonSecret(repoRoot);
+        if (configured !== null) return configured;
         return readSavedSecret(daemonSecretPath(repoRoot));
     } catch {
         return null;

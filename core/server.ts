@@ -50,7 +50,7 @@ import { checkRequestSource } from "./requestSource";
 import { readGovernanceLock } from "./governanceLock";
 import { infractionLogProblem } from "./feneris";
 import { dispositionLogProblem, getTrulyOpenInfractions } from "./monday";
-import { getModuleHealthStatus, moduleRegistryProblem } from "./moduleRegistry";
+import { getModuleHealthStatus, moduleRegistryProblem, type ModuleState } from "./moduleRegistry";
 
 export function daemonLockPathForRepo(repoRoot: string): string {
     const normalized = path.resolve(repoRoot).toLowerCase();
@@ -960,6 +960,7 @@ interface ModuleHealthEntry {
     name: string;
     indicator_capability: string;
     reachable: boolean;
+    state: ModuleState;
 }
 
 interface TreeHealth {
@@ -993,7 +994,7 @@ async function computeTreeHealth(repoRoot: string): Promise<TreeHealth> {
     const allowlist = loadAllowlist(repoRoot);
     const allowedSet = new Set<string>(allowlist.allowedCapabilities);
     const moduleHealth = getModuleHealthStatus(repoRoot, allowedSet);
-    const unreachableCount = moduleHealth.filter(m => !m.reachable).length;
+    const missingCount = moduleHealth.filter(m => m.state === "missing").length;
 
     const criticalErrorCount = openInfractions.filter(
         i => i.severity === "critical" || i.severity === "error"
@@ -1005,7 +1006,7 @@ async function computeTreeHealth(repoRoot: string): Promise<TreeHealth> {
     return {
         root:   judgment                  ? "OUT_OF_TOLERANCE" : "WITHIN_TOLERANCE",
         trunk:  closed                    ? "OUT_OF_TOLERANCE" : "WITHIN_TOLERANCE",
-        branch: (logProblem || decisionProblem || provenanceLogProblem || registryProblem || criticalErrorCount > 0 || !kintsugi.ok || unreachableCount > 0) ? "OUT_OF_TOLERANCE" : "WITHIN_TOLERANCE",
+        branch: (logProblem || decisionProblem || provenanceLogProblem || registryProblem || criticalErrorCount > 0 || !kintsugi.ok || missingCount > 0) ? "OUT_OF_TOLERANCE" : "WITHIN_TOLERANCE",
         leaf:   (logProblem || warnInfoCount > 0) ? "OUT_OF_TOLERANCE" : "WITHIN_TOLERANCE",
         detail: {
             root:   { judgment_active: judgment !== null },

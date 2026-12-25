@@ -7,6 +7,7 @@ import { Approval, createHumanApproval } from "../../core/approvals";
 import { loadConfig } from "../../core/config";
 import { Plan, planForIntent } from "../../core/planner";
 import { CapabilityName, getCapabilityMeta } from "../../core/policy";
+import { reportedFailure } from "../../core/reportedFailure";
 import { runLifecycle } from "../../core/runLifecycle";
 import { isJudgmentActive } from "../../core/provenance";
 
@@ -140,23 +141,6 @@ function infractionReviewLines(outputs: unknown): string[] | undefined {
         ...open.map((i) => String(i.summary)),
         "To record decisions, send them as input through the daemon API (/plan, then /step)."
     ];
-}
-
-// A step can finish and still report failure in its own output.
-function reportedFailure(outputs: unknown): string | undefined {
-    if (!Array.isArray(outputs)) return undefined;
-    for (const { stepId, output } of outputs) {
-        if (output?.ok !== false && output?.approved !== false) continue;
-        const locked = output.lock?.locked === true // a failed governance self-test
-            ? `The repo is now locked: ${output.lock.reason || "no reason recorded"}`
-            : undefined;
-        const why = [locked, output.error, output.reasoning, output.notes, output.warnings, output.whatWouldBeRequired,
-            output.mk2?.warnings, output.kintsugi?.warnings] // the memory check's two ledgers
-            .flat()
-            .filter((v) => typeof v === "string" && v.trim());
-        return `${stepId} ran but reported a failure: ${why.join("; ") || "see its output in the Auernyx panel"}`;
-    }
-    return undefined;
 }
 
 function isSameFolder(a: string, b: string): boolean {

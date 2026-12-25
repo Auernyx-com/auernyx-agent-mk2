@@ -37,7 +37,7 @@ All integration points are intentionally centralized in `capabilities/analyzeDep
 
 ## Workflow integration
 
-The GitHub workflow `.github/workflows/auernyx-dependency-review.yml` compiles Auernyx and invokes the scaffold capability for Dependabot PRs, then comments integration pointers in the PR.
+The GitHub workflow `.github/workflows/auernyx-dependency-review.yml` compiles Auernyx and runs `tools/dependency-review.mjs` for Dependabot PRs. It compares the base and head `package.json` and `package-lock.json`, runs `analyzeDependency` for each changed direct package (or each changed lock file entry if no direct package changed), and comments the results. The job is red if a package could not be checked, was rejected, or if nothing was found to check.
 
 ## Recommended 3-LLM sprint split
 

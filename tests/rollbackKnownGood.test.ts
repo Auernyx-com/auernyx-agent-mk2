@@ -5,8 +5,9 @@ import * as os from "os";
 import * as path from "path";
 import { rollbackKnownGood } from "../capabilities/rollbackKnownGood";
 import { recordKnownGoodSnapshot } from "../core/kintsugi/knownGood";
-import { snapshotPolicyAndActivate, getKintsugiPolicy } from "../core/kintsugi/memory";
-import { GovernanceRefusalError } from "../core/governanceRefusal";
+import { snapshotPolicyAndActivate, getKintsugiPolicy, recordHumanApprovedPolicyChange } from "../core/kintsugi/memory";
+import { baselinePre } from "../capabilities/baselinePre";
+import { GovernanceRefusalError, isBeforeAnyChange } from "../core/governanceRefusal";
 
 // First test coverage for rollbackKnownGood.ts — a tier-2 capability with
 // several independent integrity gates (policy allowRollback, ledger
@@ -140,20 +141,71 @@ test("restore refuses when ledger integrity is broken and rollbackRequiresIntegr
   );
 });
 
-test("a fully valid restore succeeds, records the change, and reports config restore status", async () => {
+const approved = (repoRoot: string) => makeCtx(repoRoot, { confirm: "APPLY" });
+
+function writeConfig(repoRoot: string, marker: string) {
+  fs.mkdirSync(path.join(repoRoot, "config"), { recursive: true });
+  for (const f of ["allowlist.json", "auernyx.config.json"]) fs.writeFileSync(path.join(repoRoot, "config", f), JSON.stringify({ marker }));
+}
+
+test("restore refuses before any change when the snapshot's config copy is missing or damaged", async () => {
+  for (const damage of ["missing", "damaged"]) {
+    const repoRoot = makeRepoRoot();
+    writeConfig(repoRoot, "old");
+    const { entry } = (await baselinePre(approved(repoRoot))) as any;
+    if (damage === "missing") fs.rmSync(entry.configPath);
+    else fs.writeFileSync(entry.configPath, "{}");
+    const before = getKintsugiPolicy(repoRoot);
+    await recordHumanApprovedPolicyChange(repoRoot, { suggestionId: "s", reason: "r", before, after: { ...before, rollbackMaxDepth: 9 }, riskLevel: "CONTROLLED", blastRadius: [] });
+
+    await assert.rejects(
+      () => rollbackKnownGood(approved(repoRoot), { action: "restore", kgsId: entry.kgsId }),
+      (err: unknown) => err instanceof GovernanceRefusalError && err.refusal.refusalReason === "PRECONDITIONS_NOT_MET" &&
+        isBeforeAnyChange(err) && /policyOnly/.test(err.refusal.whatWouldBeRequired)
+    );
+    assert.equal(getKintsugiPolicy(repoRoot).rollbackMaxDepth, 9);
+
+    const r = (await rollbackKnownGood(approved(repoRoot), { action: "restore", kgsId: entry.kgsId, policyOnly: true })) as any;
+    assert.equal(r.ok, true);
+    assert.equal(r.configRestored, false);
+    assert.notEqual(getKintsugiPolicy(repoRoot).rollbackMaxDepth, 9);
+  }
+});
+
+test("restore puts the config back, and says ok:false if that fails after the policy changed", async (t) => {
+  const repoRoot = makeRepoRoot();
+  writeConfig(repoRoot, "old");
+  const { entry } = (await baselinePre(approved(repoRoot))) as any;
+  writeConfig(repoRoot, "new");
+  const good = (await rollbackKnownGood(approved(repoRoot), { action: "restore", kgsId: entry.kgsId })) as any;
+  assert.equal(good.ok, true);
+  assert.equal(good.configRestored, true);
+  assert.match(fs.readFileSync(path.join(repoRoot, "config", "allowlist.json"), "utf8"), /old/);
+
+  // A folder in the allowlist's place makes the copy fail.
+  fs.rmSync(path.join(repoRoot, "config", "allowlist.json"));
+  fs.mkdirSync(path.join(repoRoot, "config", "allowlist.json"));
+  const bad = (await rollbackKnownGood(approved(repoRoot), { action: "restore", kgsId: entry.kgsId })) as any;
+  assert.equal(bad.ok, false);
+  assert.equal(bad.configRestored, false);
+  assert.match(bad.error, /policy was rolled back/);
+});
+
+test("a policy-only restore succeeds, records the change, and says the config was left alone", async () => {
   const repoRoot = makeRepoRoot();
   const kgsId = await makeRealSnapshot(repoRoot);
 
   const result = (await rollbackKnownGood(makeCtx(repoRoot, { confirm: "APPLY" }), {
     action: "restore",
     kgsId,
+    policyOnly: true,
   })) as any;
 
   assert.equal(result.kgsId, kgsId);
   assert.equal(typeof result.restoredPolicyHash, "string");
   // No config/allowlist.json snapshot exists in this test's Known Good entry
   // (baselinePre.ts's real flow snapshots config too; this test only built
-  // the policy side) — restore should report that honestly, not silently.
+  // the policy side), so only a policy-only restore can use it.
   assert.equal(result.configRestored, false);
   assert.ok(result.configRestoreWarning);
 });
