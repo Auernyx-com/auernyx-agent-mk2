@@ -378,6 +378,25 @@ test("a missing sealed copy is only written back with writes on and provenance p
 
 // ─── Nothing to do ──────────────────────────────────────────────────────────
 
+test("a lost copy whose record was made with the older hiding rule is written back byte-identical", async () => {
+  const repoRoot = sealedRepo();
+  editConfig(repoRoot, (c) => { c.daemon.secret = { value: SECRET }; });
+  const sealedCopy = require("../core/sealedCopy");
+  const build = sealedCopy.buildSealedCopy;
+  sealedCopy.buildSealedCopy = (...args: any[]) => build(...args.slice(0, 4), true);
+  try {
+    await apply(repoRoot);
+  } finally {
+    sealedCopy.buildSealedCopy = build;
+  }
+  const file = sealedCopyPath(repoRoot, 1);
+  const original = fs.readFileSync(file, "utf8");
+  assert.match(original, new RegExp(SECRET)); // the older rule let it through
+  fs.rmSync(file);
+  assert.equal(recordSealedCopyIfMissing(repoRoot, { writeEnabled: true }).written, true);
+  assert.equal(fs.readFileSync(file, "utf8"), original);
+});
+
 test("an install that was never sealed gets NOT_SEALED, and nothing is written", async () => {
   const repoRoot = makeRepo();
   const r = await apply(repoRoot);

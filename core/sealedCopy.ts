@@ -70,9 +70,14 @@ function isPrimitive(v: unknown): boolean {
     return v === null || ["string", "number", "boolean"].includes(typeof v);
 }
 
+// Any part of the path counts: what sits below "secret" is secret too.
 function isSecretPath(keyPath: string): boolean {
-    const last = keyPath.replace(/\[\d+\]/g, "").split(".").pop() ?? "";
-    return SECRET_KEY_PATTERN.test(last);
+    return SECRET_KEY_PATTERN.test(keyPath);
+}
+
+// The rule before 2026-12-25: only the last name counted.
+function isSecretName(keyPath: string): boolean {
+    return SECRET_KEY_PATTERN.test(keyPath.replace(/\[\d+\]/g, "").split(".").pop() ?? "");
 }
 
 function isEmptySecret(v: unknown): boolean {
@@ -114,8 +119,10 @@ function readApprover(parsed: unknown): string {
 
 // Deterministic for the same files, seq, timestamp and governance hash, so a
 // copy written back later is byte-identical to the original (a seal record
-// pins its copy by sha256).
-export function buildSealedCopy(seq: number, createdAt: string, governanceHash: string, files: SealedFileRaw[]): SealedCopy {
+// pins its copy by sha256). A record from before 2026-12-25 pins a copy made with
+// the older rule: `olderRule` is only for writing that one back.
+export function buildSealedCopy(seq: number, createdAt: string, governanceHash: string, files: SealedFileRaw[], olderRule = false): SealedCopy {
+    const isSecret = olderRule ? isSecretName : isSecretPath;
     let approver = "";
     const out = files.map((f): SealedFileCopy => {
         const present = f.raw !== undefined;
@@ -131,7 +138,7 @@ export function buildSealedCopy(seq: number, createdAt: string, governanceHash: 
         const values: Record<string, unknown> = {};
         const redacted: Record<string, string> = {};
         for (const [k, v] of Object.entries(flattenJson(parsed))) {
-            if (isSecretPath(k) && !isEmptySecret(v)) {
+            if (isSecret(k) && !isEmptySecret(v)) {
                 values[k] = REDACTED;
                 redacted[k] = secretToken(governanceHash, v);
             } else {
@@ -157,9 +164,10 @@ export function parseSealedCopy(raw: string): SealedCopy | null {
 
 type Token = { key: string; show: unknown };
 
-function sealedToken(file: SealedFileCopy, keyPath: string): Token {
+function sealedToken(file: SealedFileCopy, keyPath: string, salt: string): Token {
     if (keyPath in file.redacted) return { key: `secret:${file.redacted[keyPath]}`, show: REDACTED };
-    return { key: `plain:${stableStringify(file.values?.[keyPath])}`, show: file.values?.[keyPath] };
+    // Older copies can hold a nested secret as it was: hide it here as well.
+    return currentToken(salt, keyPath, file.values?.[keyPath]);
 }
 
 function currentToken(salt: string, keyPath: string, value: unknown): Token {
@@ -175,7 +183,7 @@ function diffValues(sealed: SealedFileCopy, now: Record<string, unknown>, salt: 
         const inWas = p in was;
         const inNow = p in now;
         if (inWas && !inNow) {
-            out.push({ path: p, change: "removed", from: sealedToken(sealed, p).show });
+            out.push({ path: p, change: "removed", from: sealedToken(sealed, p, salt).show });
             continue;
         }
         const after = currentToken(salt, p, now[p]);
@@ -183,7 +191,7 @@ function diffValues(sealed: SealedFileCopy, now: Record<string, unknown>, salt: 
             out.push({ path: p, change: "added", to: after.show });
             continue;
         }
-        const before = sealedToken(sealed, p);
+        const before = sealedToken(sealed, p, salt);
         if (before.key === after.key) continue;
 
         if (Array.isArray(before.show) && Array.isArray(after.show)) {

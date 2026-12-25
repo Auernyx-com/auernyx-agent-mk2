@@ -36,7 +36,7 @@ Mk2 provides two **independent** agents that share a governance core but do not 
 1. **Provenance check** (`core/provenance.ts`) — verifies `genesis.json` and the seal chain (`.auernyx/provenance/seals/`) on every run; provenance failure activates Obsidian's Judgment, which blocks all non-read-only operations except `provenanceReseal` (the approved, recorded way to accept a config change or repair a damaged seal)
 2. **Legitimacy gate** (`core/legitimacyGate.ts`) — rejects illegitimate or ambiguous requests before planning
 3. **Planner** (`core/planner.ts`) — produces a versioned, hash-identified `Plan` with typed `PlanStep[]` (READ_ONLY / CONTROLLED_WRITE / HIGH_RISK)
-4. **Router** (`core/router.ts`) — maps intents to `CapabilityName` via text matching; executes only plan-scoped steps; enforces write gate, governance lock, and Obsidian's Judgment
+4. **Router** (`core/router.ts`) — maps intents to `CapabilityName` by their first words (later words never change the command); executes only plan-scoped steps; enforces write gate, governance lock, and Obsidian's Judgment
 5. **Capability** (`capabilities/*.ts`) — the actual work unit
 6. **Receipt** (`core/receipts.ts`) — every run writes an audit trail under `.auernyx/receipts/<runId>/` with intake, plan, approvals, tool calls, governance decision, and final status
 

@@ -15,22 +15,41 @@ function parseScanRepoInput(input: unknown): ScanRepoInput {
     };
 }
 
-export async function scanRepo(ctx: RouterContext, input?: unknown): Promise<{ root: string; fileCount: number }> {
-    let fileCount = 0;
+export interface ScanRepoResult {
+    root: string;
+    fileCount: number;
+    // Links are never followed: one can lead out of the allowed folder, or in a circle.
+    linksSkipped: number;
+    // Folders that couldn't be read, so their files are not in fileCount.
+    unreadableCount: number;
+    unreadable: string[]; // the first 20
+}
+
+export async function scanRepo(ctx: RouterContext, input?: unknown): Promise<ScanRepoResult> {
     const parsed = parseScanRepoInput(input);
     const root = parsed.targetDir ? path.resolve(parsed.targetDir) : ctx.repoRoot;
 
     // Path enforcement: by default only allow scanning within repoRoot.
     // Additional allowed roots can be configured under config.auernyx.config.json -> paths.scanAllowedRoots.
     const cfg = loadConfig(ctx.repoRoot);
-    const allowedRoots = (cfg.paths.scanAllowedRoots.length > 0 ? cfg.paths.scanAllowedRoots : [ctx.repoRoot]).map((p) => path.resolve(p));
+    const allowedRoots = (cfg.paths.scanAllowedRoots.length > 0 ? cfg.paths.scanAllowedRoots : [ctx.repoRoot]).map(real);
+
+    // The folder a link in the path leads to is the one that must be allowed.
+    function real(p: string): string {
+        try {
+            return fs.realpathSync(p);
+        } catch {
+            return path.resolve(p);
+        }
+    }
 
     const isWithin = (candidate: string, base: string) => {
         const rel = path.relative(base, candidate);
         return !!rel && !rel.startsWith("..") && !path.isAbsolute(rel);
     };
 
-    const allowed = allowedRoots.some((base) => candidateEqualsOrWithin(root, base));
+    const realRoot = real(root);
+    const allowed = allowedRoots.some((base) => candidateEqualsOrWithin(realRoot, base));
 
     function candidateEqualsOrWithin(candidate: string, base: string): boolean {
         const c = path.resolve(candidate);
@@ -43,19 +62,30 @@ export async function scanRepo(ctx: RouterContext, input?: unknown): Promise<{ r
         throw new Error("scan_root_not_allowed");
     }
 
+    const result: ScanRepoResult = { root, fileCount: 0, linksSkipped: 0, unreadableCount: 0, unreadable: [] };
+
     function walk(dir: string) {
-        for (const entry of fs.readdirSync(dir)) {
-            const res = path.resolve(dir, entry);
-            const stat = fs.statSync(res);
-            if (stat.isDirectory()) {
-                if (entry === "node_modules" || entry === "dist" || entry === "logs" || entry === "artifacts") continue;
-                walk(res);
+        let entries: fs.Dirent[];
+        try {
+            entries = fs.readdirSync(dir, { withFileTypes: true });
+        } catch (e) {
+            if (dir === realRoot) throw e; // nothing was scanned at all
+            result.unreadableCount++;
+            if (result.unreadable.length < 20) result.unreadable.push(path.relative(realRoot, dir));
+            return;
+        }
+        for (const entry of entries) {
+            if (entry.isSymbolicLink()) {
+                result.linksSkipped++;
+            } else if (entry.isDirectory()) {
+                if (["node_modules", "dist", "logs", "artifacts"].includes(entry.name)) continue;
+                walk(path.join(dir, entry.name));
             } else {
-                fileCount++;
+                result.fileCount++;
             }
         }
     }
 
-    walk(root);
-    return { root, fileCount };
+    walk(realRoot);
+    return result;
 }

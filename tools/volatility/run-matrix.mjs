@@ -1,13 +1,16 @@
-import { execSync } from "node:child_process";
+import { execFileSync, execSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync } from "node:fs";
 import path from "node:path";
 
+// Only for the fixed npm commands below; npm on Windows needs the shell.
 function sh(cmd, opts = {}) {
   console.log(`\n$ ${cmd}`);
   execSync(cmd, { stdio: "inherit", ...opts });
 }
-function shOut(cmd, opts = {}) {
-  return execSync(cmd, { stdio: "pipe", encoding: "utf8", ...opts }).trim();
+// Branch names are not ours: always passed as plain data, never through a shell.
+function git(args, opts = {}) {
+  console.log(`\n$ git ${args.join(" ")}`);
+  execFileSync("git", args, { stdio: "inherit", ...opts });
 }
 
 function runRequired(dir, requires) {
@@ -34,9 +37,9 @@ function main() {
   const workRoot = path.join(root, ".worktrees");
   mkdirSync(workRoot, { recursive: true });
 
-  sh("git fetch --all --prune");
+  git(["fetch", "--all", "--prune"]);
 
-  const stagingSha = shOut(`git rev-parse ${stagingRef}`);
+  const stagingSha = execFileSync("git", ["rev-parse", "--verify", stagingRef], { encoding: "utf8" }).trim();
   console.log(`\nStaging: ${stagingRef} @ ${stagingSha}`);
 
   const results = [];
@@ -47,14 +50,14 @@ function main() {
     const wtDir = path.join(workRoot, branch.replace(/[^\w.-]+/g, "_"));
 
     try {
-      try { sh(`git worktree remove --force \"${wtDir}\"`); } catch {}
+      try { git(["worktree", "remove", "--force", wtDir]); } catch {}
       try { rmSync(wtDir, { recursive: true, force: true }); } catch {}
 
       console.log(`\n=== Testing ${branch} (requires: ${requires.join(", ")}) ===\n`);
 
-      sh(`git worktree add \"${wtDir}\" \"origin/${branch}\"`);
-      sh(`git checkout -B \"ci/merge-${branch.replace(/[^\w.-]+/g, "_")}\"`, { cwd: wtDir });
-      sh(`git merge --no-edit ${stagingSha}`, { cwd: wtDir });
+      git(["worktree", "add", wtDir, `origin/${branch}`]);
+      git(["checkout", "-B", `ci/merge-${branch.replace(/[^\w.-]+/g, "_")}`], { cwd: wtDir });
+      git(["merge", "--no-edit", stagingSha], { cwd: wtDir });
 
       runRequired(wtDir, requires);
 
@@ -64,7 +67,7 @@ function main() {
       results.push({ branch, ok: false });
       console.log(`\n❌ FAIL: ${branch}`);
     } finally {
-      try { sh(`git worktree remove --force \"${wtDir}\"`); } catch {}
+      try { git(["worktree", "remove", "--force", wtDir]); } catch {}
       try { rmSync(wtDir, { recursive: true, force: true }); } catch {}
     }
   }

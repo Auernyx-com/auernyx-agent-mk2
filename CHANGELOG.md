@@ -1,5 +1,40 @@
 # Changelog
 
+## 2026-12-25 — Text and paths no longer change what runs
+
+**After updating:** restart a running daemon. A command must now be the first words of what
+you type: `governance self-test` works, "run a governance self test" doesn't. A flag the CLI
+doesn't know, or a flag without its value, stops it with exit code 1. If your config holds a
+secret inside a group (such as `"secret": {"value": …}`), older files in
+`.auernyx/provenance/sealed/` may still show it: replace that secret.
+
+- **Picking the command:** words later in the text (a reason, a name, a path) used to pick
+  another command. `baseline pre --identity feneris` ran the Feneris prep. The CLI also took
+  a flag's value for a flag: `--reason --apply` applied. `feneris status` now shows the
+  Feneris status.
+- **Reasons:** the scam-word check now reads the approval reason from every client, not only
+  the CLI.
+- **Other folders:** the CLI, the daemon and VS Code leave a folder alone if it has no
+  Auernyx config and was never sealed. They used to create files there, even with writes off.
+- **Helper programs:** git, Python, PowerShell and the like are never started from inside the
+  repo. Not tested on Windows, where this matters most.
+- **Protected paths:** the check follows links, so a link into the audit folder, or out of the
+  repo, is refused. `search doc apply` uses the check too, and a rollback runs it before it
+  changes anything.
+- **Sealed copies:** everything below a secret-looking name is hidden, not only the last name.
+- **`scan`:** a dead link, a circle of links or a locked folder no longer stops it. Links are
+  not followed (file counts can drop), and the answer says what was skipped.
+- **Update payloads:** `tools/apply_updates.ps1` refuses git, governance, core, config,
+  workflow, record and build paths, itself and the gate scripts, in any spelling or through a
+  link. All files are checked before the first is replaced; if a copy fails, the old files are
+  put back, and the log says so. The scripts that check a payload no longer load Python
+  modules the payload may have added beside them. `-PayloadId` and `-EnforceIntentIdInRepo` no longer crash,
+  and the intent ID must match in full.
+- **Branch tools:** the scripts in `tools/volatility/` and the registry workflow pass branch
+  names as plain data, so a name can't run a command.
+- **`tools/smoke-topdown.ps1`:** reads the old daemon's process number, and stops a process
+  only if it is node and was already running when the lock was written. Not tested on Windows.
+
 ## 2026-12-25 — The daemon no longer trusts or breaks on its caller
 
 **After updating:** restart a running daemon. A script that applies a high-risk command

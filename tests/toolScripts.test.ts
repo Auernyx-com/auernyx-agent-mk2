@@ -126,8 +126,8 @@ test("CLI: analyze dependency passes the package on, whatever its name routes to
   assert.match(r.out, /"capability": "analyzeDependency"/);
   assert.match(r.out, /"packageName": "scan"/);
 
-  // Other commands that start with "analyze" keep their own meaning.
-  assert.match(run(root, process.execPath, [CLI, "analyze", "memory", "--no-daemon"]).out, /"capability": "memoryCheck"/);
+  // A later word doesn't make it another command.
+  assert.equal(run(root, process.execPath, [CLI, "analyze", "memory", "--no-daemon"]).code, 2);
   assert.equal(run(root, process.execPath, [CLI, "analyze", "foo", "--no-daemon"]).code, 2);
 });
 

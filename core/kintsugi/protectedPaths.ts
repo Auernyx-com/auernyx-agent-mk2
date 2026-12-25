@@ -24,15 +24,16 @@ export function isProtectedWorkspacePath(workspaceRoot: string, targetPath: stri
     // function already catches the escape case first), but fixed here too
     // for consistency and so it can't resurface if this is ever called
     // directly from a new site.
+    // Lower case: Windows and macOS open .AUERNYX as .auernyx.
     let rel: string;
     try {
-        rel = path.relative(workspaceRoot, targetPath).replace(/\\/g, "/");
+        rel = path.relative(workspaceRoot, targetPath).replace(/\\/g, "/").toLowerCase();
     } catch {
         // Couldn't even establish a relative path — ambiguous, fail closed.
         return true;
     }
 
-    if (rel.startsWith("..")) return true; // escapes the workspace: protected, not exempt.
+    if (rel.startsWith("..") || path.isAbsolute(rel)) return true; // escapes the workspace: protected, not exempt.
     if (!rel) return false; // rel === "" means targetPath IS workspaceRoot itself.
 
     for (const p of PROTECTED_PREFIXES) {

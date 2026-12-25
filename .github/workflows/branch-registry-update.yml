@@ -34,6 +34,7 @@ jobs:
       - name: Create PR if changed
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          BASE_REF: ${{ github.ref_name }}
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
@@ -51,7 +52,7 @@ jobs:
           git push -u origin "$BR" --force-with-lease
 
           gh pr create \
-            --base "${{ github.ref_name }}" \
+            --base "$BASE_REF" \
             --head "$BR" \
             --title "Update connected branch registry (auto-discovery)" \
             --body "Automated update of branches/compat-matrix.generated.json from handshake discovery." || {

@@ -51,10 +51,11 @@ try {
     Fail "No payload found in updates/incoming."
   }
 
-  $gateOut = & python (Join-Path $repo "tools\ci_gate.py") 2>&1
+  # -I: Python must not load modules from tools/, where a payload can add files.
+  $gateOut = & python -I (Join-Path $repo "tools\ci_gate.py") 2>&1
   if ($LASTEXITCODE -ne 0) { Fail ("Mk2 gate failed: " + ($gateOut -join "`n")) }
 
-  $summaryOut = & python (Join-Path $repo "tools\bastion_secondary.py") --repo $repo --actor $ActorId 2>&1
+  $summaryOut = & python -I (Join-Path $repo "tools\bastion_secondary.py") --repo $repo --actor $ActorId 2>&1
   if ($LASTEXITCODE -ne 0) { Fail ("Bastion secondary adapter failed: " + ($summaryOut -join "`n")) }
 
   $summaryJson = $summaryOut | Select-Object -Last 1

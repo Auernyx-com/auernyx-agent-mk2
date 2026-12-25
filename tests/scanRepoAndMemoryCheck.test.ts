@@ -56,24 +56,33 @@ test("scanRepo allows a targetDir outside repoRoot when explicitly listed in sca
   assert.equal(result.fileCount, 1);
 });
 
-test(
-  "known, documented characteristic (not fixed here, a real design decision not a one-line fix): " +
-    "scanRepo follows symlinks during the walk with no per-directory re-check, so a symlink anywhere " +
-    "inside an allowed root can make it count files physically outside that root",
-  async () => {
-    const repoRoot = makeRepoRoot();
-    const outsideTarget = fs.mkdtempSync(path.join(os.tmpdir(), "mk2-scanrepo-symlink-target-"));
-    fs.writeFileSync(path.join(outsideTarget, "secret1.txt"), "");
-    fs.writeFileSync(path.join(outsideTarget, "secret2.txt"), "");
+test("scanRepo doesn't follow links, and says what it skipped or couldn't read", async () => {
+  const repoRoot = makeRepoRoot();
+  const outside = fs.mkdtempSync(path.join(os.tmpdir(), "mk2-scanrepo-symlink-target-"));
+  fs.writeFileSync(path.join(outside, "secret1.txt"), "");
+  fs.symlinkSync(outside, path.join(repoRoot, "out"), "dir");
+  fs.symlinkSync(repoRoot, path.join(repoRoot, "loop"), "dir");
+  fs.symlinkSync(path.join(repoRoot, "nowhere"), path.join(repoRoot, "dead"));
 
-    fs.symlinkSync(outsideTarget, path.join(repoRoot, "escape-link"), "dir");
+  const result = await scanRepo(ctx(repoRoot));
+  assert.deepEqual([result.fileCount, result.linksSkipped, result.unreadableCount], [1, 3, 0]); // package.json
 
+  // Naming the link itself doesn't get out either.
+  await assert.rejects(() => scanRepo(ctx(repoRoot), { targetDir: path.join(repoRoot, "out") }), /scan_root_not_allowed/);
+});
+
+test("scanRepo goes on past a folder it can't read, and reports it", { skip: process.platform === "win32" || process.getuid?.() === 0 }, async () => {
+  const repoRoot = makeRepoRoot();
+  const locked = path.join(repoRoot, "locked");
+  fs.mkdirSync(locked, { mode: 0o000 });
+  try {
     const result = await scanRepo(ctx(repoRoot));
-    // package.json (1) + the 2 files reached only via the symlink = 3.
-    // Pinning the actual current behavior, not endorsing it.
-    assert.equal(result.fileCount, 3);
+    assert.deepEqual([result.fileCount, result.unreadableCount, result.unreadable], [1, 1, ["locked"]]);
+    await assert.rejects(() => scanRepo(ctx(repoRoot), { targetDir: locked }), /EACCES/);
+  } finally {
+    fs.chmodSync(locked, 0o755);
   }
-);
+});
 
 test("memoryCheck aggregates both mk2 and kintsugi integrity/policy/knownGood state", async () => {
   const repoRoot = makeRepoRoot();

@@ -1,3 +1,4 @@
+import * as fs from "fs";
 import * as path from "path";
 import { isProtectedWorkspacePath } from "./kintsugi/protectedPaths";
 
@@ -61,7 +62,35 @@ function normalizeRel(p: string): string {
     return String(p).replace(/\\/g, "/").replace(/^\/+/, "").trim();
 }
 
+// Where a write to this path really lands, with every link followed, also a dead
+// one and one in a parent folder. null when that can't be worked out.
+function realTarget(p: string, linksLeft = 40): string | null {
+    try {
+        return fs.realpathSync(p);
+    } catch (e) {
+        if ((e as NodeJS.ErrnoException).code !== "ENOENT") return null;
+    }
+    const parent = path.dirname(p);
+    if (parent === p) return p;
+    const realParent = realTarget(parent, linksLeft);
+    if (realParent === null) return null;
+    let target: string;
+    try {
+        target = fs.readlinkSync(path.join(realParent, path.basename(p)));
+    } catch {
+        return path.join(realParent, path.basename(p)); // not there yet
+    }
+    return linksLeft > 0 ? realTarget(path.resolve(realParent, target), linksLeft - 1) : null;
+}
+
 export function isPathProtected(repoRoot: string, candidatePath: string, protectedPaths: string[]): boolean {
+    if (isNamedPathProtected(repoRoot, candidatePath, protectedPaths)) return true;
+    const repo = realTarget(path.resolve(repoRoot));
+    const target = realTarget(path.resolve(candidatePath));
+    return repo === null || target === null || isNamedPathProtected(repo, target, protectedPaths);
+}
+
+function isNamedPathProtected(repoRoot: string, candidatePath: string, protectedPaths: string[]): boolean {
     const abs = path.resolve(candidatePath);
     const repo = path.resolve(repoRoot);
     const rel = normalizeRel(path.relative(repo, abs));
@@ -73,7 +102,8 @@ export function isPathProtected(repoRoot: string, candidatePath: string, protect
     // which meant this function provided zero containment for any path,
     // traversal or otherwise, that escaped the repo — the opposite of what
     // a "guarded" write function implies. Protected, not exempt.
-    if (rel.startsWith("..")) return true;
+    // On Windows a path on another drive has no relative form at all.
+    if (rel.startsWith("..") || path.isAbsolute(path.relative(repo, abs))) return true;
 
     // Hard protected paths (always enforced): never write into these.
     const relLower = rel.toLowerCase();

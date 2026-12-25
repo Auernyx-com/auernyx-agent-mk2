@@ -16,19 +16,42 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = "Stop"
 
 function Sha256File($Path) {
-  (Get-FileHash -Algorithm SHA256 -Path $Path).Hash.ToLower()
+  (Get-FileHash -Algorithm SHA256 -LiteralPath $Path).Hash.ToLower()
 }
 
 function Fail($Msg) {
   throw "FAIL-CLOSED: $Msg"
 }
 
-function SafeRelPath($Rel) {
-  if ($Rel -match "^[a-zA-Z]:\\") { return $false }
-  if ($Rel.StartsWith("/")) { return $false }
-  if ($Rel -match "\.\.") { return $false }
-  if ($Rel -match "^(?:\.git/|\.git\\)") { return $false }
-  return $true
+# What a payload may never replace: git, governance, the core, settings, records,
+# built files, and the scripts that check a payload or a pull request.
+$ProtectedTop = @(".github", ".auernyx", ".kintsugi", "kintsugi", "config", "core", "governance", "logs", "dist")
+$ProtectedAnywhere = @(".git", "node_modules")
+$ProtectedFiles = @("tools/apply_updates.ps1", "tools/mk2_momentum.ps1", "tools/ci_gate.py", "tools/bastion_secondary.py")
+
+# Returns why a target is refused, or "" when it is fine.
+function TargetProblem([string]$Rel) {
+  $parts = @($Rel -split '[\\/]')
+  foreach ($part in $parts) {
+    # Also refuses the other spellings Windows accepts for a name: ".git.", ".git ",
+    # "GIT~1", ".git::$INDEX_ALLOCATION", and "./.git".
+    if ($part -eq "" -or $part -match '[. ]$' -or $part -match '[\x00-\x1f:*?"<>|~]') { return "unsafe path" }
+    if ($ProtectedAnywhere -contains $part) { return "protected path" }
+  }
+  if ($ProtectedTop -contains $parts[0]) { return "protected path" }
+  if ($ProtectedFiles -contains ($parts -join "/")) { return "protected file" }
+
+  $at = $repo
+  for ($i = 0; $i -lt $parts.Count; $i++) {
+    $at = Join-Path $at $parts[$i]
+    $item = Get-Item -Force -LiteralPath $at -ErrorAction SilentlyContinue
+    if (!$item) { return "" }
+    if (@("SymbolicLink", "Junction") -contains $item.LinkType) { return "goes through a link" }
+    $last = $i -eq $parts.Count - 1
+    if ($last -and $item.PSIsContainer) { return "a folder has that name" }
+    if (!$last -and !$item.PSIsContainer) { return "a file is in the way" }
+  }
+  return ""
 }
 
 $repo = (Resolve-Path $RepoRoot).Path
@@ -44,7 +67,7 @@ if (!(Test-Path $incomingPath)) {
 
 $payloadDirs = @(Get-ChildItem -Path $incomingPath -Directory | Sort-Object Name)
 if ($PayloadId) {
-  $payloadDirs = $payloadDirs | Where-Object { $_.Name -eq $PayloadId }
+  $payloadDirs = @($payloadDirs | Where-Object { $_.Name -eq $PayloadId })
   if ($payloadDirs.Count -ne 1) { Fail "PayloadId not found in incoming: $PayloadId" }
 } else {
   if ($payloadDirs.Count -eq 0) { Fail "No payload found in updates/incoming." }
@@ -81,61 +104,97 @@ if ($EnforceIntentIdInRepo) {
   }
   $intentDir = Join-Path $repo "governance\alteration-program\intent"
   if (!(Test-Path $intentDir)) { Fail "Intent directory missing: $intentDir" }
-  $matches = Get-ChildItem -LiteralPath $intentDir -Filter "$intentId*.json" -File -ErrorAction SilentlyContinue
-  if ($matches.Count -lt 1) { Fail "manifest.intentId not found in repo intent directory: $intentId" }
+  # The whole ID: part of one, or "*", would match somebody else's intent.
+  if ($intentId -notmatch '^[A-Za-z0-9][A-Za-z0-9_-]*$' -or !(Test-Path -LiteralPath (Join-Path $intentDir "$intentId.json") -PathType Leaf)) { Fail "manifest.intentId not found in repo intent directory: $intentId" }
 }
 
-$appliedCount = 0
+# Check every file before the first one is replaced.
+$todo = @()
+$seen = @{}
 foreach ($f in $man.files) {
   if (!$f.relPath -or !$f.sha256 -or ($null -eq $f.bytes)) { Fail "manifest.files entry missing relPath/sha256/bytes" }
   $rel = [string]$f.relPath
-  if (!(SafeRelPath $rel)) { Fail "Unsafe relPath in manifest: $rel" }
+  $problem = TargetProblem $rel
+  if ($problem) { Fail "Refused relPath in manifest: $rel ($problem)" }
+  $key = ($rel -replace '\\', '/').ToLowerInvariant()
+  if ($seen.ContainsKey($key)) { Fail "Listed twice in manifest: $rel" }
+  $seen[$key] = $true
 
   $src = Join-Path $filesRoot $rel
-  if (!(Test-Path $src)) { Fail "File listed in manifest not found in payload: $rel" }
+  if (!(Test-Path -LiteralPath $src -PathType Leaf)) { Fail "File listed in manifest not found in payload: $rel" }
+  if ((Get-Item -Force -LiteralPath $src).Length -ne [int64]$f.bytes) { Fail "Byte length mismatch for $rel" }
+  if ((Sha256File $src) -ne ([string]$f.sha256).ToLower()) { Fail "SHA256 mismatch for $rel" }
 
-  $srcInfo = Get-Item $src
-  if ($srcInfo.Length -ne [int64]$f.bytes) { Fail "Byte length mismatch for $rel" }
-
-  $srcHash = Sha256File $src
-  if ($srcHash -ne ([string]$f.sha256).ToLower()) { Fail "SHA256 mismatch for $rel" }
-
-  $dst = Join-Path $repo $rel
-  $dstDir = Split-Path $dst -Parent
-  New-Item -ItemType Directory -Force -Path $dstDir | Out-Null
-
-  Copy-Item -Force -Path $src -Destination $dst
-  $appliedCount++
+  $todo += [pscustomobject]@{ rel = $rel; src = $src; dst = (Join-Path $repo $rel); saved = "" }
 }
 
 $logPath = Join-Path $repo "governance/alteration-program/logs/update_apply.ndjson"
 New-Item -ItemType Directory -Force -Path (Split-Path $logPath -Parent) | Out-Null
-if (!(Test-Path -LiteralPath $logPath)) { New-Item -ItemType File -Path $logPath | Out-Null }
 
 $branchName = ""
 try { $branchName = (git -C $repo rev-parse --abbrev-ref HEAD) } catch { $branchName = "unknown" }
 
-$event = [ordered]@{
-  event          = "update_applied"
-  payloadId      = $man.payloadId
-  intentId       = $man.intentId
-  branch         = $branchName
-  appliedAt      = (Get-Date).ToUniversalTime().ToString("o")
-  actorId        = $ActorId
-  result         = "success"
-  filesApplied   = $appliedCount
-  manifestSha256 = $actualManifestHash
-  notes          = "payload moved to quarantine; updates/incoming cleared"
+function LogEvent([string]$Name, [string]$Result, [int]$FilesApplied, [string]$Notes) {
+  $event = [ordered]@{
+    event          = $Name
+    payloadId      = $man.payloadId
+    intentId       = $man.intentId
+    branch         = $branchName
+    appliedAt      = (Get-Date).ToUniversalTime().ToString("o")
+    actorId        = $ActorId
+    result         = $Result
+    filesApplied   = $FilesApplied
+    manifestSha256 = $actualManifestHash
+    notes          = $Notes
+  }
+  ($event | ConvertTo-Json -Compress) | Add-Content -LiteralPath $logPath
 }
 
-($event | ConvertTo-Json -Compress) | Add-Content -Path $logPath
+# Anything that can fail comes before the first change: the quarantine folder,
+# the log, and a copy of every file that will be replaced.
+New-Item -ItemType Directory -Force -Path $QuarantineRoot | Out-Null
+$backup = Join-Path ([IO.Path]::GetTempPath()) ("mk2-update-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path $backup | Out-Null
+for ($n = 0; $n -lt $todo.Count; $n++) {
+  if (Test-Path -LiteralPath $todo[$n].dst) {
+    $todo[$n].saved = Join-Path $backup $n
+    Copy-Item -Force -LiteralPath $todo[$n].dst -Destination $todo[$n].saved
+  }
+}
+LogEvent "update_started" "started" 0 ("replacing: " + (($todo | ForEach-Object { $_.rel }) -join ", "))
+
+$touched = @()
+try {
+  foreach ($t in $todo) {
+    New-Item -ItemType Directory -Force -Path (Split-Path $t.dst -Parent) | Out-Null
+    $touched += $t
+    Copy-Item -Force -LiteralPath $t.src -Destination $t.dst
+  }
+} catch {
+  $why = $_.Exception.Message
+  $stuck = @()
+  foreach ($t in $touched) {
+    try {
+      if ($t.saved) { Copy-Item -Force -LiteralPath $t.saved -Destination $t.dst }
+      elseif (Test-Path -LiteralPath $t.dst) { Remove-Item -Force -LiteralPath $t.dst }
+    } catch { $stuck += $t.rel }
+  }
+  if ($stuck.Count -gt 0) {
+    $outcome = "NOT put back: $($stuck -join ', '). The old files are in $backup"
+  } else {
+    $outcome = "the old files were put back"
+    Remove-Item -Recurse -Force -LiteralPath $backup -ErrorAction SilentlyContinue
+  }
+  LogEvent "update_failed" "failed" 0 "$why; $outcome"
+  Fail "Copying stopped: $why; $outcome"
+}
+Remove-Item -Recurse -Force -LiteralPath $backup -ErrorAction SilentlyContinue
+
+LogEvent "update_applied" "success" $todo.Count "payload goes to quarantine"
 
 $stamp = (Get-Date).ToString("yyyyMMdd-HHmmss")
 $quarantineTarget = Join-Path $QuarantineRoot ("{0}-updates-{1}" -f $payloadName, $stamp)
-New-Item -ItemType Directory -Force -Path $QuarantineRoot | Out-Null
-Move-Item -Force -Path $payloadDir -Destination $quarantineTarget
+Move-Item -Force -LiteralPath $payloadDir -Destination $quarantineTarget
+if (Test-Path -LiteralPath $payloadDir) { Fail "Payload is still in updates/incoming after apply: $payloadName" }
 
-$remaining = @(Get-ChildItem -Path $incomingPath -Directory)
-if ($remaining.Count -ne 0) { Fail "updates/incoming not empty after apply." }
-
-Write-Host "APPLY OK: payload=$payloadName filesApplied=$appliedCount quarantined=$quarantineTarget"
+Write-Host "APPLY OK: payload=$payloadName filesApplied=$($todo.Count) quarantined=$quarantineTarget"

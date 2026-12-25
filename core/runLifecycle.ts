@@ -310,7 +310,9 @@ async function executeRun(
 
     const gitPre = vscodePolicy.git_rules.capture_status_porcelain_pre ? captureGit("pre") : { ok: false, error: "git_capture_disabled" };
 
-    const gate = legitimacyGate(args.intent);
+    // The reasons typed with an approval are part of the request too.
+    const reasons = [args.approval, ...(Array.isArray(args.stepApprovals) ? args.stepApprovals : [])].map((a) => String(a?.reason ?? ""));
+    const gate = [args.intent, ...reasons].map(legitimacyGate).find((g) => !g.ok) ?? { ok: true as const };
     if (!gate.ok) {
         const canon = canonGitignoreStatus(args.ctx.repoRoot);
         const gitPost = vscodePolicy.git_rules.capture_status_porcelain_post ? captureGit("post") : { ok: false, error: "git_capture_disabled" };

@@ -21,12 +21,19 @@ def sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
 
 
-def read_last_nonempty_line(path: Path) -> str | None:
+def read_last_apply_line(path: Path) -> str | None:
+    """The last finished apply. The log also holds started and failed ones."""
     if not path.exists():
         return None
     data = path.read_text(encoding="utf-8", errors="replace").splitlines()
     for line in reversed(data):
-        if line.strip():
+        if not line.strip():
+            continue
+        try:
+            entry = json.loads(line)
+        except ValueError:
+            return line  # damaged: the caller stops on it
+        if not isinstance(entry, dict) or entry.get("event") not in ("update_started", "update_failed"):
             return line
     return None
 
@@ -46,7 +53,7 @@ def main() -> int:
     log_dir.mkdir(parents=True, exist_ok=True)
     apply_log.touch(exist_ok=True)
 
-    last_line = read_last_nonempty_line(apply_log)
+    last_line = read_last_apply_line(apply_log)
     if not last_line:
         raise SystemExit(
             "Fail-closed: No apply events found in governance/alteration-program/logs/update_apply.ndjson; "
@@ -60,7 +67,7 @@ def main() -> int:
     last_apply_sha256 = sha256_text(last_line)
 
     # Mk2 gate must pass (fail-closed)
-    code, out = run(["python", str(repo / "tools" / "ci_gate.py")], cwd=repo)
+    code, out = run(["python", "-I", str(repo / "tools" / "ci_gate.py")], cwd=repo)
     mk2_gate = "PASS" if code == 0 else "FAIL"
     if code != 0:
         raise SystemExit("Fail-closed: mk2 gate failed:\n" + out.strip())

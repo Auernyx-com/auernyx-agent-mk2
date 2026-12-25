@@ -1,14 +1,15 @@
-import { execSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, readFileSync, rmSync, writeFileSync, existsSync } from "node:fs";
 import path from "node:path";
 import { validateHandshake } from "./validate-handshake.mjs";
 
-function sh(cmd, opts = {}) {
-  return execSync(cmd, { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8", ...opts }).trim();
+// Branch names are not ours: always passed as plain data, never through a shell.
+function git(...args) {
+  return execFileSync("git", args, { stdio: ["ignore", "pipe", "pipe"], encoding: "utf8" }).trim();
 }
-function shLive(cmd, opts = {}) {
-  console.log(`\n$ ${cmd}`);
-  execSync(cmd, { stdio: "inherit", ...opts });
+function gitLive(...args) {
+  console.log(`\n$ git ${args.join(" ")}`);
+  execFileSync("git", args, { stdio: "inherit" });
 }
 
 const BASE = "branches/compat-matrix.base.json";
@@ -18,7 +19,7 @@ const SCHEMA_PATH = ".mk2/handshake.schema.json";
 
 function listRemoteBranches() {
   // origin/<name> excluding HEAD and tags
-  const lines = sh(`git for-each-ref --format=\"%(refname:short)\" refs/remotes/origin`).split("\n");
+  const lines = git("for-each-ref", "--format=%(refname:short)", "refs/remotes/origin").split("\n");
   return lines
     .map(s => s.trim())
     .filter(Boolean)
@@ -32,7 +33,7 @@ function safeDirName(branch) {
 }
 
 function main() {
-  shLive("git fetch --all --prune");
+  gitLive("fetch", "--all", "--prune");
 
   const base = JSON.parse(readFileSync(BASE, "utf8"));
   const schema = JSON.parse(readFileSync(SCHEMA_PATH, "utf8"));
@@ -52,10 +53,10 @@ function main() {
     const wtDir = path.join(workRoot, safeDirName(branch));
     try {
       // clean
-      try { shLive(`git worktree remove --force \"${wtDir}\"`); } catch {}
+      try { gitLive("worktree", "remove", "--force", wtDir); } catch {}
       try { rmSync(wtDir, { recursive: true, force: true }); } catch {}
 
-      shLive(`git worktree add \"${wtDir}\" \"origin/${branch}\"`);
+      gitLive("worktree", "add", wtDir, `origin/${branch}`);
 
       const hp = path.join(wtDir, HANDSHAKE_PATH);
       if (!existsSync(hp)) continue;
@@ -73,7 +74,7 @@ function main() {
         lifecycle: handshake.lifecycle
       });
     } finally {
-      try { shLive(`git worktree remove --force \"${wtDir}\"`); } catch {}
+      try { gitLive("worktree", "remove", "--force", wtDir); } catch {}
       try { rmSync(wtDir, { recursive: true, force: true }); } catch {}
     }
   }

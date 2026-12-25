@@ -6,6 +6,7 @@ import { loadConfig } from "./config";
 import { ApprovalRequiredError, isValidApproval } from "./approvals";
 
 import * as http from "http";
+import { isAuernyxRepo, notAuernyxRepo } from "./sealState";
 import * as os from "os";
 import * as crypto from "crypto";
 
@@ -1067,6 +1068,7 @@ export function assertSafeToBind(host: string, secretConfigured: boolean): void 
 }
 
 export function startDaemon(repoRoot: string) {
+    if (!isAuernyxRepo(repoRoot)) throw new Error(`refusing to start. ${notAuernyxRepo(repoRoot)}`);
     const instance = acquireSingleInstanceLock(repoRoot);
     try {
         return startLockedDaemon(repoRoot, instance);

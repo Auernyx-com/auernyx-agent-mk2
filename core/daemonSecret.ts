@@ -3,6 +3,7 @@ import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
 import { loadConfig } from "./config";
+import { trustedCwd } from "./git";
 
 // The secret every daemon command needs. A secret set by the operator
 // (AUERNYX_SECRET, or daemon.secret in the config) is used as is. Otherwise the
@@ -67,11 +68,9 @@ function readSavedSecret(file: string): string | null {
     return text;
 }
 
-// Exit code of a git command about this repo; null if git couldn't run. Started
-// from Node's own folder: Windows looks for git.exe in the starting folder first,
-// and a repo could hold its own.
+// Exit code of a git command about this repo; null if git couldn't run.
 function gitExit(repoRoot: string, args: string[]): number | null {
-    return spawnSync("git", ["-C", path.resolve(repoRoot), ...args], { cwd: path.dirname(process.execPath), timeout: 5000 }).status;
+    return spawnSync("git", ["-C", path.resolve(repoRoot), ...args], { cwd: trustedCwd(), timeout: 5000 }).status;
 }
 
 // --root can point at a repo that doesn't ignore .auernyx/, and the secret must

@@ -34,7 +34,8 @@ Important: `.auernyx/kintsugi/` is a protected path. Governed mutations must ref
 - Notes: Skips `node_modules`, `dist`, `logs`, and `artifacts`.
 - Safety: `targetDir` is restricted. By default scanning is limited to the repo root; extend via `paths.scanAllowedRoots` in `config/auernyx.config.json`.
 - Output (example):
-  - `{ "root": "C:\\path", "fileCount": 1234 }`
+  - `{ "root": "C:\\path", "fileCount": 1234, "linksSkipped": 0, "unreadableCount": 0, "unreadable": [] }`
+  - Links are not followed. `unreadable` names the first 20 folders that couldn't be read; their files are not in `fileCount`.
 
 ### 2) fenerisPrep
 - Purpose: Create a Windows scaffold folder and `init.ps1` skeleton.
@@ -175,32 +176,36 @@ How the configured Skjoldr command is launched (`buildSkjoldrSpawnSpec` in `core
 
 ## Intent Routing (What Text Triggers What)
 
-Routing is simple and deterministic:
+The command must be the **first words** of the text. Anything after it (a name, a path, a
+reason) never changes which capability runs. Capital letters don't matter, `-`, `_` and a
+space are the same, and a leading `auernyx` is ignored. An exact capability name works too.
 
-- Starts with `scan` → `scanRepo`
-- Contains `feneris` → `fenerisPrep`
-- Contains `baseline pre` → `baselinePre`
-- Contains `baseline post` → `baselinePost`
-- Contains `memory` → `memoryCheck`
-- Contains `propose fixes` / starts with `fix` → `proposeFixes`
-- Contains `governance` + `self-test` → `governanceSelfTest`
-- Contains `governance` + `unlock` → `governanceUnlock`
-- Contains `reseal` / `re-seal` → `provenanceReseal`
-- Contains `rollback` / `known good` / `kgs` → `rollbackKnownGood`
-- Contains `skjoldr` or `firewall` → routes to the matching Skjoldr capability based on keywords:
+- `scan` → `scanRepo`
+- `search doc` → `searchDocPreview`; `search doc apply` → `searchDocApply`
+- `feneris` → `fenerisPrep`
+- `feneris status`, `security status`, `honeypot` → `fenerisSecurityStatus`
+- `baseline pre` → `baselinePre`; `baseline post` → `baselinePost`
+- `memory` → `memoryCheck`
+- `propose fixes`, `suggest fix`, `fix` → `proposeFixes`
+- `governance self-test` → `governanceSelfTest`; `governance unlock` → `governanceUnlock`
+- `reseal`, `re-seal`, `provenance reseal` → `provenanceReseal`
+- `rollback`, `known good`, `kgs` → `rollbackKnownGood`
+- `skjoldr` or `firewall`, followed by:
   - `status` → `skjoldrFirewallStatus`
   - `export baseline` → `skjoldrFirewallExportBaseline`
   - `restore baseline` → `skjoldrFirewallRestoreBaseline`
   - `apply profile` → `skjoldrFirewallApplyProfile`
-  - `apply ruleset/file` → `skjoldrFirewallApplyRulesetFile`
-  - `advise/advice/recommend` + `inbound/ib` → `skjoldrFirewallAdviseInboundRuleSets`
-- Contains both `analyze` and `dependency` → `analyzeDependency`
-- Contains `docker` → `docker`
-- Contains `monday`, `infraction review`, or `hil review` → `mondayInfractionReview`
-- Contains `wyerd trader` or `trading cycle` → `wyerdTraderTradingCycle`
-- Contains `kennr` → `kennrDesignDiff` if it also contains `diff`; `kennrDesignDnaSynthesize` if it contains `dna`/`synthesize`/`synthesis`; otherwise `kennrDesignExtract`
-- Contains `skadi`, `lead scan`, or `lead gen` → `skadiLeadScan`
-- Contains `feneris`, `security status`, or `honeypot` → `fenerisSecurityStatus`
+  - `apply ruleset` / `apply file` → `skjoldrFirewallApplyRulesetFile`
+  - `advise inbound` (also `advice`, `recommend`, `ib`) → `skjoldrFirewallAdviseInboundRuleSets`
+- `analyze dependency` → `analyzeDependency`
+- `docker` → `docker`
+- `system status`, `monday status` → `mondaySystemStatus`
+- `onboarding`, `monday onboarding` → `mondayOnboarding`
+- `tier 2`, `high risk`, `monday review` → `mondayTier2Review`
+- `infraction review`, `hil review`, any other `monday` → `mondayInfractionReview`
+- `wyerd trader`, `trading cycle` → `wyerdTraderTradingCycle`
+- `kennr diff` → `kennrDesignDiff`; `kennr dna` / `kennr synthesize` → `kennrDesignDnaSynthesize`; any other `kennr` → `kennrDesignExtract`
+- `skadi`, `lead scan`, `lead gen` → `skadiLeadScan`
 
 If nothing matches, the intent is “unroutable”.
 
@@ -248,6 +253,10 @@ After compile:
 
 - Trigger feneris prep:
   - `node dist/clients/cli/auernyx.js feneris`
+
+The CLI and the daemon only work in an Auernyx repo: a folder with `config/auernyx.config.json`
+or `config/allowlist.json`, or one that was sealed before. Anywhere else they stop and create
+nothing. An unknown flag, or a flag without its value, stops the CLI with exit code 1.
 
 The CLI will:
 1) Try the daemon (`POST /run`)
