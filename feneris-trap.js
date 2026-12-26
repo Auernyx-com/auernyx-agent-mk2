@@ -12,13 +12,14 @@
  *
  * The body is read after the hit is saved, up to a size and a time limit. One that
  * goes over either counts as a find, because an ID could be in the unread part.
+ * So does text still encoded after five rounds of decoding.
  *
  * Ordinary misses (favicon, robots.txt and the like) get a plain 404 and are
  * never counted. The hit count covers the last 24 hours.
  *
  * Silent phase (hits 1–2): fake 200, canary ID in body.
  * Tier 1 (hit 3):          mask drops — Knight's Tale / Daniel 5:27.
- * Tier 2 (hit 4+, canary, unread body): door closes — "you're marked."
+ * Tier 2 (hit 4+, canary, unread or still encoded text): door closes — "you're marked."
  */
 
 const ESCALATION_THRESHOLD = 3;
@@ -27,6 +28,7 @@ const TRAP_ID = /rcpt_[0-9a-f]{32}/gi;
 const MAX_IDS_CHECKED = 20; // each one costs a storage read
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_BODY_MS = 2000;
+const DECODE_ROUNDS = 5;
 // What browsers and search engines ask for on their own.
 const ORDINARY_MISS = /^\/(favicon\.(ico|png|svg)|robots\.txt|sitemap\.xml|apple-touch-icon[\w-]*\.png)$/;
 const ESCALATION_MESSAGE_FIRST =
@@ -145,9 +147,31 @@ export async function readBody(request, maxBytes, maxMs) {
   return { text, unread };
 }
 
+// One round of decoding %5f and, from JSON, \u005f. Of the backslashes only one before
+// each "u" stays: the rest would split an ID, and a long run of them is slow to search.
+// A decoded "u" gets one too, because it can belong to an inner code.
+function decodeOnce(text) {
+  const toChar = (_, hex) => String.fromCharCode(parseInt(hex, 16)).replace(/u/i, '\\$&');
+  return text
+    .replace(/%([0-9a-f]{2})/gi, toChar)
+    .replace(/\\+(?!u)/gi, '')
+    .replace(/\\u([0-9a-f]{4})/gi, toChar);
+}
+
+// An ID can come back encoded more than once (%255f), so this repeats until nothing changes.
+function decode(text) {
+  for (let round = 0; round < DECODE_ROUNDS; round++) {
+    const next = decodeOnce(text);
+    if (next === text) return { plain: text, stillEncoded: false };
+    text = next;
+  }
+  return { plain: text, stillEncoded: decodeOnce(text) !== text };
+}
+
 // Looks for an ID this network was given, in the address, the headers and the body.
 // Nobody sends this many IDs by accident, so more than the limit counts as a find
-// too: otherwise made-up IDs could hide a real one. So does a body not read to the end.
+// too: otherwise made-up IDs could hide a real one. So does a body not read to the
+// end, and text still encoded after the last round.
 async function checkCanary(env, network, request, body) {
   const places = {
     address: request.url,
@@ -156,10 +180,10 @@ async function checkCanary(env, network, request, body) {
   };
   const found = new Map();
   let tooManyIn = null;
+  let encodedIn = null;
   for (const [place, text] of Object.entries(places)) {
-    // An ID can come back with characters written as %5f or, in JSON, as \u005f.
-    const plain = [/%([0-9a-f]{2})/gi, /\\u([0-9a-f]{4})/gi].reduce((decoded, code) =>
-      decoded.replace(code, (_, hex) => String.fromCharCode(parseInt(hex, 16))), text);
+    const { plain, stillEncoded } = decode(text);
+    if (stillEncoded) encodedIn ??= place;
     for (const [match] of plain.matchAll(TRAP_ID)) {
       const tid = match.toLowerCase();
       if (found.has(tid)) continue;
@@ -173,8 +197,14 @@ async function checkCanary(env, network, request, body) {
   const hits = await Promise.all([...found].map(async ([tid, place]) =>
     (await twice(() => env.AVRS_DATA.head(hitKey(network, tid)))) ? { tid, place } : null));
   const hit = hits.find(Boolean) ?? null;
-  if (!tooManyIn && !body.unread) return hit;
-  return { tid: null, place: tooManyIn ?? 'body', ...hit, tooMany: Boolean(tooManyIn) };
+  if (!tooManyIn && !encodedIn && !body.unread) return hit;
+  return {
+    tid: null,
+    place: tooManyIn ?? encodedIn ?? 'body',
+    ...hit,
+    tooMany: Boolean(tooManyIn),
+    stillEncoded: Boolean(encodedIn),
+  };
 }
 
 /**
@@ -232,6 +262,7 @@ async function recordAndAnswer(request, env, fakeResponse, ctx) {
     logEvent(env, ctx, 'HONEYPOT_FOLLOW', ip, canary.tid, {
       found_in: canary.place,
       ...(canary.tooMany ? { too_many_ids: true } : {}),
+      ...(canary.stillEncoded ? { still_encoded: true } : {}),
       ...(canary.place === 'address' ? { follow_address: request.url.slice(0, 512) } : {}),
       ...(body.unread ? { body_unread: body.unread } : {}),
       follow_payload: body.text.slice(0, 512),
