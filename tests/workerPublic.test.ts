@@ -384,6 +384,61 @@ test("made-up trap IDs can't hide a real one", () => {
   assert.deepEqual(result, { status: 403, tooMany: true });
 });
 
+// Posts a body in 16 KB pieces and reports how much was read, and how much of it
+// before the hit was saved. With `stall` the body never ends.
+const SEND_PIECES = `
+async function sendPieces(b, bytes, { stall = false, start = "" } = {}) {
+  let sent = 0, sentAtSave = null;
+  const put = b.put;
+  b.put = (key, ...rest) => { if (key.includes("/hits/")) sentAtSave ??= sent; return put(key, ...rest); };
+  const body = new ReadableStream({
+    pull(out) {
+      if (sent >= bytes) return stall ? new Promise(() => {}) : out.close();
+      const piece = new Uint8Array(Math.min(16384, bytes - sent)).fill(97);
+      if (!sent) piece.set(new TextEncoder().encode(start));
+      sent += piece.length;
+      out.enqueue(piece);
+    },
+  }, { highWaterMark: 0 });
+  const jobs = [];
+  const headers = { "CF-Connecting-IP": "192.0.2.1" };
+  const request = new Request("https://worker.test/nope", { method: "POST", headers, body, duplex: "half" });
+  const { status } = await worker.fetch(request, make(b), { waitUntil: job => jobs.push(job) });
+  await Promise.all(jobs);
+  b.put = put;
+  const follow = [...b.files.values()].map(file => JSON.parse(file.value)).find(e => e.type === "HONEYPOT_FOLLOW");
+  return { status, sent, sentAtSave, unread: follow?.body_unread, trapId: follow?.trap_id, kept: follow?.follow_payload.length };
+}
+`;
+
+test("a too-large trap body: the hit is saved first, reading stops, and the door closes", () => {
+  const result = run(`${SEND_PIECES} print(await sendPieces(bucket(), 1024 * 1024));`);
+  assert.equal(result.sentAtSave, 0);
+  assert.ok(result.sent <= 96 * 1024, `read ${result.sent} bytes`);
+  assert.deepEqual([result.status, result.unread, result.trapId, result.kept], [403, "too large", null, 512]);
+});
+
+test("a trap body that never ends: the hit is saved first, and the door closes in time", () => {
+  const result = run(`${SEND_PIECES}
+    const from = performance.now();
+    const answer = await sendPieces(bucket(), 1024, { stall: true });
+    print({ ...answer, ms: performance.now() - from });
+    process.exit(0);`);
+  assert.equal(result.sentAtSave, 0);
+  assert.ok(result.ms < 10000, `took ${result.ms} ms`);
+  assert.deepEqual([result.status, result.unread, result.trapId], [403, "too slow", null]);
+});
+
+test("a trap body of exactly the limit is read whole, and an ID in an over-limit one is still named", () => {
+  const result = run(`${SEND_PIECES}
+    const b = bucket();
+    const id = (await call(make(b), "/nope")).body.receipt_id;
+    const exact = await sendPieces(b, 65536);
+    const over = await sendPieces(b, 65537, { start: id });
+    print({ exact: exact.status, over: over.status, unread: over.unread, named: over.trapId === id });`);
+  assert.deepEqual(result, { exact: 200, over: 403, unread: "too large", named: true });
+});
+
 test("many real trap IDs sent back at once: the log still names one", () => {
   const follow = run(`
     const b = bucket();
