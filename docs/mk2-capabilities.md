@@ -32,7 +32,7 @@ Important: `.auernyx/kintsugi/` is a protected path. Governed mutations must ref
 ### 1) scanRepo
 - Purpose: Count files under a root directory.
 - Notes: Skips `node_modules`, `dist`, `logs`, and `artifacts`.
-- Safety: `targetDir` is restricted. By default scanning is limited to the repo root; extend via `paths.scanAllowedRoots` in `config/auernyx.config.json`.
+- Safety: `targetDir` is restricted. By default scanning is limited to the repo root; extend via `paths.scanAllowedRoots` in `config/auernyx.config.json`. Relative folders, in both, are read from the repo root.
 - Output (example):
   - `{ "root": "C:\\path", "fileCount": 1234, "linksSkipped": 0, "unreadableCount": 0, "unreadable": [] }`
   - Links are not followed. `unreadable` names the first 20 folders that couldn't be read; their files are not in `fileCount`.

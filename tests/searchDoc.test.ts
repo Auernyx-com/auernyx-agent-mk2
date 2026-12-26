@@ -116,6 +116,21 @@ test("re-adding the identical docPath+title is a true no-op — wrote:false", as
   assert.equal(result.wrote, false);
 });
 
+test("adding without a title keeps the one already there; an empty title removes it", async () => {
+  const repoRoot = makeRepoRoot();
+  const index = path.join(repoRoot, "docs", "SEARCH.md");
+  await searchDocApply(ctx(repoRoot), { action: "add", docPath: "docs/a.md", title: "Doc A" });
+  const preview = (await searchDocPreview(ctx(repoRoot), { docPath: "docs/a.md" })) as any;
+  assert.deepEqual([preview.wouldChange, preview.diff], [false, { added: [], removed: [] }]);
+  assert.equal(((await searchDocApply(ctx(repoRoot), { docPath: "docs/a.md" })) as any).wrote, false);
+  assert.equal(fs.readFileSync(index, "utf8"), "# Search Index\n\n- docs/a.md | Doc A\n");
+
+  const cleared = (await searchDocPreview(ctx(repoRoot), { docPath: "docs/a.md", title: "" })) as any;
+  assert.deepEqual(cleared.diff, { added: ["- docs/a.md"], removed: ["- docs/a.md | Doc A"] });
+  await searchDocApply(ctx(repoRoot), { docPath: "docs/a.md", title: "" });
+  assert.equal(fs.readFileSync(index, "utf8"), "# Search Index\n\n- docs/a.md\n");
+});
+
 test("adding the same docPath with a different title replaces the entry in place", async () => {
   const repoRoot = makeRepoRoot();
   await searchDocApply(ctx(repoRoot), { action: "add", docPath: "docs/a.md", title: "Old Title" });

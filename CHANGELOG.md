@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-26 — Paths in the CLI and in scan mean what you typed
+
+- **`scan` with a relative folder:** `.` or `docs` is read from the repo. Before, it was read from the folder
+  the daemon was started in, so it could be refused or scan another folder. The same goes for relative
+  folders in `paths.scanAllowedRoots`.
+- **CLI, `search doc preview <FILE>` and `search doc apply <FILE>`:** the path is sent. Before, it was dropped,
+  so both always failed with `invalid_doc_path`. Apply still needs a reason, an identity and `--apply`.
+  Without exactly one path, the CLI says so and exits with 1.
+  `docs/a.md`, `./docs/a.md` and the full path are the same entry; a path outside the repo is refused.
+- **`search doc` without a title, daemon API too:** keeps the title already in the index. Before, it removed
+  it. To remove a title, send an empty one (`"title": ""`).
+- **CLI, `search doc apply.md`:** a file name no longer picks the write command.
+
 ## 2026-12-26 — A crash is not a refusal, and a preview shows the preview
 
 - **New code `COMMAND_FAILED`:** the command hit an error, such as a wrong path. Before, that said

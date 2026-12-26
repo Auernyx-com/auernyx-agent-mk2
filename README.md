@@ -152,9 +152,11 @@ Mk2 runs capabilities through a governed orchestrator loop:
 Mk2 includes one canonical controlled-write example that is fully governed:
 
 - **Intent:** `search doc`
+- **CLI:** `auernyx search doc preview <FILE>` or `auernyx search doc apply <FILE>` (adds an entry without a title, or keeps the entry and its title)
 - **Input JSON** (examples):
 	- Add/update an entry:
 		- `{ "action": "add", "docPath": "docs/thing.md", "title": "Thing" }`
+		- Without `title`, an existing title is kept. `"title": ""` removes it.
 	- Remove an entry:
 		- `{ "action": "remove", "docPath": "docs/thing.md" }`
 

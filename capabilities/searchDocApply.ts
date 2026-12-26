@@ -98,15 +98,17 @@ function computeUpdate(beforeLines: string[], action: SearchDocAction, docPath: 
     const added: string[] = [];
 
     if (action === "add") {
-        const line = entryLine(docPath, title);
         if (existingIdx >= 0) {
             const prev = next[existingIdx];
+            // No title sent: keep the one already there. An empty title removes it.
+            const line = title === undefined ? prev : entryLine(docPath, title);
             if (prev !== line) {
                 removed.push(prev);
                 added.push(line);
                 next[existingIdx] = line;
             }
         } else {
+            const line = entryLine(docPath, title);
             added.push(line);
             next.push(line);
         }
