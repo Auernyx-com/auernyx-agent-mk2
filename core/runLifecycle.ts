@@ -458,6 +458,9 @@ async function executeRun(
             case "provenanceReseal":
                 // Apply only; the preview writes nothing.
                 return [".auernyx/provenance/seals/*.json", ".auernyx/provenance/sealed/*.json", ".auernyx/kintsugi/ledger/records/*"];
+            case "approvalKeyAccept":
+                // Apply only; the preview writes nothing.
+                return [".auernyx/provenance/signing/*.json", ".auernyx/kintsugi/ledger/records/*"];
             case "rollbackKnownGood":
                 return [".auernyx/kintsugi/policy/history/*.policy.json", ".auernyx/kintsugi/policy/active.policy.json"];
             default:
@@ -1041,7 +1044,7 @@ async function executeRun(
             // What the signature has to match, so it can be checked again later.
             if (approval.signature) {
                 receipt.writeText(`signed-approval.${step.id}.txt`, approvalText(
-                    { repoRoot: args.ctx.repoRoot, capability: step.tool.name, planId: plan.planId, stepId: step.id }, approval, approval.signature.number));
+                    { repoRoot: args.ctx.repoRoot, capability: step.tool.name, planId: plan.planId, stepId: step.id }, approval, approval.signature.number, approval.signature.keyChange));
             }
             receipt.appendNdjson("toolcalls.ndjson", { ts: new Date().toISOString(), stepId: step.id, tool: step.tool, input: step.input });
             receipt.appendEvent("step.start", { id: step.id, tool: step.tool });

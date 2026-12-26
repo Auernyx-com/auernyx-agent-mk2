@@ -290,7 +290,7 @@ function selectQuestions(scope: OnboardingScope, repoRoot: string): OnboardingQu
 
 const BASE_CAPABILITIES: CapabilityName[] = [
     "scanRepo", "searchDocPreview", "memoryCheck",
-    "governanceSelfTest", "governanceUnlock", "provenanceReseal",
+    "governanceSelfTest", "governanceUnlock", "provenanceReseal", "approvalKeyAccept",
     "baselinePre", "baselinePost",
     "fenerisPrep", "proposeFixes", "analyzeDependency"
 ];

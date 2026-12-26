@@ -29,6 +29,11 @@ const CORE_TIER2_DESCRIPTORS: Partial<Record<string, ModuleTier2Descriptor>> = {
         consequence: "Whatever changed becomes the approved baseline. It needs typed APPLY, the approver named in the seal (not in the edited file), the audit ledger and every self-test check, and it is recorded (seal record, Kintsugi record, receipt). It does not clear the governance lock or Kintsugi FAILED_CLOSED. If the change was not intended, put the files back instead.",
         irreversible: false
     },
+    approvalKeyAccept: {
+        action: "Accepts the key in /etc/auernyx/approvers for signed approvals on this install: the start of signing, or a change of key. Without { apply: true } it only shows what would happen.",
+        consequence: "From then on only that key can approve high-risk commands here. The key before it is revoked for good and never accepted again. It is signed with the new key and recorded (key record, Kintsugi record, audit ledger, receipt). An early \"scheduled\" change, the reason \"other\" and lost records open an infraction to review. It clears no lock, no FAILED_CLOSED and no Judgment.",
+        irreversible: true
+    },
     docker: {
         action: "Executes Docker operations against the configured target.",
         consequence: "Container state changes immediately. Scope and impact depend on the specific operation being run.",

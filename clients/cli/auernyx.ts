@@ -26,6 +26,7 @@ import { needsSignature } from "../../core/signedApproval";
 import { reportedFailure, stillLockedMessage } from "../../core/reportedFailure";
 import { isAuernyxRepo, notAuernyxRepo } from "../../core/sealState";
 import { DISPOSITION_DECISIONS } from "../../core/monday";
+import { KEY_CHANGE_REASONS } from "../../core/signingRecords";
 import * as fs from "fs";
 import * as path from "path";
 import * as readline from "readline";
@@ -80,6 +81,8 @@ function usageAndExit(): never {
             "  auernyx governance unlock [--accept-loss <hash>]",
             "  auernyx provenance reseal --apply                 Shows what changed since the seal; seals nothing",
             "  auernyx provenance reseal --hash <HASH> --apply   Seals it, with the hash that was shown",
+            `  auernyx signing accept-key [--why <${KEY_CHANGE_REASONS.join("|")}>]`,
+            "                                                    Shows the key for signed approvals; add --apply to accept it",
             "  auernyx infraction review [--id <ID> --decision <confirmed|closed|false_positive|waived>]",
             "  auernyx analyze dependency --package <NAME> --from <VERSION> --to <VERSION>",
             "  auernyx skjoldr status",
@@ -112,7 +115,7 @@ function usageAndExit(): never {
     process.exit(1);
 }
 
-const VALUE_FLAGS = ["--reason", "--approve-reason", "--identity", "--confirm", "--limit", "--package", "--from", "--to", "--ecosystem", "--accept-loss", "--snapshot", "--hash", "--id", "--decision"];
+const VALUE_FLAGS = ["--reason", "--approve-reason", "--identity", "--confirm", "--limit", "--package", "--from", "--to", "--ecosystem", "--accept-loss", "--snapshot", "--hash", "--id", "--decision", "--why"];
 const SWITCHES = ["--apply", "--allow-dirty", "--no-daemon", "--local", "--policy-only"];
 
 type Flags = ReadonlyMap<string, string>;
@@ -185,7 +188,7 @@ function realFolder(p: string): string {
     }
 }
 
-function buildStructuredInput(words: string[], flags: Flags): { daemonInput: unknown; daemonIntent: string; controlled: boolean } {
+function buildStructuredInput(words: string[], flags: Flags): { daemonInput: unknown; daemonIntent: string; controlled: boolean; preview?: boolean } {
     if (words.length === 0) usageAndExit();
 
     const primary = (words[0] ?? "").toLowerCase();
@@ -302,6 +305,21 @@ function buildStructuredInput(words: string[], flags: Flags): { daemonInput: unk
         return { daemonInput, daemonIntent, controlled };
     }
 
+    // The same words the router takes for it.
+    if (/^(signing accept key|approvalkeyaccept)\b/.test(daemonIntent.toLowerCase().replace(/[-_\s]+/g, " "))) {
+        const why = flags.get("--why")?.trim();
+        if (why !== undefined && !KEY_CHANGE_REASONS.some((r) => r === why)) {
+            // eslint-disable-next-line no-console
+            console.error(`--why must be one of: ${KEY_CHANGE_REASONS.join(", ")}. Nothing ran.`);
+            process.exit(1);
+        }
+        const apply = flags.has("--apply");
+        daemonInput = { ...(apply ? { apply } : {}), ...(why ? { why } : {}) };
+        daemonIntent = "signing accept-key";
+        controlled = true;
+        return { daemonInput, daemonIntent, controlled, preview: !apply };
+    }
+
     if (primary === "infraction") {
         const id = flags.get("--id")?.trim();
         const decision = flags.get("--decision")?.trim();
@@ -408,12 +426,13 @@ function needsTypedApply(riskClass: unknown, capability: CapabilityName | undefi
     return capability !== undefined && needsSignature(capability, input);
 }
 
-// The name for the approval, or null when none is needed. A re-seal is approved by the
+// The name for the approval, or null when none is needed. A re-seal or a new key is approved by the
 // person named in the seal, and the config, which may be what changed, can't say who that is.
 async function askIdentity(capability: string, input: unknown, configured: string, given: { identity?: string; nonInteractive: boolean }): Promise<string | null> {
-    const reseal = capability === "provenanceReseal";
-    if (!configured && !(reseal && needsSignature(capability, input))) return null; // the preview needs no name
-    const who = reseal ? "the approver named in the seal" : `expected: ${configured}`;
+    const accept = capability === "approvalKeyAccept";
+    const bySeal = accept || capability === "provenanceReseal";
+    if ((!configured || accept) && !(bySeal && needsSignature(capability, input))) return null; // the preview needs no name
+    const who = bySeal ? "the approver named in the seal" : `expected: ${configured}`;
     const identity = given.identity || (given.nonInteractive ? null : await promptText(`Approver identity required. Type identity (${who}): `));
     if (!identity?.trim()) exitNotApproved(capability, "the approver's identity", '--identity "<APPROVER>"');
     return identity;
@@ -468,7 +487,11 @@ async function main() {
     const approvalFlags = parseApprovalFlags(flags);
 
     // Minimal structured inputs (deterministic) for supported commands.
-    const { daemonIntent, daemonInput, controlled } = buildStructuredInput(words, flags);
+    const { daemonIntent, daemonInput, controlled, preview } = buildStructuredInput(words, flags);
+
+    // The lifecycle runs a writing command only when armed. The input asks for no
+    // change here, so a preview needs no --apply and no typed word.
+    const armed = approvalFlags.apply || preview === true;
 
     const cfg = loadConfig(repoRoot);
     const configuredApprover = cfg.governance.approverIdentity.trim();
@@ -520,16 +543,16 @@ async function main() {
                 await confirmTypedApply(cap, approvalFlags.confirm);
             }
 
-            const daemonRollbackPointIds: string[] = effectiveControlled && approvalFlags.apply && Array.isArray(daemonPlan?.rollbackPoints)
+            const daemonRollbackPointIds: string[] = effectiveControlled && armed && Array.isArray(daemonPlan?.rollbackPoints)
                 ? (daemonPlan.rollbackPoints as any[]).map((rp: any) => String(rp?.id ?? "")).filter(Boolean)
                 : [];
 
             let approval = {
                 ...createHumanApproval(reason, {
                     identity: identity ?? undefined,
-                    apply: effectiveControlled && approvalFlags.apply ? true : undefined,
-                    allowDirty: effectiveControlled && approvalFlags.apply && approvalFlags.allowDirty ? true : undefined,
-                    confirm: effectiveControlled && approvalFlags.apply ? "APPLY" : undefined
+                    apply: effectiveControlled && armed ? true : undefined,
+                    allowDirty: effectiveControlled && armed && approvalFlags.allowDirty ? true : undefined,
+                    confirm: effectiveControlled && armed ? "APPLY" : undefined
                 }),
                 ...(daemonRollbackPointIds.length > 0 ? { acknowledgedRollbackPointIds: daemonRollbackPointIds } : {}),
             };
@@ -608,21 +631,21 @@ async function main() {
 
     const approval = createHumanApproval(reason, {
         identity: identity ?? undefined,
-        apply: effectiveControlled && approvalFlags.apply ? true : undefined,
-        allowDirty: effectiveControlled && approvalFlags.apply && approvalFlags.allowDirty ? true : undefined,
-        confirm: effectiveControlled && approvalFlags.apply ? "APPLY" : undefined
+        apply: effectiveControlled && armed ? true : undefined,
+        allowDirty: effectiveControlled && armed && approvalFlags.allowDirty ? true : undefined,
+        confirm: effectiveControlled && armed ? "APPLY" : undefined
     });
 
     const stepApprovals = plan.steps.map((s) => ({
         ...approval,
         stepId: s.id,
-        ...(approvalFlags.apply && s.rollbackPointId
+        ...(armed && s.rollbackPointId
             ? { acknowledgedRollbackPointIds: [s.rollbackPointId] }
             : {}),
     }));
     // A plan that needs a signature has one step.
     if (approval.apply) {
-        const signed = signApproval(stepApprovals[0], { signing: core.signing.forPlan(plan), plan, repoRoot: path.resolve(repoRoot), intent: daemonIntent, input: localInput });
+        const signed = signApproval(stepApprovals[0], { signing: core.signing.forPlan(plan, repoRoot), plan, repoRoot: path.resolve(repoRoot), intent: daemonIntent, input: localInput });
         if ("problem" in signed) exitNotSigned(signed.problem);
         stepApprovals[0] = signed.approval;
     }

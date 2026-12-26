@@ -1,5 +1,22 @@
 # Changelog
 
+## 2026-12-26 — Keys for signed approvals are accepted, changed and recorded
+
+**After this update a sealed install goes into Obsidian's Judgment until you re-seal it:** `config/allowlist.json` has a new
+line. Run `provenance reseal --apply`, check that `approvalKeyAccept` is the only change, then run it with `--hash`.
+
+- **`auernyx signing accept-key`** (`approvalKeyAccept`, Tier 2): shows the key in `/etc/auernyx/approvers`; with
+  `--apply` it accepts it, signed with that key. Needed once to start, and again after every change with
+  `--why scheduled|lost-key|breach|other`. It runs under the lock, Judgment and `FAILED_CLOSED` and clears none of them.
+- **Key file:** exactly one key, with the day it starts (`valid-after="YYYYMMDD"`). Two keys, no date, or a date that is wrong or in
+  the future: high-risk commands are refused.
+- **Key records:** `.auernyx/provenance/signing/`, chained, never rewritten, known to both ledgers. If one is edited or deleted,
+  high-risk commands are refused until it is put back or the key is accepted again.
+- **Signing can't be switched off by deleting the key file** once it has started. A replaced key is never accepted again.
+- **Flagged changes** (`other`, `scheduled` before day 25, lost records) open the infraction `FENERIS.SIGNING.KEY_CHANGE`.
+- **After a breach** the answer lists what the old key approved here: every good signature is now in the audit ledger (`approval.signed`).
+- Signed approvals are still not finished: don't turn them on yet. The 30-day limit on a key comes next.
+
 ## 2026-12-26 — The CLI can re-seal, and refuses to sign with an unprotected key
 
 - **Re-seal from the CLI:** `provenance reseal --apply` shows what changed, `provenance reseal --hash <HASH> --apply`

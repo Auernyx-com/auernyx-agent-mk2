@@ -6,25 +6,36 @@ import { SIGNATURE_NAMESPACE, SSH_KEYGEN } from "../../core/signedApproval";
 
 export const UID = process.getuid?.() ?? 0;
 
+// YYYYMMDD, local time, that many days from today.
+export function day(offset = 0): string {
+  const d = new Date();
+  d.setDate(d.getDate() + offset);
+  return `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
+}
+
+export const keyLine = (publicKey: string, validAfter = day()) =>
+  `approver namespaces="${SIGNATURE_NAMESPACE}",valid-after="${validAfter}" ${publicKey.trim()}\n`;
+
 // Throwaway keys in a temp folder, and a trusted key file naming the first one.
 // Tests can't make a file owned by root, so they pass their own user as the trusted owner.
-export function makeSigning() {
+export function makeSigning(keyName = "key", validAfter?: string) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mk2-signing-test-"));
   const makeKey = (name: string, passphrase = "") => {
     const file = path.join(dir, name);
+    fs.mkdirSync(path.dirname(file), { recursive: true });
     execFileSync(SSH_KEYGEN, ["-q", "-t", "ed25519", "-N", passphrase, "-C", "", "-f", file]);
     return file;
   };
-  const trust = (key: string) => {
+  const trust = (key: string, validAfter?: string) => {
     const file = path.join(dir, "trusted", "approvers");
     fs.mkdirSync(path.dirname(file), { recursive: true });
     fs.chmodSync(path.dirname(file), 0o755);
-    fs.writeFileSync(file, `approver namespaces="${SIGNATURE_NAMESPACE}" ${fs.readFileSync(`${key}.pub`, "utf8")}`);
+    fs.writeFileSync(file, keyLine(fs.readFileSync(`${key}.pub`, "utf8"), validAfter));
     fs.chmodSync(file, 0o644);
     return file;
   };
-  const key = makeKey("key");
-  return { dir, key, makeKey, trust, approversFile: trust(key) };
+  const key = makeKey(keyName);
+  return { dir, key, makeKey, trust, approversFile: trust(key, validAfter) };
 }
 
 export function sign(text: string, key: string, namespace = SIGNATURE_NAMESPACE): string {

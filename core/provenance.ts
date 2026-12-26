@@ -163,6 +163,7 @@ export function priorSealEvidence(repoRoot: string): string[] {
     // install (2026-11-27).
     if (traces.sealRecords) evidence.push(traces.sealRecords);
     if (traces.sealedCopies) evidence.push(traces.sealedCopies);
+    if (traces.keyRecords) evidence.push(traces.keyRecords);
 
     return evidence;
 }
@@ -587,6 +588,16 @@ export function readGenesisRecord(repoRoot: string): GenesisRecord | null {
         if (!fs.existsSync(p)) return null;
         const raw = fs.readFileSync(p, "utf8");
         return JSON.parse(raw) as GenesisRecord;
+    } catch {
+        return null;
+    }
+}
+
+// The record hash of the seal in force, or null when the seal is missing or damaged.
+export function sealInForce(repoRoot: string): string | null {
+    try {
+        const walk = walkSealChain(repoRoot);
+        return walk.ok ? walk.head.record_hash : null;
     } catch {
         return null;
     }

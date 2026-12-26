@@ -11,7 +11,7 @@ import { governanceLockPath, writeGovernanceLock } from "../core/governanceLock"
 // One test per router safety check, asked directly, so removing a check fails
 // a test here even when something else would also have stopped the run.
 
-const RECOVERY = ["memoryCheck", "governanceSelfTest", "governanceUnlock", "provenanceReseal"];
+const RECOVERY = ["memoryCheck", "governanceSelfTest", "governanceUnlock", "provenanceReseal", "approvalKeyAccept"];
 const BLOCKED = ["scanRepo", "proposeFixes", "searchDocApply", "baselinePre"];
 const ALL = [...RECOVERY, ...BLOCKED];
 
