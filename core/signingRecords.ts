@@ -5,7 +5,7 @@ import { appendRecord, makeMfr, makeSnapshotHash, newestRecordHash, recordsWithC
 import { verifyLedgerIntegrity } from "./integrity";
 import { newestLedgerHash } from "./ledger";
 import { sealInForce } from "./provenance";
-import { keyFingerprint, localMidnight, verifySignature, type TrustedKey } from "./signingKey";
+import { keyFingerprint, localMidnight, SSH_KEYGEN, verifySignature, type TrustedKey } from "./signingKey";
 
 // Which approver keys this install has accepted: .auernyx/provenance/signing/000001.json,
 // 000002.json, ... never rewritten, each chained to the one before it. Every record has a
@@ -143,6 +143,20 @@ export function readKeyRecords(repoRoot: string): KeyRecords {
     return { known: inOrder([...all]), accepted, newest: accepted[accepted.length - 1], problem: findProblem(files, twins.flat()) };
 }
 
+// /health comes through here on every request and needs no login, so the last good answer is
+// remembered instead of starting ssh-keygen each time. The same key, text and signature always
+// give the same answer: no date is part of this check. Only "good" is remembered, only in memory,
+// and only while ssh-keygen is the same file: once it is gone or replaced, it is asked again.
+let lastGood: string | undefined;
+function checkRecordSignature({ key, signed_text, signature }: KeyRecord): ReturnType<typeof verifySignature> {
+    const program = fs.statSync(SSH_KEYGEN, { throwIfNoEntry: false });
+    const checked = sha256Hex(JSON.stringify([key, signed_text, signature, program && [program.ino, program.size, program.mode, program.mtimeMs, program.ctimeMs]]));
+    if (checked === lastGood) return "good";
+    const verdict = verifySignature(key, signed_text, signature);
+    if (verdict === "good") lastGood = checked;
+    return verdict;
+}
+
 function findProblem(files: ReturnType<typeof readFiles>, twins: Known[]): string | undefined {
     if (!files.length) return twins.length ? "the key records are missing" : undefined;
     // What came before a restart is history, and accepted as lost.
@@ -169,7 +183,7 @@ function findProblem(files: ReturnType<typeof readFiles>, twins: Known[]): strin
 
     const newest = previous!;
     if (!newest.signed_text.includes(`\n${keyChangeLine(newest.key_change)}\n`)) return `key record ${newest.seq} does not match the text that was signed`;
-    const verdict = verifySignature(newest.key, newest.signed_text, newest.signature);
+    const verdict = checkRecordSignature(newest);
     if (verdict === "unchecked") return `the signature on key record ${newest.seq} could not be checked`;
     return verdict === "wrong" ? `the signature on key record ${newest.seq} is wrong` : undefined;
 }

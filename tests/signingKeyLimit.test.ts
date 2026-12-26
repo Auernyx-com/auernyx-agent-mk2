@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
-import test from "node:test";
+import test, { type TestContext } from "node:test";
+import childProcess from "child_process";
 import * as fs from "fs";
+import fsModule from "fs";
 import * as path from "path";
 import { mondaySystemStatus } from "../capabilities/mondaySystemStatus";
 import { sha256Hex, stableStringify } from "../core/crypto";
@@ -9,9 +11,9 @@ import { getKintsugiPolicy } from "../core/kintsugi/memory";
 import { Ledger } from "../core/ledger";
 import { planForIntent } from "../core/planner";
 import type { CapabilityName } from "../core/policy";
-import { runsWithOldKey } from "../core/signedApproval";
+import { runsWithOldKey, SSH_KEYGEN } from "../core/signedApproval";
 import { acceptNow, approvalFor, asDaemon, cli, ELEVATE, numberFor, run, setUp, setUpCli, signFor, type Setup } from "./helpers/signedRun";
-import { day } from "./helpers/signing";
+import { day, sign } from "./helpers/signing";
 import { httpRequest, startTestDaemon } from "./helpers/testDaemon";
 
 // The reminder from day 25, the lock from day 30, and the lock when anything about the key is off.
@@ -187,6 +189,103 @@ test("/health is not ok while the key is too old", linux, async () => {
       daemon.close();
     }
   }
+});
+
+// Counts the ssh-keygen starts that check a signature. status: what it answers instead of really running.
+function countChecks(t: TestContext, status?: number | null) {
+  const real = childProcess.spawnSync;
+  const mock = t.mock.method(childProcess, "spawnSync", ((...args: Parameters<typeof real>) =>
+    status === undefined ? real(...args) : { status }) as typeof real);
+  return () => mock.mock.calls.filter((c) => (c.arguments[1] as readonly string[] | undefined)?.includes("verify")).length;
+}
+
+test("/health starts ssh-keygen once, not on every request, and still sees a change at once", linux, async (t) => {
+  const s = setUp();
+  const checks = countChecks(t);
+  const daemon = await startTestDaemon(s.root, { writeEnabled: true, signing: asDaemon(s.keys) });
+  const health = async () => (await httpRequest(daemon.port, "GET", "/health")).status;
+  try {
+    for (let i = 0; i < 5; i++) {
+      assert.equal(await health(), 200);
+      assert.equal((await httpRequest(daemon.port, "GET", "/health/detail")).status, 200);
+    }
+    assert.equal(checks(), 1);
+
+    for (const file of [path.join(records(s), "000001.json"), s.keys.approversFile]) {
+      const good = fs.readFileSync(file, "utf8");
+      fs.writeFileSync(file, good.replace(/"reason": "test"|valid-after="\d+"/, "edited"));
+      assert.equal(await health(), 503, file);
+      await assertLocked(s, "infraction review", undefined, OFF);
+      fs.writeFileSync(file, good);
+      assert.equal(await health(), 200, file);
+    }
+  } finally {
+    daemon.close();
+  }
+});
+
+test("a remembered good answer doesn't cover another signature, also when every hash was made to fit", linux, (t) => {
+  const s = setUp();
+  assert.equal(limit(s), undefined);
+  const checks = countChecks(t);
+  const file = path.join(records(s), "000001.json");
+  const old = JSON.parse(fs.readFileSync(file, "utf8"));
+  const forged = { ...old, signature: sign("something else", s.keys.key), record_hash: undefined as string | undefined };
+  forged.record_hash = sha256Hex(stableStringify(forged));
+  fs.writeFileSync(file, JSON.stringify(forged));
+  for (const name of fs.readdirSync(s.root, { recursive: true, encoding: "utf8" })) {
+    const twin = path.join(s.root, name);
+    if (name.startsWith(".git" + path.sep) || !fs.statSync(twin).isFile()) continue;
+    const text = fs.readFileSync(twin, "utf8");
+    if (text.includes(old.record_hash)) fs.writeFileSync(twin, text.split(old.record_hash).join(forged.record_hash));
+  }
+  for (const n of [1, 2]) {
+    assert.match(limit(s)!.message, /the signature on key record 1 is wrong/);
+    assert.equal(checks(), n, "a wrong answer is not remembered");
+  }
+});
+
+for (const [status, problem] of [[255, /is wrong/], [127, /could not be checked/], [null, /could not be checked/]] as const) {
+  test(`ssh-keygen ends with ${status}: that answer is not remembered`, linux, (t) => {
+    const s = setUp();
+    const checks = countChecks(t, status);
+    for (const n of [1, 2, 3]) {
+      assert.match(limit(s)!.message, problem);
+      assert.equal(checks(), n);
+    }
+    t.mock.restoreAll();
+    assert.equal(limit(s), undefined);
+  });
+}
+
+test("a remembered good answer ends when ssh-keygen is replaced or gone", linux, (t) => {
+  const s = setUp();
+  assert.equal(limit(s), undefined);
+  const real = fsModule.statSync;
+  let program: unknown = { ...real(SSH_KEYGEN), mtimeMs: 1 };
+  t.mock.method(fsModule, "statSync", ((file: fs.PathLike, ...rest: []) => (file === SSH_KEYGEN ? program : real(file, ...rest))) as typeof real);
+  const replaced = countChecks(t);
+  assert.equal(limit(s), undefined);
+  assert.equal(limit(s), undefined);
+  assert.equal(replaced(), 1);
+  program = undefined;
+  countChecks(t, null); // what a start gives when the program is gone
+  assert.match(limit(s)!.message, /could not be checked/);
+});
+
+test("the signature on a command is checked for real every time", linux, (t) => {
+  const s = setUp();
+  assert.equal(limit(s), undefined);
+  const checks = countChecks(t);
+  const { plan, number } = numberFor(s, "propose fixes", ELEVATE);
+  const step = plan.steps[0];
+  const action = { repoRoot: s.root, capability: step.tool.name, planId: plan.planId, stepId: step.id };
+  const approval = signFor(s.root, plan, number, s.keys.key);
+  assert.equal(checks(), 0);
+  assert.ok(s.signing.check(action, step.input, approval));
+  assert.equal(checks(), 1);
+  assert.throws(() => s.signing.check(action, step.input, approval), /already used/);
+  assert.equal(checks(), 2);
 });
 
 test("accepting a key that is already old says so", linux, async () => {
