@@ -7,9 +7,8 @@
  *
  * Every hit is a file of its own, named by its trap ID and written before the
  * answer, so hits that arrive together can't overwrite each other. A hit that
- * can't be recorded is answered with a 503. Event logs are handed to
- * ctx.waitUntil(): an un-awaited promise can be cancelled once the response is
- * returned.
+ * can't be recorded is answered with a 503. All of it is handed to
+ * ctx.waitUntil(), so it finishes even when the visitor hangs up early.
  *
  * Ordinary misses (favicon, robots.txt and the like) get a plain 404 and are
  * never counted. The hit count covers the last 24 hours.
@@ -78,15 +77,24 @@ function keepAlive(ctx, promise) {
   if (ctx?.waitUntil) ctx.waitUntil(promise);
 }
 
-// Hits in the last 24 hours. `more` means a day had too many to list in one go.
+// One day's hits since `since`. A day is listed oldest first, a page at a time;
+// reading stops once there are enough to escalate. `more` means it stopped early.
+async function countDay(env, prefix, since) {
+  let count = 0;
+  let cursor;
+  do {
+    const page = await twice(() => env.AVRS_DATA.list({ prefix, cursor }));
+    count += page.objects.filter(obj => timeOf(obj.key.slice(prefix.length)) >= since).length;
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor && count <= ESCALATION_THRESHOLD);
+  return { count, more: Boolean(cursor) };
+}
+
+// Hits in the last 24 hours, which always touch two days.
 async function countHits(env, network, now) {
   const since = now - COUNT_WINDOW_MS;
-  const pages = await Promise.all([since, now].map(time =>
-    twice(() => env.AVRS_DATA.list({ prefix: dayFolder(network, time) }))));
-  const count = pages.flatMap(page => page.objects)
-    .filter(obj => timeOf(obj.key.split('/').pop()) >= since).length;
-  const more = pages.some(page => page.truncated);
-  return { count: more ? Math.max(count, ESCALATION_THRESHOLD + 1) : count, more };
+  const days = await Promise.all([since, now].map(time => countDay(env, dayFolder(network, time), since)));
+  return { count: days[0].count + days[1].count, more: days.some(day => day.more) };
 }
 
 function logEvent(env, ctx, type, ip, tid, extra = {}) {
@@ -99,9 +107,12 @@ function logEvent(env, ctx, type, ip, tid, extra = {}) {
 }
 
 // Looks for an ID this network was given, in the address, the headers and the body.
+// Nobody sends this many IDs by accident, so more than the limit counts as a find
+// too: otherwise made-up IDs could hide a real one.
 async function checkCanary(env, network, request, bodyText) {
+  const plainUrl = request.url.replace(/%([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
   const places = {
-    address: request.url,
+    address: plainUrl,
     headers: [...request.headers.values()].join('\n'),
     body: bodyText,
   };
@@ -109,8 +120,9 @@ async function checkCanary(env, network, request, bodyText) {
   for (const [place, text] of Object.entries(places)) {
     for (const [match] of text.matchAll(TRAP_ID)) {
       const tid = match.toLowerCase();
-      if (!found.has(tid)) found.set(tid, place);
-      if (found.size >= MAX_IDS_CHECKED) break;
+      if (found.has(tid)) continue;
+      if (found.size >= MAX_IDS_CHECKED) return { tid: null, place, tooMany: true };
+      found.set(tid, place);
     }
   }
   const hits = await Promise.all([...found].map(async ([tid, place]) =>
@@ -130,7 +142,12 @@ async function checkCanary(env, network, request, bodyText) {
  */
 export async function fenerisTrap(request, env, fakeResponse, ctx) {
   if (isOrdinaryMiss(request)) return new Response('Not found', { status: 404 });
+  const answer = recordAndAnswer(request, env, fakeResponse, ctx);
+  keepAlive(ctx, answer.catch(() => {}));
+  return answer;
+}
 
+async function recordAndAnswer(request, env, fakeResponse, ctx) {
   const ip       = sourceIp(request);
   const network  = networkOf(ip);
   const bodyText = await request.clone().text().catch(() => '');
@@ -138,13 +155,19 @@ export async function fenerisTrap(request, env, fakeResponse, ctx) {
   const tid      = trapId(now);
 
   let canary, hits;
+  let saved = false;
   try {
     if (!env.AVRS_DATA) throw new Error('the AVRS_DATA binding is missing');
-    canary = await checkCanary(env, network, request, bodyText);
+    // The hit goes first: whatever fails after it, the hit still counts.
     await twice(() => env.AVRS_DATA.put(hitKey(network, tid), JSON.stringify({ ip })));
-    hits = await countHits(env, network, now);
+    saved = true;
+    [canary, hits] = await Promise.all([
+      checkCanary(env, network, request, bodyText),
+      countHits(env, network, now),
+    ]);
   } catch (err) {
-    console.error('feneris-trap: hit could not be recorded', err);
+    console.error('feneris-trap: hit could not be recorded or counted', err);
+    if (env.AVRS_DATA) logEvent(env, ctx, 'HONEYPOT_TRAP', ip, tid, { hit_number: null, hit_saved: saved });
     return new Response(
       JSON.stringify({ error: 'Service unavailable. Try again later.' }),
       { status: 503, headers: { 'Content-Type': 'application/json' } },
@@ -159,6 +182,7 @@ export async function fenerisTrap(request, env, fakeResponse, ctx) {
     // Says where the ID was, but never copies header values: they can hold passwords.
     logEvent(env, ctx, 'HONEYPOT_FOLLOW', ip, canary.tid, {
       found_in: canary.place,
+      ...(canary.tooMany ? { too_many_ids: true } : {}),
       ...(canary.place === 'address' ? { follow_address: request.url.slice(0, 512) } : {}),
       follow_payload: bodyText.slice(0, 512),
       ...hitInfo,

@@ -334,12 +334,13 @@ test("a day with too many trap hits to list at once stays closed", () => {
 test("a trap ID is noticed in the address, the headers and the body, and header values are not logged", () => {
   const results = run(`
     const results = [];
-    for (const place of ["address", "query", "headers", "body"]) {
+    for (const place of ["address", "query", "encoded", "headers", "body"]) {
       const b = bucket();
       const id = (await call(make(b), "/nope")).body.receipt_id;
       const [url, options] = {
         address: ["/receipts/" + id, {}],
         query: ["/nope?id=" + id.toUpperCase(), {}],
+        encoded: ["/receipts/" + id.replace("_", "%5F"), {}],
         headers: ["/nope", { extra: { "X-Receipt": id, "X-Secret": "hunter2" } }],
         body: ["/nope", { method: "POST", body: { id } }],
       }[place];
@@ -349,7 +350,7 @@ test("a trap ID is noticed in the address, the headers and the body, and header 
       results.push({ status, found: follow?.found_in, same: follow?.trap_id === id, leaked: text.includes("hunter2") });
     }
     print(results);`);
-  assert.deepEqual(results.map((r: any) => r.found), ["address", "address", "headers", "body"]);
+  assert.deepEqual(results.map((r: any) => r.found), ["address", "address", "address", "headers", "body"]);
   for (const r of results) {
     assert.equal(r.status, 403);
     assert.equal(r.same, true);
@@ -368,4 +369,51 @@ test("/history and the trap answer 503 when storage is missing or fails", () => 
     assert.equal(answer.status, 503);
     assert.ok(answer.body.error);
   }
+});
+
+test("made-up trap IDs can't hide a real one", () => {
+  const result = run(`
+    const b = bucket();
+    const id = (await call(make(b), "/nope")).body.receipt_id;
+    const fakes = Array.from({ length: 20 }, () => "rcpt_" + crypto.randomUUID().replaceAll("-", ""));
+    const status = (await call(make(b), "/nope", { method: "POST", body: [...fakes, id] })).status;
+    const follow = [...b.files.values()].map(file => JSON.parse(file.value)).find(e => e.type === "HONEYPOT_FOLLOW");
+    print({ status, tooMany: follow?.too_many_ids });`);
+  assert.deepEqual(result, { status: 403, tooMany: true });
+});
+
+test("the trap's work is kept alive when the visitor hangs up", () => {
+  const result = run(`
+    const b = bucket();
+    const jobs = [];
+    const request = new Request("https://worker.test/nope", { headers: { "CF-Connecting-IP": "192.0.2.1" } });
+    worker.fetch(request, make(b), { waitUntil: job => jobs.push(job) }).catch(() => {});
+    const early = jobs.length;
+    for (let i = 0; i < jobs.length; i++) await jobs[i];
+    print({ early, kinds: [...b.files.keys()].map(key => key.split("/")[1]).sort() });`);
+  assert.deepEqual(result, { early: 1, kinds: ["events", "hits"] });
+});
+
+test("yesterday's old trap hits don't count, however many there are", () => {
+  const result = run(`
+    const b = bucket();
+    const at = time => { Date.now = () => Date.parse(time); };
+    at("2027-01-04T00:30:00Z");
+    await many(60, () => call(make(b), "/nope"));
+    at("2027-01-05T23:00:00Z");
+    const quiet = (await call(make(b), "/nope")).status;
+    at("2027-01-04T23:30:00Z");
+    await many(3, () => call(make(b), "/nope"));
+    at("2027-01-05T23:10:00Z");
+    print({ quiet, busy: (await call(make(b), "/nope")).status });`);
+  assert.deepEqual(result, { quiet: 200, busy: 403 });
+});
+
+test("a trap hit is kept and logged even when reading storage fails", () => {
+  const result = run(`
+    const b = bucket(op => op === "head" || op === "list");
+    const status = (await call(make(b), "/rcpt_" + "0".repeat(32))).status;
+    const event = [...b.files].find(([key]) => key.startsWith("honeypot/events/"));
+    print({ status, hits: [...b.files.keys()].filter(key => key.startsWith("honeypot/hits/")).length, saved: event && JSON.parse(event[1].value).hit_saved });`);
+  assert.deepEqual(result, { status: 503, hits: 1, saved: true });
 });
