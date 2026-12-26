@@ -1,4 +1,3 @@
-import * as fs from "fs";
 import * as path from "path";
 import type { RouterContext } from "../core/router";
 import { asRefusal, beforeAnyChange, preflight } from "../core/governanceRefusal";
@@ -18,15 +17,16 @@ export async function skjoldrFirewallRestoreBaseline(ctx: RouterContext, input?:
 
     // A relative path, typed or from the config, is read from the repo, not from where the process was started.
     const baselineSnapshotPath = path.resolve(ctx.repoRoot, givenPath);
-    if (!fs.existsSync(baselineSnapshotPath)) {
-        throw beforeAnyChange(asRefusal(new Error(`Baseline verification failed: Missing snapshot file: ${baselineSnapshotPath}`)));
-    }
+    const verify = (file: string) => {
+        const verified = verifyBaselineSnapshot(file, baselineSnapshotHash);
+        if (!verified.ok) throw beforeAnyChange(asRefusal(new Error(`Baseline verification failed: ${verified.error}`)));
+    };
+    verify(baselineSnapshotPath); // a missing, unreadable or wrong file is refused by its own name
 
     const command = status.resolvedCommand;
     // What is checked is what is restored, also if the file changes in the meantime.
     return await withPrivateCopy(baselineSnapshotPath, async (copyPath) => {
-        const verified = verifyBaselineSnapshot(copyPath, baselineSnapshotHash);
-        if (!verified.ok) throw beforeAnyChange(asRefusal(new Error(`Baseline verification failed: ${verified.error}`)));
+        verify(copyPath);
 
         const common = ["--json", "--timeout", String(status.timeoutMs)];
         const restoreArgs = ["restore", "--snapshot", copyPath, ...common];

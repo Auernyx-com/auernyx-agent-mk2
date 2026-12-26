@@ -9,7 +9,7 @@ import { skjoldrFirewallApplyRulesetFile } from "../capabilities/skjoldrFirewall
 import { skjoldrFirewallExportBaseline } from "../capabilities/skjoldrFirewallExportBaseline";
 import { skjoldrFirewallRestoreBaseline } from "../capabilities/skjoldrFirewallRestoreBaseline";
 import { skjoldrFirewallAdviseInboundRuleSets } from "../capabilities/skjoldrFirewallAdviseInboundRuleSets";
-import { isBeforeAnyChange } from "../core/governanceRefusal";
+import { isBeforeAnyChange, isMarkedRefusal } from "../core/governanceRefusal";
 import { sha256FileHex } from "../core/integrity";
 import { makeSkjoldrRepoRoot, makeTempDir } from "./helpers/fakeSkjoldrCli";
 
@@ -115,6 +115,16 @@ test("skjoldrFirewallRestoreBaseline: refuses when the snapshot hash doesn't mat
       }),
     /Baseline verification failed/
   );
+});
+
+test("skjoldrFirewallRestoreBaseline: a snapshot that can't be read is a refused check, not a failed command", async () => {
+  const { repoRoot } = makeSkjoldrRepoRoot("mk2-skjoldr-restore-unreadable-");
+  for (const file of ["config", "missing.json"]) { // a folder, and nothing
+    await assert.rejects(
+      () => skjoldrFirewallRestoreBaseline(ctx(repoRoot), { baselineSnapshotPath: file, baselineSnapshotHash: "0".repeat(64) }),
+      (e: any) => /Baseline verification failed/.test(e.message) && isMarkedRefusal(e) && isBeforeAnyChange(e)
+    );
+  }
 });
 
 test("skjoldrFirewallRestoreBaseline: restores end to end when the snapshot hash matches", async () => {

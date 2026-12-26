@@ -2,9 +2,10 @@
 
 ## 2026-12-26 — The firewall file that is checked is the one that is used
 
-- **`skjoldr restore-baseline` and `skjoldr apply-ruleset`:** Skjoldr gets a private temporary copy of the file, made
-  at the start and removed at the end. The hash check, the dry run and the real change all use that copy. Before,
-  a file that changed during the run could reach the firewall unchecked.
+- **`skjoldr restore-baseline` and `skjoldr apply-ruleset`:** Skjoldr gets a temporary copy of the file, made
+  at the start and removed at the end. Other accounts can't open it; on Windows that depends on the permissions
+  of your temp folder, so don't point `TEMP` at a shared one. The hash check, the dry run and the real change
+  all use that copy. Before, a file that changed during the run could reach the firewall unchecked.
 - **The result:** `rulesetPath` and `baselineSnapshotPath` still name your file; Skjoldr's own replies name the copy.
   `apply-ruleset` also gives `rulesetHash`, the SHA-256 of what was used. If the copy can't be removed, the
   result (`copyNotRemoved`) or the error says so.

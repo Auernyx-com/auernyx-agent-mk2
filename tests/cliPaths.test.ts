@@ -141,17 +141,19 @@ test("CLI (daemon): firewall files and the Skjoldr program with a relative path 
   process.chdir(elsewhere); // the test daemon runs in this process
   const daemon = await startTestDaemon(root, { writeEnabled: true });
   const run = (...args: string[]) => cli(root, ["skjoldr", ...args, ...APPROVED, "--apply", "--confirm", "APPLY"], daemon.port);
-  // What the fake Skjoldr was given: one path per call.
-  const given = (out: string, flag: string) => [...out.matchAll(new RegExp(`"${flag}",\\s*("[^"]*")`, "g"))].map((m) => JSON.parse(m[1]));
+  // The values of a field in the output, in order. "read" is what the fake Skjoldr found in the file it was given.
+  const values = (out: string, field: string) => [...out.matchAll(new RegExp(`"${field}":\\s*("[^"]*")`, "g"))].map((m) => JSON.parse(m[1]));
   try {
     const applied = await run("apply-ruleset", "rules.json");
     assert.equal(applied.code, 0, applied.err);
-    assert.deepEqual(given(applied.out, "--file"), [inRepo, inRepo]); // dry run, apply
+    assert.deepEqual(values(applied.out, "read"), ["repo", "repo"]); // dry run, apply
+    assert.ok(values(applied.out, "rulesetPath").includes(inRepo));
 
     for (const flags of [["--snapshot", "rules.json", "--hash", hash], []]) { // typed, from the config
       const restored = await run("restore-baseline", ...flags);
       assert.equal(restored.code, 0, restored.err);
-      assert.deepEqual(given(restored.out, "--snapshot"), [inRepo]);
+      assert.deepEqual(values(restored.out, "read"), ["repo"]);
+      assert.ok(values(restored.out, "baselineSnapshotPath").includes(inRepo));
     }
 
     for (const args of [
