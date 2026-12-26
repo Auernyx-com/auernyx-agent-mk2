@@ -1,5 +1,28 @@
 # Changelog
 
+## 2026-12-25 — Main needs the owner's approval, and the gate checks who pushed
+
+**What changes for you:** every PR to main now needs the code owner's approval, and the
+approval is dropped when the PR changes. An organization admin may bypass that one rule to
+merge their own PR; the required checks still apply. After a Dependabot rebase, expect to
+approve again.
+
+- **Owner approval:** a GitHub ruleset on main requires it, outside any file in the repo. The
+  gate fails if that rule is removed or no longer asks for a current owner approval. The gate
+  can't see the rule's bypass list, so check that list on GitHub.
+- **Who pushed:** an allowlisted author's PR counts as theirs only if GitHub's own push log
+  shows that nobody outside the allowlist ever pushed to that branch name, with no gap in the
+  log, and nobody outside it last chose the PR's target, reopened it or took it out of draft. The gate's own record commit is fine. To take over someone's work, check it and open a
+  PR from a new branch.
+- **CODEOWNERS:** the gate stops a PR that would leave a file without an allowlisted owner.
+- **`tools/open-pr.sh`:** replaces an authorization record that came along from another branch
+  or PR with one of its own.
+- **Registry updates:** a bot pushes `ci/registry-update`, so the workflow now says to open
+  that PR from a new branch.
+- **Record text:** the authorization record names the PR's author, not whoever started the run.
+- **PRs to other branches:** the gate no longer skips. It fails unless the PR is aimed at main,
+  and runs again when a PR's target or title is edited.
+
 ## 2026-12-25 — The PR gate judges the right commit, on a current approval
 
 **For PRs by someone not on the allowlist:** a new push now cancels the approval, so approve

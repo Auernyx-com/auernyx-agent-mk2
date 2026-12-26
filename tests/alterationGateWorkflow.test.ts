@@ -136,12 +136,11 @@ test("Dependabot PRs: no robot pushes to their branch, approval re-runs the gate
   assert.ok(content.includes("MK2_IS_DEPENDABOT_PR: ${{ github.event.pull_request.user.login == 'dependabot[bot]' }}"));
 });
 
-test("on a review event the reviewer is not mistaken for the PR author", () => {
+test("whoever started the run is not used to decide who wrote the commit", () => {
   const content = readWorkflow();
-  assert.ok(
-    content.includes("ACTOR:                  ${{ github.event_name == 'pull_request_review' && github.event.pull_request.user.login || github.actor }}"),
-    "a review by an allowlisted login must not count as self-authorship of someone else's PR"
-  );
+  const step = content.slice(content.indexOf("name: Determine authorized login"), content.indexOf("name: Check if authorization record already exists"));
+  assert.ok(!step.includes("github.actor"), "a reviewer, reopener or editor must not count as the commit's author");
+  assert.ok(step.includes("PUSHED_BY_JSON:         ${{ steps.pushed-by.outputs.pushed_by }}"));
 });
 
 test("after-merge Dependabot records are verified against GitHub and vouched with the PR's own record", () => {

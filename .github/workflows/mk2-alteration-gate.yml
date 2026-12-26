@@ -3,11 +3,12 @@ name: mk2-alteration-gate
 on:
   pull_request:
     branches: [ main ]
-    types: [opened, synchronize, reopened]
+    # edited: aiming an open PR at main must run the gate too.
+    types: [opened, synchronize, reopened, edited, ready_for_review]
   # An approval (or dismissing one) re-runs the gate at once. This is what
   # authorizes a Dependabot PR: the dependabot-approval job reads the live
   # approval; nothing is pushed to Dependabot's branch. (No branch filter
-  # exists for this event; jobs check base.ref == main instead.)
+  # exists for this event; the gate job fails when the PR isn't aimed at main.)
   pull_request_review:
     types: [submitted, dismissed]
 
@@ -111,12 +112,110 @@ jobs:
             const reviews = await rules.octokitApi(github, context.repo.owner, context.repo.repo).listReviews(pr.number);
             const latest = [...rules.latestReviewByUser(reviews).values()].filter((r) => allowlist.includes(r.user.login));
             const logins = (list) => JSON.stringify(list.map((r) => ({ login: r.user.login })));
-            const approvals = latest.filter((r) => r.state === 'APPROVED');
+            // An approval was for the target the PR had then. One from before the
+            // last target change doesn't count (in the run for that change, all).
+            const { repository } = await github.graphql(`query($owner: String!, $repo: String!, $number: Int!) {
+              repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
+                target: timelineItems(itemTypes: [BASE_REF_CHANGED_EVENT, AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT], last: 1) {
+                  nodes { ... on BaseRefChangedEvent { createdAt } ... on AutomaticBaseChangeSucceededEvent { createdAt } }
+                }
+              } }
+            }`, { owner: context.repo.owner, repo: context.repo.repo, number: pr.number });
+            const aimed = [...repository.pullRequest.target.nodes.map((n) => n.createdAt), ...(context.payload.changes?.base ? [pr.updated_at] : [])];
+            const approvals = latest.filter((r) => r.state === 'APPROVED' && aimed.every((t) => Date.parse(r.submitted_at) > Date.parse(t)));
             for (const r of approvals.filter((r) => r.commit_id !== pr.head.sha)) {
               core.info(`Approval by ${r.user.login} was for ${r.commit_id}, not ${pr.head.sha}: approve again.`);
             }
             core.setOutput('approved_reviewers', logins(approvals.filter((r) => r.commit_id === pr.head.sha)));
             core.setOutput('changes_requested_by', logins(latest.filter((r) => r.state === 'CHANGES_REQUESTED')));
+
+      # Whose branch this is, from GitHub's own log of pushes to it (git's
+      # author and committer names can be made up). Whoever started this run (a
+      # reviewer, someone reopening or editing the PR) says nothing about that.
+      # It is the owner's only while nobody outside the allowlist has ever
+      # pushed to this branch name and the log has no gap. There is no way back
+      # on purpose: to take over such work, check it and start a new branch.
+      - name: Find whose branch this is
+        id: pushed-by
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const fs = require('fs');
+            const { spawnSync } = require('child_process');
+            const rules = require(`${process.env.RUNNER_TEMP}/gate-rules/avrs-dependabot.js`);
+            const allowlist = JSON.parse(fs.readFileSync(`${process.env.RUNNER_TEMP}/gate-rules/allowlist.json`, 'utf8')).authorizedLogins || [];
+            const { number, head: { ref, sha } } = context.payload.pull_request;
+            // null when git can't answer, e.g. a commit that was forced away.
+            const git = (...args) => {
+              const r = spawnSync('git', args);
+              return r.status === 0 ? r.stdout.toString().trim() : null;
+            };
+            // One commit that only adds one PR's record, as this job writes it
+            // (this PR's, or an earlier one's from the same branch).
+            const isRecordCommit = (e) => {
+              git('fetch', '-q', 'origin', e.after); // it may be on no branch anymore
+              const parents = (git('rev-list', '--parents', '-n', '1', e.after) ?? '').split(' ').slice(1);
+              if (parents.join() !== e.before) return false;
+              const [change, ...more] = (git('diff', '--no-renames', '--name-status', e.before, e.after) ?? '').split('\n');
+              const file = change.replace(/^A\t/, '');
+              if (more.length || file === change || !file.startsWith(`${rules.RECORD_DIR}/`) || !/^\d{4}-\d\d-\d\d-pr-\d+\.json$/.test(file.slice(rules.RECORD_DIR.length + 1))) return false;
+              try {
+                const record = JSON.parse(git('show', `${e.after}:${file}`));
+                const { authorizedBy: by, authorizedAt: day, pullRequest: n } = record;
+                return allowlist.includes(by) && Number.isInteger(n)
+                  && Object.keys(record).sort().join() === 'authorization_logic,authorizedAt,authorizedBy,governance_record,pullRequest,reason,signature'
+                  && file === `${rules.RECORD_DIR}/${day}-pr-${n}.json` && record.governance_record === `${day}-pr-${n}`
+                  && record.signature === `${by}-${day}-pr${n}` && record.reason.startsWith(`PR #${n}: `)
+                  && record.authorization_logic.startsWith(`${by} authorized via allowlist for PR #${n}: `);
+              } catch { return false; }
+            };
+            // The log can be a moment behind the push, so wait until its newest
+            // entry is this commit. An older entry for it isn't enough: the
+            // branch may have been rolled back to it. A branch that has moved
+            // on gets its own run.
+            let log = [];
+            let current = false;
+            for (let i = 0; i < 7 && !current; i++) {
+              if (i) await new Promise((done) => setTimeout(done, 5000));
+              log = (await github.paginate(github.rest.repos.listActivities, {
+                owner: context.repo.owner, repo: context.repo.repo, ref: `refs/heads/${ref}`, direction: 'desc', per_page: 100,
+              })).reverse();
+              current = log.at(-1)?.after === sha;
+            }
+            const none = '0'.repeat(40);
+            const problems = [];
+            if (!current) problems.push(`GitHub's log doesn't show ${sha} as the branch's newest push`);
+            let tip = none; // where the log says the branch is
+            let pushedBy = null;
+            for (const e of log) {
+              if (e.before !== tip) problems.push(`GitHub's log has a gap before ${e.timestamp}`);
+              tip = e.after;
+              if (e.activity_type === 'branch_deletion') continue;
+              const who = e.actor?.login;
+              if (allowlist.includes(who)) pushedBy = who;
+              else if (who !== 'github-actions[bot]' || !isRecordCommit(e)) problems.push(`${who ?? 'an unknown login'} pushed to this branch`);
+            }
+            // Whoever last chose the target, reopened the PR or took it out of draft put it up for
+            // merging. The event says it for this run, the PR's history for
+            // later ones. GitHub re-aims a PR by itself when its target branch
+            // is merged and deleted; that counts for whoever did it.
+            const { repository } = await github.graphql(`query($owner: String!, $repo: String!, $number: Int!) {
+              repository(owner: $owner, name: $repo) { pullRequest(number: $number) {
+                target: timelineItems(itemTypes: [BASE_REF_CHANGED_EVENT, AUTOMATIC_BASE_CHANGE_SUCCEEDED_EVENT], last: 1) {
+                  nodes { ... on BaseRefChangedEvent { actor { login } } ... on AutomaticBaseChangeSucceededEvent { actor { login } } }
+                }
+                offered: timelineItems(itemTypes: [REOPENED_EVENT, READY_FOR_REVIEW_EVENT], last: 1) {
+                  nodes { ... on ReopenedEvent { actor { login } } ... on ReadyForReviewEvent { actor { login } } }
+                }
+              } }
+            }`, { owner: context.repo.owner, repo: context.repo.repo, number });
+            const { target, offered } = repository.pullRequest;
+            const { action, changes, sender } = context.payload;
+            const setBy = [...target.nodes, ...offered.nodes].map((n) => n.actor?.login);
+            if (changes?.base || ['reopened', 'ready_for_review'].includes(action)) setBy.push(sender.login);
+            for (const who of setBy) if (!allowlist.includes(who)) problems.push(`${who ?? 'an unknown login'} changed the PR's target, reopened it or took it out of draft`);
+            if (problems.length) core.warning(`Not counted as its author's own work: ${problems[0]}. It needs an allowlisted approval, or an allowlisted login checks the work and opens a PR from a new branch.`);
+            core.setOutput('pushed_by', JSON.stringify(pushedBy && !problems.length ? [{ login: pushedBy }] : []));
 
       - name: Determine authorized login
         id: check-allowlist
@@ -125,7 +224,6 @@ jobs:
           python3 -I - <<'PYEOF'
           import json, os, sys
 
-          actor = os.environ["ACTOR"]
           author = os.environ["PR_AUTHOR"]
           allowlist_path = os.path.join(os.environ["RUNNER_TEMP"], "gate-rules", "allowlist.json")
           try:
@@ -154,6 +252,7 @@ jobs:
           reviewer_logins = parse_logins("REVIEWERS_JSON")
           approved_reviewer_logins = parse_logins("APPROVED_REVIEWERS_JSON")
           changes_requested_logins = parse_logins("CHANGES_REQUESTED_JSON")
+          pushed_by_logins = parse_logins("PUSHED_BY_JSON")
 
           # Being merely assigned or requested as a reviewer is not
           # involvement -- either can happen with zero action from that
@@ -163,10 +262,11 @@ jobs:
           # pattern), applied here after an independent audit found the
           # same bug in this copy.
           #
-          # Self-authorship needs the PR's author AND whoever started this
-          # run on the allowlist: pushing to or reopening someone else's PR
-          # is not writing it. An allowlisted request for changes blocks.
-          self_authored = [author] if actor in logins else []
+          # Self-authorship needs the PR's author on the allowlist AND a
+          # branch only allowlisted logins pushed to: pushing to or reopening
+          # someone else's PR is not writing it. An allowlisted request for changes
+          # blocks.
+          self_authored = [author] if any(p in logins for p in pushed_by_logins) else []
           authorized_by = None
           if not changes_requested_logins:
               for login in approved_reviewer_logins + self_authored:
@@ -175,7 +275,7 @@ jobs:
                       break
 
           is_allowed = authorized_by is not None
-          print(f"Author: {author!r}, actor: {actor!r}")
+          print(f"Author: {author!r}, own branch of: {pushed_by_logins}")
           print(f"Assignees (not authorizing): {assignee_logins}, Requested reviewers (not authorizing): {reviewer_logins}")
           print(f"Approved this commit: {approved_reviewer_logins}, changes requested by: {changes_requested_logins}")
           print(f"authorizedLogins: {logins}")
@@ -187,11 +287,7 @@ jobs:
                   out.write(f"authorized_by={authorized_by}\n")
           PYEOF
         env:
-          # On a review event github.actor is the REVIEWER, so any review by an
-          # allowlisted login (even a comment or "request changes") would read
-          # as self-authorship. Use the PR author there; approvals still count
-          # through APPROVED_REVIEWERS_JSON.
-          ACTOR:                  ${{ github.event_name == 'pull_request_review' && github.event.pull_request.user.login || github.actor }}
+          PUSHED_BY_JSON:         ${{ steps.pushed-by.outputs.pushed_by }}
           PR_AUTHOR:              ${{ github.event.pull_request.user.login }}
           ASSIGNEES_JSON:         ${{ toJson(github.event.pull_request.assignees) }}
           REVIEWERS_JSON:         ${{ toJson(github.event.pull_request.requested_reviewers) }}
@@ -243,14 +339,15 @@ jobs:
         id: create-record
         if: >
           steps.check-allowlist.outputs.is_allowed == 'true' &&
-          steps.check-record.outputs.record_count == '0'
+          steps.check-record.outputs.record_count == '0' &&
+          github.event.pull_request.state == 'open'
         run: |
           python3 -I - <<'PYEOF'
           import json, os
           from datetime import date
 
           authorized_by = os.environ["AUTHORIZED_BY"]
-          actor         = os.environ["ACTOR"]
+          author        = os.environ["PR_AUTHOR"]
           pr_number     = int(os.environ["PR_NUMBER"])
           title         = os.environ["TITLE"]
           today         = date.today().isoformat()
@@ -261,8 +358,8 @@ jobs:
           )
 
           logic = f"{authorized_by} authorized via allowlist for PR #{pr_number}: {title}"
-          if actor != authorized_by:
-              logic += f" (PR opened by {actor})"
+          if author != authorized_by:
+              logic += f" (PR opened by {author})"
 
           record = {
               "governance_record":   f"{today}-pr-{pr_number}",
@@ -287,7 +384,7 @@ jobs:
           PYEOF
         env:
           AUTHORIZED_BY: ${{ steps.check-allowlist.outputs.authorized_by }}
-          ACTOR:         ${{ github.actor }}
+          PR_AUTHOR:     ${{ github.event.pull_request.user.login }}
           PR_NUMBER:     ${{ github.event.pull_request.number }}
           TITLE:         ${{ github.event.pull_request.title }}
 
@@ -295,7 +392,8 @@ jobs:
         id: commit-record
         if: >
           steps.check-allowlist.outputs.is_allowed == 'true' &&
-          steps.check-record.outputs.record_count == '0'
+          steps.check-record.outputs.record_count == '0' &&
+          github.event.pull_request.state == 'open'
         env:
           HAS_PUSH_TOKEN: ${{ secrets.MK2_RECORD_PUSH_TOKEN != '' }}
           HEAD_REF: ${{ github.event.pull_request.head.ref }}
@@ -404,20 +502,21 @@ jobs:
       - name: Comment on PR
         if: >
           steps.check-allowlist.outputs.is_allowed == 'true' &&
-          steps.check-record.outputs.record_count == '0'
+          steps.check-record.outputs.record_count == '0' &&
+          github.event.pull_request.state == 'open'
         uses: actions/github-script@v7
         env:
           AUTHORIZED_BY: ${{ steps.check-allowlist.outputs.authorized_by }}
         with:
           script: |
             const authorizedBy = process.env.AUTHORIZED_BY;
-            const actor = context.actor;
+            const author = context.payload.pull_request.user.login;
             if (!authorizedBy) {
               core.warning('authorized_by is unexpectedly empty; skipping comment.');
               return;
             }
-            const byLine = authorizedBy !== actor
-              ? `\`${authorizedBy}\` (sponsor) on behalf of \`${actor}\``
+            const byLine = authorizedBy !== author
+              ? `\`${authorizedBy}\` (sponsor) on behalf of \`${author}\``
               : `\`${authorizedBy}\``;
             github.rest.issues.createComment({
               issue_number: context.issue.number,
@@ -487,12 +586,39 @@ jobs:
             await core.summary.addHeading('AVRS record (filed after merge)').addCodeBlock(text, 'json').write();
 
   # Runs after auto-authorize (or after it is skipped, as for a fork's PR,
-  # which has no vouched record and so can't pass).
+  # which has no vouched record and so can't pass). Never skip this job with an
+  # `if:` condition: GitHub counts a skipped required check as passed.
   gate:
     needs: [auto-authorize, dependabot-approval]
-    if: always() && github.event.pull_request.base.ref == 'main'
+    if: always()
     runs-on: ubuntu-latest
     steps:
+      - name: Only a PR aimed at main can pass
+        env:
+          TARGET: ${{ github.event.pull_request.base.ref }}
+        run: |
+          if [ "$TARGET" != "main" ]; then
+            echo "Fail-closed: this PR is aimed at $TARGET. The gate judges only PRs to main."
+            exit 1
+          fi
+
+      # The "Owner approval" ruleset on main is what GitHub itself enforces,
+      # outside any file a PR can change. Stop if it was removed, or no longer
+      # asks for the owner's current approval. (Who may bypass it can't be read
+      # with this job's token, so that is not checked here.)
+      - name: Check that main still requires the owner's approval
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const rules = await github.paginate(github.rest.repos.getBranchRules, {
+              owner: context.repo.owner, repo: context.repo.repo, branch: 'main', per_page: 100,
+            });
+            const locked = rules.some((r) => r.type === 'pull_request' && r.parameters
+              && r.parameters.required_approving_review_count >= 1
+              && r.parameters.require_code_owner_review === true
+              && r.parameters.dismiss_stale_reviews_on_push === true);
+            if (!locked) core.setFailed('Fail-closed: main has no active rule requiring a current owner approval (ruleset "Owner approval").');
+
       - name: Checkout Code
         uses: actions/checkout@v4
         with:
@@ -508,6 +634,25 @@ jobs:
         run: |
           git fetch origin "$HEAD_SHA"
           git checkout --detach "$HEAD_SHA"
+
+      # The owner-approval rule asks the owners named in CODEOWNERS. Check the
+      # files as this PR would leave them: once a bad pair is on main, it is
+      # too late. (main's own copy isn't checked, so a repair can get in. The
+      # "avars" ruleset requires PRs to be up to date, so these are what lands.)
+      - name: Check that CODEOWNERS still names allowlisted owners
+        uses: actions/github-script@v7
+        with:
+          script: |
+            const { execFileSync } = require('child_process');
+            const read = (file) => execFileSync('git', ['show', `HEAD:${file}`], { stdio: 'pipe' }).toString();
+            try {
+              const allowed = JSON.parse(read('governance/alteration-program/authorization/allowlist.json')).authorizedLogins.map((l) => `@${l.toLowerCase()}`);
+              const lines = read('.github/CODEOWNERS').split('\n').map((l) => l.replace(/#.*/, '').trim().split(/\s+/)).filter((l) => l[0]);
+              const owned = ([, ...owners]) => owners.length > 0 && owners.every((o) => allowed.includes(o.toLowerCase()));
+              if (!lines.some((l) => l[0] === '*') || !lines.every(owned)) throw new Error('it must name an allowlisted owner for every file');
+            } catch (e) {
+              core.setFailed(`Fail-closed: .github/CODEOWNERS in this PR doesn't fit the allowlist: ${e.message}`);
+            }
 
       # The gate script and the allowlist are main's, as main is now. A change
       # to either one takes effect after it is merged.

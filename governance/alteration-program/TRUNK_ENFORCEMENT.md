@@ -19,8 +19,24 @@ admins too:
   `dependabot-approval` job). If the PR's file list can't be read, it fails.
 
 The "avars" ruleset also requires `gate`, linear history, and a pull request.
+Nobody can bypass it.
+
+The "Owner approval" ruleset requires an approval by the code owner
+(`.github/CODEOWNERS`) on every PR to main, and drops that approval when the PR
+changes. GitHub enforces it itself, outside any file a PR can change. The owner
+can't approve their own PR, so an organization admin may bypass this one rule
+when merging a PR (the bypass box on the PR, or `gh pr merge --admin`). The
+status checks above still apply then.
 
 ## What the gate checks (every PR)
+First: the PR is aimed at `main`, and main still has the owner-approval rule
+above (the rule itself, not its bypass list, which the gate can't read). The PR
+must also leave `.github/CODEOWNERS` with an allowlisted owner for every file. If
+any of these is not so, the gate fails. It never skips, and it runs again
+when a PR's target changes. GitHub ties the result to the commit, so a review on a
+side-branch PR from the same commit can turn the main PR's gate red: re-run that
+gate.
+
 1. No illegal nested path `updates/updates`.
 2. `updates/incoming/` holds no committed payload files (only `.gitkeep`).
 3. Trace files are append-only: the base version must be an exact prefix of the
@@ -62,13 +78,20 @@ allowlist.
 
 The record only counts when `auto-authorize`, on that run, checks live that
 either:
-- the PR author is on the allowlist, or
+- the PR author is on the allowlist, and GitHub's own push log shows that nobody
+  outside it ever pushed to that branch name, with no gap in the log (the gate's
+  own record commit is fine). If the PR's target was changed, or the PR
+  was reopened or taken out of draft, an allowlisted login must have done that last. Or
 - an allowlisted login has **approved** the PR's current commit.
 
-Only a login's latest review counts. A new push cancels the approval: approve
-again. While an allowlisted login's latest review requests changes, the PR is
+Only a login's latest review counts. A new push or a change of the PR's target
+cancels the approval: approve again. While an allowlisted login's latest review requests changes, the PR is
 not authorized. Being assigned or requested as a reviewer does not count, and
-neither does pushing to or reopening someone else's PR. A record written
+neither does pushing to or reopening someone else's PR. Once
+someone else has pushed to a branch, nothing turns it back into the author's
+own. To take the work over: check it, start a **new branch** with a name nobody
+else has pushed to (`git switch -c <new-name>`), and run `tools/open-pr.sh`. The
+same goes for a branch a bot pushes, such as `ci/registry-update`. A record written
 by anyone else still fails the gate (forged-record check above).
 
 ## Dependabot PRs: authorized by approval, recorded after merge
@@ -82,8 +105,9 @@ newer version supersedes it, and duplicates pile up.
    login's latest review is APPROVED (a later "request changes" cancels it),
    every commit is Dependabot's own GitHub-verified commit, and only
    `package.json` / `package-lock.json` change. Approving re-runs the gate.
-   Until then `gate` fails with "waiting for approval". The approval is
-   bound to the PR, so `@dependabot rebase` keeps it.
+   Until then `gate` fails with "waiting for approval". The gate keeps the
+   approval through an `@dependabot rebase`, but the "Owner approval" ruleset
+   usually drops it, so expect to approve again after a rebase.
 2. **Record at approval:** the job writes the full record (approver, review
    ID, commit, change) to its job summary.
 3. **Record in the repo after merge:** every non-Dependabot PR fails the gate
