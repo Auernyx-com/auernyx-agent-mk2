@@ -10,7 +10,7 @@ import { skjoldrFirewallRestoreBaseline } from "../capabilities/skjoldrFirewallR
 import { skjoldrFirewallAdviseInboundRuleSets } from "../capabilities/skjoldrFirewallAdviseInboundRuleSets";
 import { isBeforeAnyChange } from "../core/governanceRefusal";
 import { sha256FileHex } from "../core/integrity";
-import { makeSkjoldrRepoRoot } from "./helpers/fakeSkjoldrCli";
+import { makeSkjoldrRepoRoot, makeTempDir } from "./helpers/fakeSkjoldrCli";
 
 // First test coverage for all 6 skjoldrFirewall* capability wrappers, using
 // a real, directly-spawnable fake CLI (tests/helpers/fakeSkjoldrCli.ts)
@@ -199,5 +199,53 @@ test("skjoldrFirewallExportBaseline: a relative path from Skjoldr comes back as 
     assert.equal(restored.ok, true);
   } finally {
     delete process.env.FAKE_SKJOLDR_RELATIVE;
+  }
+});
+
+test("Windows .cmd: a name cmd.exe would interpret is refused before anything runs", { skip: process.platform === "win32" }, async () => {
+  const bin = makeTempDir("mk2-fake-cmd-");
+  const log = path.join(bin, "calls");
+  // Stands in for Windows' cmd.exe: notes each call and answers like Skjoldr.
+  fs.writeFileSync(path.join(bin, "cmd.exe"), `#!/bin/sh\necho "$4" >> '${log}'\necho '{"ok":true}'\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, "skjoldr.cmd"), "");
+  const calls = () => (fs.existsSync(log) ? fs.readFileSync(log, "utf8").trim().split("\n").length : 0);
+  const savedPath = process.env.PATH;
+  const platform = Object.getOwnPropertyDescriptor(process, "platform")!;
+  process.env.PATH = `${bin}${path.delimiter}${savedPath}`;
+  Object.defineProperty(process, "platform", { ...platform, value: "win32" });
+  try {
+    const repo = (folder: string, command: string) => {
+      const root = path.join(makeTempDir("mk2-skjoldr-names-"), folder);
+      fs.mkdirSync(path.join(root, "config"), { recursive: true });
+      for (const f of ["rules.json", "skjoldr.cmd"]) fs.writeFileSync(path.join(root, f), "");
+      fs.writeFileSync(path.join(root, "config", "auernyx.config.json"), JSON.stringify({ addons: { skjoldrFirewall: { enabled: true, command } } }));
+      return root;
+    };
+    const restore = (root: string) => skjoldrFirewallRestoreBaseline(ctx(root), { baselineSnapshotPath: "rules.json", baselineSnapshotHash: sha256FileHex(path.join(root, "rules.json")) });
+    const apply = (root: string) => skjoldrFirewallApplyRulesetFile(ctx(root), { rulesetPath: "rules.json" });
+    const profile = (name: string) => (root: string) => skjoldrFirewallApplyProfile(ctx(root), { profile: name });
+
+    const refused: Array<[(root: string) => Promise<unknown>, string, string, RegExp]> = [
+      [restore, "a&b", "skjoldr.cmd", /folder name.*"&"/],
+      [apply, "a&b", "skjoldr.cmd", /folder name.*"&"/],
+      [profile("a&b"), "plain", "skjoldr.cmd", /profile name.*"&"/],
+      [restore, "a&b", "./skjoldr.cmd", /not configured\/resolved.*folder name.*"&"/],
+      [(root) => skjoldrFirewallExportBaseline(ctx(root)), "a&b", "./skjoldr.cmd", /not configured\/resolved.*folder name.*"&"/],
+      [(root) => skjoldrFirewallAdviseInboundRuleSets(ctx(root)), "a&b", "./skjoldr.cmd", /not configured\/resolved.*folder name.*"&"/],
+    ];
+    for (const [run, folder, command, expected] of refused) {
+      await assert.rejects(run(repo(folder, command)), (e: Error) => {
+        assert.match(e.message, expected);
+        if (run === restore || run === apply) assert.equal(isBeforeAnyChange(e), true);
+        return true;
+      });
+      assert.equal(calls(), 0, `${folder} ${command}`);
+    }
+
+    for (const run of [restore, apply, profile("home")]) assert.equal(((await run(repo("plain", "./skjoldr.cmd"))) as any).ok, true);
+    assert.equal(calls(), 3 + 4 + 4);
+  } finally {
+    process.env.PATH = savedPath;
+    Object.defineProperty(process, "platform", platform);
   }
 });

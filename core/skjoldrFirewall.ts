@@ -63,6 +63,14 @@ export type SkjoldrSpawnSpec = { file: string; args: string[]; windowsVerbatimAr
 // go through cmd.exe ourselves and refuse anything we can't quote safely.
 const CMD_UNSAFE = /["&|<>^%!\r\n]/;
 
+// What the person has to rename: with a full path it is often a folder they didn't type.
+function cmdRefusal(value: string, previous?: string): Error {
+    const { dir } = path.win32.parse(value);
+    const where = previous === "--profile" ? "profile name" : CMD_UNSAFE.test(dir) ? "folder name" : dir ? "file name" : "argument";
+    const char = CMD_UNSAFE.exec(where === "folder name" ? dir : value)?.[0];
+    return new Error(`Refusing to pass ${JSON.stringify(value)} through cmd.exe: the ${where} contains ${JSON.stringify(char)}, a character cmd.exe would interpret`);
+}
+
 // One place that decides HOW a resolved Skjoldr command is started, per file
 // type and platform. Pure (platform is a parameter) so every branch is
 // testable on any OS. Throws when the file type can't run on this platform.
@@ -83,11 +91,10 @@ export function buildSkjoldrSpawnSpec(
     }
     if (ext === ".cmd" || ext === ".bat") {
         if (!win) throw new Error(`Cannot run a ${ext} file on ${platform}: ${commandPath}`);
-        const bad = [commandPath, ...a].find((x) => CMD_UNSAFE.test(x));
-        if (bad !== undefined) {
-            throw new Error(`Refusing to pass ${JSON.stringify(bad)} through cmd.exe: contains a character cmd.exe would interpret`);
-        }
-        const line = [commandPath, ...a].map((x) => `"${x}"`).join(" ");
+        const all = [commandPath, ...a];
+        const bad = all.findIndex((x) => CMD_UNSAFE.test(x));
+        if (bad !== -1) throw cmdRefusal(all[bad], all[bad - 1]);
+        const line = all.map((x) => `"${x}"`).join(" ");
         return { file: "cmd.exe", args: ["/d", "/s", "/c", `"${line}"`], windowsVerbatimArguments: true };
     }
     if (ext === ".py") {
@@ -109,30 +116,39 @@ function findOnPath(file: string, platform: NodeJS.Platform = process.platform):
 }
 
 const isBareName = (file: string) => !/[\\/]/.test(file) && !path.isAbsolute(file);
+// Looked up on PATH. A bare .py or .ps1 is not: python and PowerShell open it as a file.
+const isOnPathName = (command: string) => isBareName(command) && !/\.(py|ps1)$/i.test(command);
 
 // The program to start, by its full path: Windows, and cmd.exe for a .cmd, would
-// look in the folder we are in before PATH. A bare .py or .ps1 is opened as a file.
+// look in the folder we are in before PATH.
 export function locateSkjoldrProgram(command: string, platform: NodeJS.Platform = process.platform): string {
-    if (!isBareName(command) || /\.(py|ps1)$/i.test(command)) return command;
+    if (!isOnPathName(command)) return command;
     const found = findOnPath(command, platform);
     if (!found) throw new Error(`Skjoldr can't start: ${command} is not on PATH`);
     return found;
 }
 
 // Would starting this command find it? A path is that file. A bare name is looked
-// up on PATH, except a script for python or PowerShell: those open it as a file.
+// up on PATH, except a script for python or PowerShell.
 export function skjoldrCommandExists(command: string, platform: NodeJS.Platform = process.platform): boolean {
-    if (isBareName(command) && !/\.(py|ps1)$/i.test(command)) return findOnPath(command, platform) !== undefined;
+    if (isOnPathName(command)) return findOnPath(command, platform) !== undefined;
     return programNames(command, platform).some(isRegularFile);
 }
 
-function resolveCommand(configuredPath: string, configuredCommand: string, allowAutoDetect: boolean): { command?: string; notes: string[] } {
+// Throws if one of these calls would be refused. Run it before the first call, so a refusal means nothing ran.
+export function checkSkjoldrCalls(resolvedCommand: string, calls: string[][]): void {
+    const commandPath = locateSkjoldrProgram(resolvedCommand);
+    for (const args of calls) buildSkjoldrSpawnSpec(commandPath, args);
+}
+
+// A relative path in the config is read from the repo, not from where the process was started.
+function resolveCommand(repoRoot: string, configuredPath: string, configuredCommand: string, allowAutoDetect: boolean): { command?: string; notes: string[] } {
     const notes: string[] = [];
 
     const explicit = (configuredCommand ?? "").trim();
     if (explicit) {
         notes.push("Using configured command.");
-        return { command: explicit, notes };
+        return { command: isOnPathName(explicit) ? explicit : path.resolve(repoRoot, explicit), notes };
     }
 
     if (!allowAutoDetect) {
@@ -140,11 +156,12 @@ function resolveCommand(configuredPath: string, configuredCommand: string, allow
         return { command: undefined, notes };
     }
 
-    const base = (configuredPath ?? "").trim();
-    if (!base) {
+    const givenPath = (configuredPath ?? "").trim();
+    if (!givenPath) {
         notes.push("No path configured.");
         return { command: undefined, notes };
     }
+    const base = path.resolve(repoRoot, givenPath);
 
     if (isRegularFile(base)) {
         notes.push("Path points directly to an existing file; using it as command.");
@@ -209,7 +226,7 @@ export function getSkjoldrFirewallStatus(repoRoot: string, options?: { allowAuto
     }
 
     const allowAutoDetect = options?.allowAutoDetect !== false;
-    const resolved = resolveCommand(configuredPath, configuredCommand, allowAutoDetect);
+    const resolved = resolveCommand(repoRoot, configuredPath, configuredCommand, allowAutoDetect);
 
     // A resolved command is only "available" if it can actually be started
     // here: the file type must run on this platform and any interpreter it
@@ -244,6 +261,11 @@ export function getSkjoldrFirewallStatus(repoRoot: string, options?: { allowAuto
         baselineSnapshotPath,
         baselineSnapshotHash,
     };
+}
+
+// The last note says why there is no command to run.
+export function skjoldrUnavailable(status: SkjoldrFirewallStatus): Error {
+    return new Error(`Skjoldr command not configured/resolved. ${status.notes.slice(-1)[0] ?? ""}`.trim());
 }
 
 export function parseSkjoldrJson(stdout: string): SkjoldrJsonEnvelope {

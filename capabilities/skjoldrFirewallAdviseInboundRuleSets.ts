@@ -1,6 +1,6 @@
 import type { RouterContext } from "../core/router";
 import { asRefusal } from "../core/governanceRefusal";
-import { getSkjoldrFirewallStatus, runSkjoldrJsonCommand } from "../core/skjoldrFirewall";
+import { getSkjoldrFirewallStatus, runSkjoldrJsonCommand, skjoldrUnavailable } from "../core/skjoldrFirewall";
 
 export interface SkjoldrAdviseInboundRuleSetsInput {
     currentProfile?: string;
@@ -79,7 +79,7 @@ export async function skjoldrFirewallAdviseInboundRuleSets(
         throw new Error("Skjoldr Firewall add-on is disabled.");
     }
     if (!status.available || !status.resolvedCommand) {
-        throw new Error("Skjoldr command not configured/resolved.");
+        throw skjoldrUnavailable(status);
     }
     if (!status.json) {
         throw asRefusal(new Error("Refusing to analyze firewall rules without JSON mode."));

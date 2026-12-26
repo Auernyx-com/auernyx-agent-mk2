@@ -226,3 +226,43 @@ test("end to end: an auto-detected SkjoldrCLI.py really runs under python3 and r
   assert.equal(env.ok, true);
   assert.deepEqual((env as any).data, { verb: "status", args: ["--json"] });
 });
+
+test("a relative command or path is found from the repo, and a bare program name stays on PATH", () => {
+  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), "mk2-skjoldr-elsewhere-"));
+  const startedIn = process.cwd();
+  process.chdir(elsewhere);
+  try {
+    const cases: Array<[object, string]> = [
+      [{ command: "tools/run" }, "tools/run"],
+      [{ command: "./tools/run" }, "tools/run"],
+      [{ command: "cli.py" }, "cli.py"],
+      [{ command: "cli.ps1" }, "cli.ps1"],
+      [{ path: "cli.py" }, "cli.py"],
+      [{ path: "tools" }, "tools/SkjoldrCLI.py"],
+    ];
+    for (const [addon, expected] of cases) {
+      const repoRoot = makeRepoRoot({ enabled: true, ...addon });
+      for (const dir of [repoRoot, elsewhere]) {
+        fs.mkdirSync(path.join(dir, "tools"), { recursive: true });
+        for (const f of ["cli.py", "cli.ps1", "tools/run", "tools/SkjoldrCLI.py"]) fs.writeFileSync(path.join(dir, f), "", { mode: 0o755 });
+      }
+      assert.equal(getSkjoldrFirewallStatus(repoRoot).resolvedCommand, path.join(repoRoot, expected), JSON.stringify(addon));
+    }
+    for (const command of ["python3", path.join(elsewhere, "tools", "run")]) {
+      assert.equal(getSkjoldrFirewallStatus(makeRepoRoot({ enabled: true, command })).resolvedCommand, command);
+    }
+  } finally {
+    process.chdir(startedIn);
+  }
+});
+
+test("buildSkjoldrSpawnSpec: a refusal names the character and where it is", () => {
+  const cases: Array<[string, string[], RegExp]> = [
+    ["C:\\sk\\skjoldr.cmd", ["restore", "--snapshot", "C:\\a&b\\rules.json"], /folder name.*"&"/],
+    ["C:\\sk\\skjoldr.cmd", ["apply", "--file", "C:\\ab\\100%.json"], /file name.*"%"/],
+    ["C:\\sk\\skjoldr.cmd", ["apply", "--profile", "x/a^b"], /profile name.*"\^"/],
+    ["C:\\a!b\\skjoldr.cmd", ["status"], /folder name.*"!"/],
+    ["C:\\sk\\skjoldr.cmd", ["status", "a|b"], /argument.*"\|"/],
+  ];
+  for (const [command, args, expected] of cases) assert.throws(() => buildSkjoldrSpawnSpec(command, args, "win32"), expected);
+});

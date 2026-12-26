@@ -1,0 +1,9 @@
+{
+  "governance_record": "2026-12-26-branch-fix-skjoldr-program-from-repo",
+  "authorization_logic": "Ghostwolf101 authorized via allowlist for branch fix/skjoldr-program-from-repo: fix: the Skjoldr program is found from the repo, and a refused name stops before anything runs (record committed by the author in the PR's first push, tools/open-pr.sh)",
+  "signature": "Ghostwolf101-2026-12-26-fix/skjoldr-program-from-repo",
+  "authorizedBy": "Ghostwolf101",
+  "authorizedAt": "2026-12-26",
+  "reason": "fix/skjoldr-program-from-repo: fix: the Skjoldr program is found from the repo, and a refused name stops before anything runs",
+  "branch": "fix/skjoldr-program-from-repo"
+}
