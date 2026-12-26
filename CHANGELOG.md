@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-26 — The trap notices IDs that are encoded more than once
+
+**Not live yet:** merging does not deploy the Worker.
+
+- **Trap IDs:** codes are decoded up to five times, not once. Text still encoded after that gets the
+  "you're marked" answer, and the event log says `still_encoded`.
+
 ## 2026-12-26 — The Ask box and /query limit what they read
 
 **Not live yet:** merging does not deploy the Worker.
