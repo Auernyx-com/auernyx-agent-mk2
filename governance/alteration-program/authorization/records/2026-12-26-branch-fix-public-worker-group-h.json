@@ -1,0 +1,9 @@
+{
+  "governance_record": "2026-12-26-branch-fix-public-worker-group-h",
+  "authorization_logic": "Ghostwolf101 authorized via allowlist for branch fix/public-worker-group-h: fix: the public Worker counts, records and reports honestly (record committed by the author in the PR's first push, tools/open-pr.sh)",
+  "signature": "Ghostwolf101-2026-12-26-fix/public-worker-group-h",
+  "authorizedBy": "Ghostwolf101",
+  "authorizedAt": "2026-12-26",
+  "reason": "fix/public-worker-group-h: fix: the public Worker counts, records and reports honestly",
+  "branch": "fix/public-worker-group-h"
+}
