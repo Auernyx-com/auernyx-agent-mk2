@@ -152,6 +152,7 @@ Mk2 runs capabilities through a governed orchestrator loop:
 Mk2 includes one canonical controlled-write example that is fully governed:
 
 - **Intent:** `search doc`
+- **CLI:** `auernyx search doc preview <FILE>` or `auernyx search doc apply <FILE>` (adds or updates an entry, without a title)
 - **Input JSON** (examples):
 	- Add/update an entry:
 		- `{ "action": "add", "docPath": "docs/thing.md", "title": "Thing" }`

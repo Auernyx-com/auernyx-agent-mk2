@@ -64,6 +64,8 @@ function usageAndExit(): never {
             "",
             "Common examples:",
             "  auernyx scan [<path>]",
+            "  auernyx search doc preview <FILE>",
+            "  auernyx search doc apply <FILE>",
             "  auernyx memory",
             "  auernyx baseline pre",
             "  auernyx rollback list [--limit <n>]",
@@ -178,6 +180,21 @@ function buildStructuredInput(words: string[], flags: Flags): { daemonInput: unk
     if (primary === "scan") {
         const target = words[1];
         if (typeof target === "string") daemonInput = { targetDir: target };
+        return { daemonInput, daemonIntent, controlled };
+    }
+
+    if (primary === "search" && /^doc(s|ument|uments)?$/i.test(words[1] ?? "")) {
+        const sub = (words[2] ?? "").toLowerCase();
+        const paths = words.slice(sub === "preview" || sub === "apply" ? 3 : 2);
+        if (paths.length !== 1 || !paths[0].trim()) {
+            // eslint-disable-next-line no-console
+            console.error("search doc needs one file path. Put quotes around a path with spaces. Nothing ran.");
+            process.exit(1);
+        }
+        daemonInput = { docPath: paths[0] };
+        // Only the fixed words are routed: a file named apply.md must not pick the write command.
+        controlled = sub === "apply";
+        daemonIntent = controlled ? "search doc apply" : "search doc preview";
         return { daemonInput, daemonIntent, controlled };
     }
 

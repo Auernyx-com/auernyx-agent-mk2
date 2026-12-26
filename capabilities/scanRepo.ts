@@ -28,12 +28,13 @@ export interface ScanRepoResult {
 
 export async function scanRepo(ctx: RouterContext, input?: unknown): Promise<ScanRepoResult> {
     const parsed = parseScanRepoInput(input);
-    const root = parsed.targetDir ? path.resolve(parsed.targetDir) : ctx.repoRoot;
+    // A relative folder is read from the repo, not from where the process was started.
+    const root = parsed.targetDir ? path.resolve(ctx.repoRoot, parsed.targetDir) : ctx.repoRoot;
 
     // Path enforcement: by default only allow scanning within repoRoot.
     // Additional allowed roots can be configured under config.auernyx.config.json -> paths.scanAllowedRoots.
     const cfg = loadConfig(ctx.repoRoot);
-    const allowedRoots = (cfg.paths.scanAllowedRoots.length > 0 ? cfg.paths.scanAllowedRoots : [ctx.repoRoot]).map(real);
+    const allowedRoots = (cfg.paths.scanAllowedRoots.length > 0 ? cfg.paths.scanAllowedRoots : [ctx.repoRoot]).map((r) => real(path.resolve(ctx.repoRoot, r)));
 
     // The folder a link in the path leads to is the one that must be allowed.
     function real(p: string): string {

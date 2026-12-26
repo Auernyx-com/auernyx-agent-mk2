@@ -41,6 +41,29 @@ test("scanRepo refuses a targetDir outside repoRoot when no scanAllowedRoots is 
   await assert.rejects(() => scanRepo(ctx(repoRoot), { targetDir: outside }), /scan_root_not_allowed/);
 });
 
+test("scanRepo reads relative folders from the repo, not from where the process was started", async () => {
+  const repoRoot = fs.realpathSync(makeRepoRoot());
+  fs.mkdirSync(path.join(repoRoot, "docs"));
+  fs.writeFileSync(path.join(repoRoot, "docs", "a.md"), "");
+  const scan = (targetDir: string) => scanRepo(ctx(repoRoot), { targetDir });
+  const startedIn = process.cwd();
+  try {
+    for (const cwd of [os.tmpdir(), path.join(repoRoot, "docs")]) {
+      process.chdir(cwd);
+      assert.deepEqual([(await scan(".")).root, (await scan(".")).fileCount], [repoRoot, 2], cwd);
+      assert.deepEqual([(await scan("docs")).root, (await scan("docs")).fileCount], [path.join(repoRoot, "docs"), 1], cwd);
+      await assert.rejects(() => scan(".."), /^Error: scan_root_not_allowed$/, cwd);
+    }
+    // An allowed folder from the config, too.
+    fs.mkdirSync(path.join(repoRoot, "config"));
+    fs.writeFileSync(path.join(repoRoot, "config", "auernyx.config.json"), JSON.stringify({ paths: { scanAllowedRoots: ["docs"] } }));
+    assert.equal((await scan("docs")).fileCount, 1);
+    await assert.rejects(() => scan("."), /^Error: scan_root_not_allowed$/);
+  } finally {
+    process.chdir(startedIn);
+  }
+});
+
 test("scanRepo allows a targetDir outside repoRoot when explicitly listed in scanAllowedRoots", async () => {
   const repoRoot = makeRepoRoot();
   const outside = fs.mkdtempSync(path.join(os.tmpdir(), "mk2-scanrepo-allowed-"));
