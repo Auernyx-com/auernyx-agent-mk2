@@ -1,4 +1,5 @@
 import * as crypto from "crypto";
+import * as fs from "fs";
 import * as http from "http";
 import * as path from "path";
 import { loadConfig } from "./config";
@@ -32,8 +33,25 @@ export const DAEMON_UNROUTABLE = "unroutable_intent:unroutable_intent";
 export const OUTCOME_UNKNOWN = "outcome_unknown";
 // The plan or repo is no longer the one the person approved. Nothing ran.
 export const DAEMON_CHANGED = "daemon_changed";
+// The daemon was started for another repo than the caller's. Nothing ran.
+export const DAEMON_OTHER_REPO = "daemon_other_repo";
+// Its plan doesn't say which repo it works on, as daemons before 2026-12-24 didn't.
+export const DAEMON_OUTDATED = "daemon_outdated";
 // The daemon went away between steps: earlier ones ran, the next was not sent.
 export const DAEMON_LOST_PARTWAY = "daemon_lost_partway";
+
+// Links count as the folder they point to. native: also gives the folder's own
+// capital letters, where the disk ignores them (macOS, Windows).
+export function isSameFolder(a: string, b: string): boolean {
+    const real = (p: string) => {
+        try {
+            return fs.realpathSync.native(p);
+        } catch {
+            return path.resolve(p);
+        }
+    };
+    return path.relative(real(a), real(b)) === "";
+}
 
 // A receipt failure comes back with why it failed and what already ran.
 function receiptFailureDetail(json: any, earlierStepIds: string[] = []): Pick<DaemonRunResponse, "reason" | "result"> {

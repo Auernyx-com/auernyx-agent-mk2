@@ -1,0 +1,9 @@
+{
+  "governance_record": "2026-12-26-branch-fix-cli-daemon-other-repo",
+  "authorization_logic": "Ghostwolf101 authorized via allowlist for branch fix/cli-daemon-other-repo: fix: the CLI only uses a daemon for the repo you are in (record committed by the author in the PR's first push, tools/open-pr.sh)",
+  "signature": "Ghostwolf101-2026-12-26-fix/cli-daemon-other-repo",
+  "authorizedBy": "Ghostwolf101",
+  "authorizedAt": "2026-12-26",
+  "reason": "fix/cli-daemon-other-repo: fix: the CLI only uses a daemon for the repo you are in",
+  "branch": "fix/cli-daemon-other-repo"
+}

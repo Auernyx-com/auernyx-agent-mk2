@@ -259,8 +259,12 @@ or `config/allowlist.json`, or one that was sealed before. Anywhere else they st
 nothing. An unknown flag, or a flag without its value, stops the CLI with exit code 1.
 
 The CLI will:
-1) Try the daemon (`POST /run`)
+1) Try the daemon (`POST /plan`, then `POST /step`)
 2) If the daemon isn’t reachable, run locally in-process
+
+If the daemon works on another repo, or is too old to say which one, nothing runs and the CLI exits with 3.
+`--local` runs the command without the daemon. It compares folder paths, so a daemon on another machine or in
+a container only works from the CLI if the repo has the same path there.
 
 ---
 
