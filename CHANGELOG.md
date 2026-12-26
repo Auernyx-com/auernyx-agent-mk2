@@ -7,11 +7,10 @@
   a receipt, reason `signing_key_expired`. `governance unlock`, an applied re-seal, Tier 1 writes and the self-test
   included. Still working: reading, the previews of `propose` and re-seal, `enter-failed-closed`, and
   `signing accept-key`, which is the way out.
-- **The clock** runs from the date of the key accepted here, or the one in the key file if none was. If dates
-  differ, the oldest counts. Deleting the key file doesn't stop it. If the records can't be read, writes are refused too
-  (`signing_records_unreadable`). Limits: setting the PC's clock back, or forging the records and ledgers together
-  while the key file is gone or holds another key.
-- **`/health`** answers 503 while locked, and the details name the key.
+- **Anything off about the key locks every write too**, until it is resolved (`signing_key_problem`): a key file that is
+  missing, wrong or not accepted here, dates that don't match, damaged key records, or a PC clock that is behind the
+  audit ledger. Before, only high-risk commands were refused, and the clock wasn't checked.
+- **`/health`** answers 503 while locked, and the details say why.
 - **`signing accept-key`** says so when the key it shows is already that old.
 - Nothing changes while signed approvals are off. They have not been tried with a real key in `/etc/auernyx` yet.
 

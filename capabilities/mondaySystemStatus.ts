@@ -30,7 +30,7 @@ export async function mondaySystemStatus(ctx: RouterContext, _input?: unknown): 
     const alerts: string[] = [];
     if (judgment) alerts.push("OBSIDIAN_JUDGMENT");
     if (lock.locked) alerts.push("GOVERNANCE_LOCK");
-    if (keyLimit) alerts.push(keyLimit.locked ? "SIGNING_KEY_EXPIRED" : "SIGNING_KEY_DUE");
+    if (keyLimit) alerts.push(keyLimit.locked ? "SIGNING_KEY_LOCKED" : "SIGNING_KEY_DUE");
     if (logProblem) alerts.push("INFRACTION_LOG_UNREADABLE");
     else if (openInfractions.length > 0) alerts.push(`OPEN_INFRACTIONS(${openInfractions.length})`);
 
@@ -48,7 +48,7 @@ export async function mondaySystemStatus(ctx: RouterContext, _input?: unknown): 
         ? { active: true, reason: lock.reason ?? "(no reason recorded)", human_readable: formatGovernanceLockForHuman(lock, ctx.repoRoot) }
         : { active: false };
 
-    if (keyLimit) sections["signing_key"] = { locked: keyLimit.locked, locked_from: keyLimit.lockedFrom, human_readable: keyLimit.message };
+    if (keyLimit) sections["signing_key"] = { locked: keyLimit.locked, human_readable: keyLimit.message };
 
     // count is null, not 0: with a damaged log the real number is unknown.
     sections["open_infractions"] = logProblem

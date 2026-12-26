@@ -981,8 +981,8 @@ async function computeTreeHealth(repoRoot: string, signing: SignedApprovals): Pr
     const provenanceLogProblem = checkProvenanceAudit(repoRoot).problem;
     const kintsugi = await verifyKintsugiIntegrity(repoRoot, { initializePolicy: false });
 
-    // FAILED_CLOSED refuses the same commands as the lock, and a key that is too old
-    // refuses every write, so the trunk shows all three.
+    // FAILED_CLOSED refuses the same commands as the lock, and a signing key that
+    // is too old or has a problem refuses every write, so the trunk shows all three.
     const { policy, problem: policyProblem } = readKintsugiPolicy(repoRoot);
     const keyLimit = signing.keyLimit(repoRoot);
     const closed = lock.locked || isRiskToleranceFailClosed(policy.riskTolerance) || keyLimit?.locked;
@@ -1688,8 +1688,6 @@ function startLockedDaemon(repoRoot: string, instance: { release: () => void }, 
         const signing = core.signing.status(repoRoot);
         // eslint-disable-next-line no-console
         if (signing.state === "off") console.error(SIGNING_OFF_WARNING);
-        // eslint-disable-next-line no-console
-        if (signing.state === "broken") console.error(`WARNING: the trusted key can't be used, so high-risk commands are refused: ${signing.problem}`);
         const keyLimit = core.signing.keyLimit(repoRoot);
         // eslint-disable-next-line no-console
         if (keyLimit) console.error(`WARNING: ${keyLimit.message}`);
