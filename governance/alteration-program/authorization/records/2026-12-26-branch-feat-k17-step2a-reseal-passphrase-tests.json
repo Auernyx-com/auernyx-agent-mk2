@@ -1,0 +1,9 @@
+{
+  "governance_record": "2026-12-26-branch-feat-k17-step2a-reseal-passphrase-tests",
+  "authorization_logic": "Ghostwolf101 authorized via allowlist for branch feat/k17-step2a-reseal-passphrase-tests: feat: the CLI can re-seal, and refuses to sign with an unprotected key (record committed by the author in the PR's first push, tools/open-pr.sh)",
+  "signature": "Ghostwolf101-2026-12-26-feat/k17-step2a-reseal-passphrase-tests",
+  "authorizedBy": "Ghostwolf101",
+  "authorizedAt": "2026-12-26",
+  "reason": "feat/k17-step2a-reseal-passphrase-tests: feat: the CLI can re-seal, and refuses to sign with an unprotected key",
+  "branch": "feat/k17-step2a-reseal-passphrase-tests"
+}
