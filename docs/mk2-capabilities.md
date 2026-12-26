@@ -466,6 +466,8 @@ Returns:
 Notes:
 - A `503` with this body means the daemon is running but needs attention, not that it is missing.
 - A damaged infraction log puts `branch` and `leaf` `OUT_OF_TOLERANCE`.
+- Any open infraction does too. A refusal opens one for a wrong identity, a command that is not on the allowlist, a protected path or a broken audit record. To clear it: `auernyx infraction review --apply` lists what is open, then add `--id <ID> --decision <confirmed|closed|false_positive|waived>` and a `--reason`.
+- Not covered: `provenanceReseal` and `governanceUnlock` answer a wrong approver or a broken record with `ok: false` instead of a refusal, so those open no infraction. An empty or damaged allowlist opens none per command either; a Feneris scan reports it.
 
 ### GET /health/detail
 

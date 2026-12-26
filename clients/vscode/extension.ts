@@ -256,13 +256,16 @@ function nextValidStateForRefusal(code: string, reason: string, mayHaveRun: bool
     if (reason === "risk_tolerance_insufficient") return "High-risk commands need the Kintsugi risk tolerance at CONTROLLED. To propose that with the CLI: propose apply enable-riskTolerance-controlled --apply (it asks you to type APPLY).";
     if (reason.includes("approverIdentity not configured")) return "Set governance.approverIdentity in config/auernyx.config.json first. On a sealed repo that edit needs a re-seal.";
     if (reason.startsWith("no_authority")) return "Type the approver identity exactly as set in config/auernyx.config.json (governance.approverIdentity).";
-    if (code === "obsidian_judgment" || reason === "obsidian_judgment_active") return "Monitor-only: run Scan/Memory; fix provenance or enable write to create genesis.";
+    if (code === "REFUSE_JUDGMENT_ACTIVE" || reason === "obsidian_judgment_active") return "Monitor-only: run Scan/Memory; fix provenance or enable write to create genesis.";
     if (code === "approval_required" || code === "step_approval_required") return "Provide explicit approval (human) for the requested capability.";
     if (code === DAEMON_CHANGED || code === DAEMON_GONE) return "Nothing ran. Try again.";
     if (code === NEEDS_DETAILS) return "For rollback, propose and skjoldr, use the CLI. For anything else, send the details as input through the daemon API (/plan, then /step).";
     if (code === NOT_CONNECTED) return "Nothing to do here: Auernyx has to be changed first to support this command.";
     if (code === DAEMON_OTHER_REPO) return "Stop that daemon, or start one for this repo, then try again.";
     if (code === DAEMON_OUTDATED) return "Restart the daemon, then try again.";
+    if (code === "REFUSE_SYSTEM_LOCKED") return "Nothing but memory, self-test, unlock and re-seal runs until this is cleared. Find out why it closed, then run governance unlock with the CLI.";
+    if (code === "REFUSE_NOT_ALLOWLISTED") return "This command is not on the list in config/allowlist.json, or that file is missing or damaged. On a sealed repo, turning it on needs a re-seal.";
+    if (code === "REFUSE_BY_COMMAND") return "The command itself refused; the reason above says why.";
     if (code === "REFUSE_WRITE_GATE_MISSING") return "Set AUERNYX_WRITE_ENABLED=1 and use an Apply command/flag.";
     if (code === "REFUSE_CANON_NOT_IGNORED") return "Add .canon/ and var/canon/ to .gitignore, then retry Apply.";
     if (code === "PRECONDITIONS_NOT_MET") return "Ensure git is available and working tree is clean (or explicitly allow dirty for apply).";
@@ -289,7 +292,7 @@ async function showRefused(
     const hasFinal = receiptFinal ? await uriExists(receiptFinal) : false;
 
     const buttons: string[] = [];
-    if (code === "obsidian_judgment") buttons.push("Run Scan (Monitor)");
+    if (code === "REFUSE_JUDGMENT_ACTIVE") buttons.push("Run Scan (Monitor)");
     if (receiptDirPath) buttons.push(hasFinal ? "Open Receipt" : "Reveal Receipt");
     buttons.push("Dismiss");
 

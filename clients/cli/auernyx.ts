@@ -24,6 +24,7 @@ import { loadConfig } from "../../core/config";
 import { planForIntent } from "../../core/planner";
 import { reportedFailure } from "../../core/reportedFailure";
 import { isAuernyxRepo, notAuernyxRepo } from "../../core/sealState";
+import { DISPOSITION_DECISIONS } from "../../core/monday";
 import * as readline from "readline";
 
 function planLooksReadOnly(plan: any): boolean {
@@ -73,6 +74,7 @@ function usageAndExit(): never {
             "  auernyx propose apply <SUGGESTION_ID>",
             "  auernyx governance self-test",
             "  auernyx governance unlock [--accept-loss <hash>]",
+            "  auernyx infraction review [--id <ID> --decision <confirmed|closed|false_positive|waived>]",
             "  auernyx analyze dependency --package <NAME> --from <VERSION> --to <VERSION>",
             "  auernyx skjoldr status",
             "  auernyx skjoldr apply-profile <NAME>",
@@ -104,7 +106,7 @@ function usageAndExit(): never {
     process.exit(1);
 }
 
-const VALUE_FLAGS = ["--reason", "--approve-reason", "--identity", "--confirm", "--limit", "--package", "--from", "--to", "--ecosystem", "--accept-loss", "--snapshot", "--hash"];
+const VALUE_FLAGS = ["--reason", "--approve-reason", "--identity", "--confirm", "--limit", "--package", "--from", "--to", "--ecosystem", "--accept-loss", "--snapshot", "--hash", "--id", "--decision"];
 const SWITCHES = ["--apply", "--allow-dirty", "--no-daemon", "--local", "--policy-only"];
 
 type Flags = ReadonlyMap<string, string>;
@@ -252,6 +254,21 @@ function buildStructuredInput(words: string[], flags: Flags): { daemonInput: unk
             const acceptLoss = flags.get("--accept-loss");
             if (acceptLoss !== undefined) daemonInput = { acceptLoss };
         }
+        return { daemonInput, daemonIntent, controlled };
+    }
+
+    if (primary === "infraction") {
+        const id = flags.get("--id")?.trim();
+        const decision = flags.get("--decision")?.trim();
+        if (id === undefined && decision === undefined) return { daemonInput, daemonIntent, controlled };
+        if (!id || !DISPOSITION_DECISIONS.some((d) => d === decision)) {
+            // eslint-disable-next-line no-console
+            console.error(`A decision needs --id <ID> and --decision <${DISPOSITION_DECISIONS.join("|")}>. Nothing ran.`);
+            process.exit(1);
+        }
+        const rationale = (flags.get("--reason") ?? flags.get("--approve-reason"))?.trim();
+        daemonInput = { dispositions: [{ infraction_id: id, decision, ...(rationale ? { rationale } : {}) }] };
+        daemonIntent = "infraction review";
         return { daemonInput, daemonIntent, controlled };
     }
 

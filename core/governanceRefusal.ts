@@ -35,6 +35,21 @@ export class GovernanceRefusalError extends Error {
     }
 }
 
+// What a refusal is recorded as in the Feneris infraction log (refusalInfraction.ts).
+export type RefusalRule = "WRONG_IDENTITY" | "NOT_ALLOWLISTED" | "PROTECTED_PATH" | "AUDIT_INVARIANT";
+
+// A gate in the router said no. It carries its own code, so nobody has to guess
+// it from the text. rule is set only when the refusal is also an infraction.
+export class RouterRefusalError extends Error {
+    constructor(
+        message: string,
+        public readonly code: "REFUSE_SYSTEM_LOCKED" | "REFUSE_JUDGMENT_ACTIVE" | "REFUSE_NO_AUTHORITY" | "REFUSE_NOT_ALLOWLISTED",
+        public readonly rule?: RefusalRule
+    ) {
+        super(message);
+    }
+}
+
 const untouched = new WeakSet<object>();
 
 // Marks an error a writing capability throws before its first change, so the
