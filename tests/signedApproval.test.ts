@@ -27,13 +27,13 @@ const editConfig = (root: string) => {
 const tolerance = (root: string) => getKintsugiPolicy(root).riskTolerance;
 const open = (root: string) => getTrulyOpenInfractions(root).map((i) => i.rule_id);
 
-function assertRefused(s: Setup, r: any, infractions: string[], reason = SLIP) {
+function assertRefused(s: Setup, r: any, infractions: string[], reason = SLIP, code = "REFUSE_NO_AUTHORITY") {
   assert.equal(r.ok, false);
-  assert.equal(r.refusal.code, "REFUSE_NO_AUTHORITY", JSON.stringify(r.refusal));
+  assert.equal(r.refusal.code, code, JSON.stringify(r.refusal));
   assert.match(r.refusal.reason, reason);
-  assert.match(r.refusal.reason, /Nothing ran\.$/);
+  if (code === "REFUSE_NO_AUTHORITY") assert.match(r.refusal.reason, /Nothing ran\.$/);
   assert.equal(r.writesStarted, undefined);
-  assert.equal(JSON.parse(fs.readFileSync(path.join(r.receipt.dirPath, "final.json"), "utf8")).refusal.code, "REFUSE_NO_AUTHORITY");
+  assert.equal(JSON.parse(fs.readFileSync(path.join(r.receipt.dirPath, "final.json"), "utf8")).refusal.code, code);
   assert.equal(tolerance(s.root), "WITHIN_TOLERANCE");
   assert.deepEqual(open(s.root), infractions);
 }
@@ -206,7 +206,7 @@ for (const [name, spoil, why] of [
     spoil(s.keys);
     try {
       assert.equal(s.signing.forPlan(plan, s.root)?.state, "broken");
-      assertRefused(s, await run(s, "propose fixes", ELEVATE, signed), [], why);
+      assertRefused(s, await run(s, "propose fixes", ELEVATE, signed), [], why, "REFUSE_SYSTEM_LOCKED");
     } finally {
       const dir = path.dirname(s.keys.approversFile);
       if (!fs.lstatSync(dir).isSymbolicLink()) fs.chmodSync(dir, 0o755);
@@ -320,7 +320,7 @@ test("daemon: says at the start that signing is off, or that the key file can't 
   }
   const warnings = said.filter((l) => l.startsWith("WARNING: "));
   assert.equal(warnings.length, 2);
-  assert.match(warnings[0], /high-risk commands are refused.*other accounts/);
+  assert.match(warnings[0], /signing_key_problem: .*other accounts.*commands that change something are refused/);
   assert.match(warnings[1], /signed approvals are off/);
 });
 
@@ -438,7 +438,7 @@ test("CLI: with a key file that can't be trusted, the refusal leaves a receipt",
   fs.chmodSync(s.keys.approversFile, 0o666);
   const r = await cli(s, { terminal: false });
   assert.equal(r.code, 3, r.out);
-  assert.match(r.out, /REFUSE_NO_AUTHORITY\nthis command needs a signed approval: the trusted key can't be used/);
+  assert.match(r.out, /REFUSE_SYSTEM_LOCKED\nsigning_key_problem: /);
   assert.equal(fs.readdirSync(path.join(s.root, ".auernyx", "receipts")).length, 1);
 });
 
@@ -455,10 +455,10 @@ test("CLI: with signing on, an older daemon that knows nothing about it gets no 
     assert.equal(tolerance(s.root), "WITHIN_TOLERANCE");
     fs.rmSync(s.keys.approversFile);
     signing.forPlan = () => ({ state: "off" }); // one from before the key records
-    assert.match((await cli(s, { port: daemon.port })).out, /Restart the daemon\. Nothing ran\./);
+    assert.match((await cli(s, { port: daemon.port })).out, /REFUSE_SYSTEM_LOCKED/);
     signing.forPlan = () => undefined;
     fs.rmSync(path.join(s.root, ".auernyx", "provenance", "signing"), { recursive: true });
-    assert.match((await cli(s, { port: daemon.port })).out, /Restart the daemon\. Nothing ran\./);
+    assert.match((await cli(s, { port: daemon.port })).out, /REFUSE_SYSTEM_LOCKED/);
     assert.equal(tolerance(s.root), "WITHIN_TOLERANCE");
   } finally {
     daemon.close();

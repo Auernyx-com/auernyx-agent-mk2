@@ -5,7 +5,7 @@ import { RouterRefusalError } from "./governanceRefusal";
 import type { Plan, PlanStep } from "./planner";
 import { getCapabilityMeta, type CapabilityName } from "./policy";
 import { APPROVERS_FILE, checkKeyFile, SSH_KEYGEN, verifySignature, type KeyFile } from "./signingKey";
-import { keyChangeLine, makeKeyChange, readKeyRecords, type KeyChange, type SignedApproval } from "./signingRecords";
+import { clockProblem, keyChangeLine, keyLimit, makeKeyChange, readKeyRecords, type KeyChange, type KeyLimit, type SignedApproval } from "./signingRecords";
 
 // Signed approvals: a high-risk write or a policy change needs a signature made
 // with the approver's private key. Off until the trusted key file exists. Which key this
@@ -23,6 +23,13 @@ export function needsSignature(capability: CapabilityName, input: unknown): bool
     if ((capability === "provenanceReseal" || capability === "approvalKeyAccept") && !asked.apply) return false; // a preview
     const meta = getCapabilityMeta(capability);
     return !meta.readOnly && meta.tier >= 2;
+}
+
+// Commands that still run when the key is too old or something about it is off: reading, looking at a policy change
+// or a re-seal, closing the system, and accepting a new key.
+export function runsWithOldKey(capability: CapabilityName, input: unknown): boolean {
+    if (getCapabilityMeta(capability).readOnly || capability === "approvalKeyAccept") return true;
+    return (capability === "proposeFixes" || capability === "provenanceReseal") && !needsSignature(capability, input);
 }
 
 export function stepToSign(plan: Plan): PlanStep | undefined {
@@ -109,9 +116,24 @@ export class SignedApprovals {
         }
     }
 
+    // What stands in the way of writing, or soon will. A key that is too old, and anything
+    // about the key, its dates, its records or the clock that is off: nothing here guesses
+    // which part is right, every write is refused until it is resolved.
+    keyLimit(repoRoot: string): KeyLimit | undefined {
+        const key = this.status(repoRoot);
+        if (key.state === "off") return undefined;
+        const problem = key.state === "broken" ? key.problem : clockProblem(repoRoot, this.now());
+        if (problem) return { locked: true, message: `signing_key_problem: ${problem}. Until this is resolved, commands that change something are refused` };
+        return key.state === "on" ? keyLimit(key.validAfter, this.now()) : undefined;
+    }
+
     // Accepting a key is signed with that new key, so only the key file counts for it.
     private keyFor(capability: CapabilityName, repoRoot: string): KeyFile {
-        if (capability !== "approvalKeyAccept") return this.status(repoRoot);
+        if (capability !== "approvalKeyAccept") {
+            // Nobody should type a passphrase for a command that is refused anyway.
+            const limit = this.keyLimit(repoRoot);
+            return limit?.locked ? { state: "broken", problem: limit.message } : this.status(repoRoot);
+        }
         const keyFile = this.keyFile();
         return keyFile.state === "off" ? { state: "broken", problem: `there is no ${this.approversFile} (or this is not Linux), so there is no key to accept` } : keyFile;
     }

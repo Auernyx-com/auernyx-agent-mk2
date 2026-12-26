@@ -9,7 +9,7 @@ import { asRefusal, RouterRefusalError } from "./governanceRefusal";
 import { judgmentInForce } from "./provenance";
 import { isRiskToleranceFailClosed, readKintsugiPolicy } from "./kintsugi/memory";
 import type { PlanStep } from "./planner";
-import { SignedApprovals } from "./signedApproval";
+import { runsWithOldKey, SignedApprovals } from "./signedApproval";
 import { SIGNED_EVENT, type SignedApproval } from "./signingRecords";
 
 export interface Intent {
@@ -165,6 +165,12 @@ export function createRouter(policy: Policy, capabilities: Record<CapabilityName
         if (isRiskToleranceFailClosed(kintsugiPolicy.riskTolerance) && !allowedWhileClosed.includes(capability)) {
             throw new RouterRefusalError(`kintsugi_failed_closed: riskTolerance=${JSON.stringify(kintsugiPolicy.riskTolerance) ?? "missing"}${policyProblem ? `. ${policyProblem.detail}. The way out is governanceUnlock with typed APPLY` : ""}`, "REFUSE_SYSTEM_LOCKED");
         }
+
+        // The approver's key is too old, or something about it, its dates or the clock is off
+        // (Justin, 2026-12-26): nothing writes until that is resolved, governanceUnlock and an
+        // applied re-seal included.
+        const limit = runsWithOldKey(capability, input) ? undefined : signing.keyLimit(ctx.repoRoot);
+        if (limit?.locked) throw new RouterRefusalError(limit.message, "REFUSE_SYSTEM_LOCKED");
 
         // Risk tolerance gate: Tier 2 operations require the policy to be explicitly
         // elevated to CONTROLLED. WITHIN_TOLERANCE is the default operating mode and

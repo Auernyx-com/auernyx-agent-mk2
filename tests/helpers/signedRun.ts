@@ -137,7 +137,7 @@ export function cli(s: Setup, options: { port?: number; passphrase?: string; ter
   });
 }
 
-export function setUpCli(options: { accept?: boolean } = {}): Setup {
+export function setUpCli(options: { accept?: boolean; validAfter?: string } = {}): Setup {
   const s = setUp({ ...options, keyName: path.join(".config", "auernyx", "approver_key") });
   // Added after the key was accepted, so that needed no terminal.
   execFileSync("/usr/bin/ssh-keygen", ["-q", "-p", "-P", "", "-N", PASSPHRASE, "-f", s.keys.key]);

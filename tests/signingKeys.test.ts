@@ -48,7 +48,7 @@ async function assertClosed(s: Setup, why: RegExp) {
   assert.match(status(s).problem!, why);
   assert.equal(s.signing.forPlan(planForIntent(s.router, "propose fixes", ELEVATE), s.root)?.state, "broken");
   const r = await run(s, "propose fixes", ELEVATE, approvalFor());
-  assert.equal(r.refusal?.code, "REFUSE_NO_AUTHORITY");
+  assert.equal(r.refusal?.code, "REFUSE_SYSTEM_LOCKED");
   assert.match(r.refusal!.reason, why);
   assert.ok(r.receipt);
 }

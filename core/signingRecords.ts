@@ -14,8 +14,11 @@ import { keyFingerprint, localMidnight, verifySignature, type TrustedKey } from 
 const KINTSUGI_CODE = "SIGNING_KEY_CHANGE";
 const LEDGER_EVENT = "signing.key.accepted";
 export const SIGNED_EVENT = "approval.signed";
-// Before this day a "scheduled" change is flagged: it is a thief's easiest excuse.
+// From this day the approver is reminded to change the key. Before it a "scheduled"
+// change is flagged: it is a thief's easiest excuse.
 export const SCHEDULED_FROM_DAY = 25;
+// From this day every writing command is refused until another key is accepted.
+export const LOCKED_FROM_DAY = 30;
 
 export const KEY_CHANGE_REASONS = ["scheduled", "lost-key", "breach", "other"] as const;
 export type KeyChangeReason = (typeof KEY_CHANGE_REASONS)[number];
@@ -182,6 +185,47 @@ export function makeKeyChange(repoRoot: string, key: TrustedKey): KeyChange {
         lastKintsugiRecord: newestRecordHash(repoRoot) ?? null,
         lastLedgerEntry: newestLedgerHash(repoRoot) ?? null,
     };
+}
+
+export interface KeyLimit {
+    locked: boolean; // false: a reminder
+    message: string;
+}
+
+const NEXT_KEY = "Make a new key, put it with its date in the key file, then run: auernyx signing accept-key --why scheduled --apply";
+
+// What the start day of a key means today. undefined: nothing to do yet.
+export function keyLimit(startDay: string, now: number): KeyLimit | undefined {
+    const lockAt = localMidnight(startDay, LOCKED_FROM_DAY)!; // the date was checked with the key file
+    if (now < localMidnight(startDay, SCHEDULED_FROM_DAY)!) return undefined;
+    const at = new Date(lockAt);
+    const lockedFrom = [at.getFullYear(), at.getMonth() + 1, at.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
+    return now < lockAt
+        ? { locked: false, message: `The key for signed approvals must be changed before ${lockedFrom}. From that day on, commands that change something are refused. ${NEXT_KEY}` }
+        : { locked: true, message: `signing_key_expired: the key for signed approvals is more than ${LOCKED_FROM_DAY - 1} days old, so since ${lockedFrom} commands that change something are refused. ${NEXT_KEY}` };
+}
+
+// Is the PC's clock behind what the audit ledger already has? Only entries after the key
+// accepted last count, so accepting a new key is the way out after a clock that ran ahead.
+const CLOCK_SLACK_MS = 5 * 60_000;
+export function clockProblem(repoRoot: string, now: number): string | undefined {
+    const file = path.join(repoRoot, "logs", "ledger.ndjson");
+    const lines = fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n") : [];
+    const entries = lines.flatMap((line) => {
+        try {
+            return [JSON.parse(line) as { ts?: unknown; event?: unknown }];
+        } catch {
+            return []; // the ledger's own check reports it
+        }
+    });
+    // By its event: the same words in a typed command or a reason must not count.
+    const start = entries.map((e) => e?.event === LEDGER_EVENT).lastIndexOf(true) + 1;
+    for (const { ts } of entries.slice(start).filter(Boolean)) {
+        if (Date.parse(String(ts)) > now + CLOCK_SLACK_MS) {
+            return `this PC's clock says ${new Date(now).toISOString()}, but the audit ledger already has an entry from ${ts}. Set the clock right. If the clock was ahead before and is right now, accept a new key`;
+        }
+    }
+    return undefined;
 }
 
 export type KeyAcceptPlan =

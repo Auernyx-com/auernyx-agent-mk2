@@ -1,5 +1,19 @@
 # Changelog
 
+## 2026-12-26 — A signing key lasts 30 days
+
+- **Reminder from day 25** of the approver's key: on every CLI command, when the daemon starts, and in `monday status`.
+- **Locked from day 30** (local midnight): every command that changes something is refused, `REFUSE_SYSTEM_LOCKED` with
+  a receipt, reason `signing_key_expired`. `governance unlock`, an applied re-seal, Tier 1 writes and the self-test
+  included. Still working: reading, the previews of `propose` and re-seal, `enter-failed-closed`, and
+  `signing accept-key`, which is the way out.
+- **Anything off about the key locks every write too**, until it is resolved (`signing_key_problem`): a key file that is
+  missing, wrong or not accepted here, dates that don't match, damaged key records, or a PC clock that is behind the
+  audit ledger. Before, only high-risk commands were refused, and the clock wasn't checked.
+- **`/health`** answers 503 while locked, and the details say why.
+- **`signing accept-key`** says so when the key it shows is already that old.
+- Nothing changes while signed approvals are off. They have not been tried with a real key in `/etc/auernyx` yet.
+
 ## 2026-12-26 — Keys for signed approvals are accepted, changed and recorded
 
 **After this update a sealed install goes into Obsidian's Judgment until you re-seal it:** `config/allowlist.json` has a new
