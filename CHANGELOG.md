@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-26 — The CLI says why it stopped
+
+- **No reason or identity:** the CLI says which one is missing and which flag to add. Still exit code 4.
+- **Closed input (CI):** counts as no answer, so exit code 4. Before, it was 0 although nothing ran.
+- **Read-only daemon:** the CLI's switch to running locally is gone (it never fired). The refusal says how
+  to allow writes.
+- **Without a daemon:** a refusal shows its reason under the code, and the hint for turned-off writes prints.
+- **Docs:** the `baseline pre ... --apply` examples include `--identity`.
+
 ## 2026-12-26 — Refusals say what they are
 
 - **Five new codes:** `REFUSE_SYSTEM_LOCKED` (governance lock or FAILED_CLOSED), `REFUSE_JUDGMENT_ACTIVE`,

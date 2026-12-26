@@ -49,7 +49,7 @@ node dist/clients/cli/auernyx.js memory --reason "health check" --no-daemon
 node dist/clients/cli/auernyx.js scan . --reason "repo scan" --no-daemon
 
 # Mutating commands (REQUIRE --apply flag):
-AUERNYX_WRITE_ENABLED=1 node dist/clients/cli/auernyx.js baseline pre --reason "snapshot" --apply --no-daemon
+AUERNYX_WRITE_ENABLED=1 node dist/clients/cli/auernyx.js baseline pre --reason "snapshot" --identity "<APPROVER>" --apply --no-daemon
 
 # Daemon mode (preferred for production):
 # Start daemon: node dist/clients/cli/auernyx-daemon.js

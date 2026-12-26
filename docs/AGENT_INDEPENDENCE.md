@@ -69,7 +69,7 @@ Provides agent functionality outside VS Code for:
 ```bash
 npm run cli -- scan
 npm run cli -- memory
-npm run cli -- baseline pre --reason "pre-check" --apply
+AUERNYX_WRITE_ENABLED=1 npm run cli -- baseline pre --reason "pre-check" --identity "<APPROVER>" --apply
 ```
 
 CLI tries daemon first, and runs locally only if the daemon can't be reached.
@@ -222,6 +222,7 @@ npm run cli -- scan
 # No VS Code, no interactive prompts
 AUERNYX_WRITE_ENABLED=1 npm run cli -- baseline pre \
   --reason "CI pre-check" \
+  --identity "<APPROVER>" \
   --apply \
   --local
 ```
