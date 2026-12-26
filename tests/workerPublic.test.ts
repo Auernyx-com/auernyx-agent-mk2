@@ -1,0 +1,277 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import test from "node:test";
+
+// Runs worker.js (an ES module) in its own folder and process, with a fake AI and
+// a fake R2 bucket that honours onlyIf, lists in pages, and can be told to fail or
+// to take only one write per second to the same key, as R2 does.
+const repo = path.resolve(__dirname, "..", "..");
+
+const PRELUDE = `
+import worker from "./worker.js";
+const day = new Date().toISOString().slice(0, 10);
+const tick = () => new Promise(done => setTimeout(done, 1));
+function bucket(fail = () => false, { oneWritePerSecond = false } = {}) {
+  const files = new Map();
+  let version = 0;
+  const check = async (op, key) => { await tick(); if (fail(op, key)) throw new Error("fake storage failure"); };
+  return {
+    files,
+    seed(key, value, uploaded = new Date()) { files.set(key, { value: JSON.stringify(value), etag: String(++version), uploaded }); },
+    async get(key) {
+      await check("get", key);
+      const file = files.get(key);
+      return file ? { etag: file.etag, uploaded: file.uploaded, text: async () => file.value } : null;
+    },
+    async put(key, value, { onlyIf } = {}) {
+      await check("put", key);
+      const old = files.get(key);
+      if (onlyIf?.etagMatches && old?.etag !== onlyIf.etagMatches) return null;
+      if (onlyIf?.etagDoesNotMatch === "*" && old) return null;
+      if (oneWritePerSecond && old && Date.now() - old.uploaded < 1000) {
+        throw new Error("put: Reduce your concurrent request rate for the same object. (10058)");
+      }
+      files.set(key, { value, etag: String(++version), uploaded: new Date() });
+      return { key };
+    },
+    async list({ prefix, cursor }) {
+      await check("list", prefix);
+      const keys = [...files.keys()].filter(key => key.startsWith(prefix)).sort();
+      const from = Number(cursor ?? 0);
+      const truncated = from + 25 < keys.length;
+      return { objects: keys.slice(from, from + 25).map(key => ({ key })), truncated, ...(truncated ? { cursor: String(from + 25) } : {}) };
+    },
+  };
+}
+let aiCalls = 0;
+const AI = { run: async () => { aiCalls++; await tick(); return { response: "an answer" }; } };
+const make = AVRS_DATA => ({ AI, AVRS_DATA, AVRS_API_KEY: "key" });
+async function call(env, url, { method = "GET", body, ip = "192.0.2.1", login = false } = {}) {
+  const jobs = [];
+  const headers = { "CF-Connecting-IP": ip, ...(login ? { Authorization: "Bearer key" } : {}) };
+  const request = new Request("https://worker.test" + url, { method, headers, body: body && JSON.stringify(body) });
+  const res = await worker.fetch(request, env, { waitUntil: job => jobs.push(job) });
+  await Promise.all(jobs);
+  const text = await res.text();
+  let parsed = null;
+  try { parsed = JSON.parse(text); } catch {}
+  return { status: res.status, body: parsed, cors: res.headers.get("Access-Control-Allow-Origin") };
+}
+const ask = (env, ip, question = "public question") => call(env, "/api/ask", { method: "POST", body: { question }, ip });
+const query = env => call(env, "/query", { method: "POST", body: { query: "private question" }, login: true });
+const many = (n, make) => Promise.all(Array.from({ length: n }, (_, i) => make(i)));
+const logs = b => [...b.files.keys()].filter(key => key.startsWith("interactions/"));
+const print = value => console.log(JSON.stringify(value));
+`;
+
+function run(script: string): any {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "worker-public-"));
+  try {
+    for (const file of ["worker.js", "feneris-trap.js"]) fs.copyFileSync(path.join(repo, file), path.join(dir, file));
+    fs.writeFileSync(path.join(dir, "package.json"), '{"type":"module"}');
+    fs.writeFileSync(path.join(dir, "run.js"), PRELUDE + script);
+    const result = spawnSync(process.execPath, ["run.js"], { cwd: dir, encoding: "utf8" });
+    assert.equal(result.status, 0, result.stderr);
+    return JSON.parse(result.stdout);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("the public feed shows public questions only, and private ones don't use up the limit", () => {
+  const feed = run(`
+    const env = make(bucket());
+    await ask(env, "192.0.2.1");
+    for (let i = 0; i < 3; i++) { await tick(); await query(env); }
+    print(await call(env, "/api/decisions?limit=2"));`);
+  assert.equal(feed.status, 200);
+  assert.deepEqual(feed.body.entries.map((e: any) => e.summary), ["public question"]);
+});
+
+test("the public feed never reads more logs than asked for", () => {
+  const sizes = run(`
+    const env = make(bucket());
+    await many(4, i => ask(env, "192.0.2." + i));
+    const sizes = [];
+    for (const limit of ["-1", "2", "0"]) sizes.push((await call(env, "/api/decisions?limit=" + limit)).body.entries.length);
+    print(sizes);`);
+  assert.deepEqual(sizes, [1, 2, 4]);
+});
+
+test("the public feed answers 503 when storage is missing or can't be read", () => {
+  const answers = run(`
+    print([await call(make(undefined), "/api/decisions"), await call(make(bucket(op => op === "list")), "/api/decisions")]);`);
+  for (const answer of answers) {
+    assert.equal(answer.status, 503);
+    assert.equal(answer.cors, "*");
+    assert.ok(answer.body.error);
+  }
+});
+
+test("questions sent at once can't pass the limit", () => {
+  const result = run(`
+    const b = bucket();
+    const answers = await many(40, () => ask(make(b), "192.0.2.1"));
+    print({ codes: answers.map(a => a.status), aiCalls, logs: logs(b).length });`);
+  const allowed = result.codes.filter((code: number) => code === 200).length;
+  assert.ok(allowed >= 1 && allowed <= 5, `${allowed} allowed`);
+  assert.equal(result.aiCalls, allowed);
+  assert.equal(result.logs, allowed);
+  assert.ok(result.codes.every((code: number) => code === 200 || code === 429));
+});
+
+test("one after another: five questions pass, the sixth waits, and a new window starts fresh", () => {
+  const codes = run(`
+    const b = bucket();
+    const codes = [];
+    for (let i = 0; i < 6; i++) codes.push((await ask(make(b), "192.0.2.1")).status);
+    codes.push((await ask(make(b), "192.0.2.2")).status);
+    b.seed("ratelimit/ask/192.0.2.1.json", { windowStart: Date.now() - 11 * 60 * 1000, count: 5 });
+    codes.push((await ask(make(b), "192.0.2.1")).status);
+    print(codes);`);
+  assert.deepEqual(codes, [200, 200, 200, 200, 200, 429, 200, 200]);
+});
+
+test("questions in the same second are not told that storage is down", () => {
+  const codes = run(`
+    const b = bucket(undefined, { oneWritePerSecond: true });
+    const two = await many(2, () => ask(make(b), "192.0.2.1"));
+    const burst = await many(20, () => ask(make(b), "192.0.2.2"));
+    print({ two: two.map(a => a.status), burst: burst.map(a => a.status) });`);
+  assert.deepEqual(codes.two, [200, 200]);
+  assert.ok(codes.burst.every((code: number) => code === 200 || code === 429), String(codes.burst));
+  assert.ok(codes.burst.filter((code: number) => code === 200).length <= 5);
+});
+
+test("a damaged count is replaced once its window is over", () => {
+  const result = run(`
+    const b = bucket();
+    b.seed("ratelimit/ask/192.0.2.1.json", "damaged", new Date(Date.now() - 11 * 60 * 1000));
+    const status = (await ask(make(b), "192.0.2.1")).status;
+    print({ status, count: JSON.parse(b.files.get("ratelimit/ask/192.0.2.1.json").value).count });`);
+  assert.deepEqual(result, { status: 200, count: 1 });
+});
+
+for (const [name, setup] of [
+  ["storage is missing", "const b = undefined;"],
+  ["the count can't be read", 'const b = bucket((op, key) => op === "get" && key.startsWith("ratelimit/"));'],
+  ["the count can't be saved", 'const b = bucket((op, key) => op === "put" && key.startsWith("ratelimit/"));'],
+  ["the count is damaged", 'const b = bucket(); b.seed("ratelimit/ask/192.0.2.1.json", { count: "x" });'],
+]) {
+  test(`the Ask box answers 503 without calling the AI when ${name}`, () => {
+    const result = run(`${setup} print({ answer: await ask(make(b), "192.0.2.1"), aiCalls });`);
+    assert.equal(result.answer.status, 503);
+    assert.equal(result.answer.cors, "*");
+    assert.equal(result.aiCalls, 0);
+  });
+}
+
+test("/query answers 503 without calling the AI when storage is missing", () => {
+  const result = run(`print({ answer: await query(make(undefined)), aiCalls });`);
+  assert.equal(result.answer.status, 503);
+  assert.equal(result.aiCalls, 0);
+});
+
+test("every question keeps its own log, even in the same millisecond", () => {
+  const count = run(`
+    const b = bucket();
+    Date.now = () => 1800000000000;
+    await many(20, i => ask(make(b), "192.0.2." + i));
+    await many(20, () => query(make(b)));
+    print(logs(b).length);`);
+  assert.equal(count, 40);
+});
+
+test("an answer that can't be recorded is withheld", () => {
+  const answers = run(`
+    const env = make(bucket((op, key) => op === "put" && key.startsWith("interactions/")));
+    print([await ask(env, "192.0.2.1"), await query(env)]);`);
+  for (const answer of answers) {
+    assert.equal(answer.status, 503);
+    assert.match(answer.body.error, /could not be recorded/);
+    assert.doesNotMatch(JSON.stringify(answer.body), /an answer/);
+  }
+});
+
+test("one failed log write is tried again", () => {
+  const status = run(`
+    let failures = 1;
+    const env = make(bucket((op, key) => op === "put" && key.startsWith("interactions/") && failures-- > 0));
+    print((await ask(env, "192.0.2.1")).status);`);
+  assert.equal(status, 200);
+});
+
+test("/history gives the newest 50, newest first", () => {
+  const ids = run(`
+    const b = bucket();
+    for (let i = 1; i <= 60; i++) b.seed("interactions/" + day + "/log-" + (1000 + i) + ".json", { id: i });
+    print((await call(make(b), "/history", { login: true })).body.map(e => e.id));`);
+  assert.equal(ids.length, 50);
+  assert.equal(ids[0], 60);
+  assert.equal(ids[49], 11);
+});
+
+test("status is a 503 with no state when storage can't be read, and one hiccup is forgiven", () => {
+  const [down, hiccup] = run(`
+    let failures = 1;
+    print([
+      await call(make(bucket(op => op === "list")), "/api/status"),
+      await call(make(bucket(op => op === "list" && failures-- > 0)), "/api/status"),
+    ]);`);
+  assert.equal(down.status, 503);
+  assert.equal(down.body.system_state, null);
+  assert.equal(down.body.interactions_today, null);
+  assert.equal(down.cors, "*");
+  assert.equal(hiccup.status, 200);
+  assert.equal(hiccup.body.system_state, "WITHIN_TOLERANCE");
+});
+
+test("the public text says Washington State, and the AI also knows the Colorado origin", () => {
+  const builder = run(`print((await call(make(bucket()), "/")).body.builder);`);
+  assert.match(builder, /Washington State/);
+  assert.doesNotMatch(builder, /Colorado/);
+  const source = fs.readFileSync(path.join(repo, "worker.js"), "utf8");
+  assert.match(source, /Based in Washington State; originated in Colorado\./);
+  assert.match(source, /The Western Slope Colorado pilot is in progress\./);
+});
+
+test("each visitor to the trap gets an ID of their own, and only the full ID counts as theirs", () => {
+  const result = run(`
+    const env = make(bucket());
+    const ids = [];
+    for (let i = 0; i < 3; i++) ids.push((await call(env, "/nope", { ip: "192.0.2." + i })).body.receipt_id);
+    const send = (ip, id) => call(env, "/nope", { method: "POST", body: { id }, ip });
+    print({ ids, other: (await send("192.0.2.0", ids[1])).status, own: (await send("192.0.2.1", ids[1])).status });`);
+  assert.equal(new Set(result.ids).size, 3);
+  for (const id of result.ids) assert.doesNotMatch(id, /trap/i);
+  assert.equal(result.other, 200);
+  assert.equal(result.own, 403);
+});
+
+test("ordinary misses get a plain 404 and are never counted", () => {
+  const result = run(`
+    const b = bucket();
+    const codes = [];
+    for (const url of ["/favicon.ico", "/robots.txt", "/sitemap.xml", "/apple-touch-icon-precomposed.png"]) codes.push((await call(make(b), url)).status);
+    print({ codes, stored: b.files.size, unknown: (await call(make(b), "/nope")).status, posted: (await call(make(b), "/robots.txt", { method: "POST", body: {} })).body.receipt_id });`);
+  assert.deepEqual(result.codes, [404, 404, 404, 404]);
+  assert.equal(result.stored, 0);
+  assert.equal(result.unknown, 200);
+  assert.ok(result.posted);
+});
+
+test("the trap still closes on the third hit, and its count starts over after 24 quiet hours", () => {
+  const codes = run(`
+    const env = make(bucket());
+    const codes = [];
+    const hit = async () => codes.push((await call(env, "/nope")).status);
+    for (let i = 0; i < 4; i++) await hit();
+    const real = Date.now;
+    Date.now = () => real() + 23 * 60 * 60 * 1000; await hit();
+    Date.now = () => real() + 48 * 60 * 60 * 1000; await hit();
+    print(codes);`);
+  assert.deepEqual(codes, [200, 200, 403, 403, 403, 200]);
+});

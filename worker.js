@@ -21,7 +21,7 @@ PURPOSE:
 AVRS exists to make AI decisions answerable. Before a consequential action proceeds, AVRS verifies it can be justified in plain language. If it cannot — the system stops, fail-closed. Every outcome is permanently recorded so a human without an IT background can read exactly what happened and why.
 
 WHO BUILT THIS:
-Wyerd Holdings, founded by Justin Hughes — Army Infantry veteran, 15+ years in critical infrastructure (oilfield, facilities, systems that don't get second chances). The same standard that applies when a pipeline fails applies here. Veteran-founded. Colorado-based.
+Wyerd Holdings, founded by Justin Hughes — Army Infantry veteran, 15+ years in critical infrastructure (oilfield, facilities, systems that don't get second chances). The same standard that applies when a pipeline fails applies here. Veteran-founded. Based in Washington State; originated in Colorado.
 
 ARCHITECTURE — Yggdrasil model (fault isolation by design):
 - Root: Core ethics — the principles that cannot be overridden by any downstream layer
@@ -79,34 +79,120 @@ function sourceIp(request) {
     ?? 'unknown';
 }
 
+const STORAGE_DOWN = 'Record storage is unavailable, so AVRS cannot answer right now. Try again later.';
+const NOT_RECORDED = 'The answer was withheld because it could not be recorded. Try again later.';
+
+// One retry, so a brief storage hiccup is not reported as a failure.
+async function twice(action) {
+  try {
+    return await action();
+  } catch {
+    return action();
+  }
+}
+
+const PUBLIC_LOG_SUFFIX = '.public.json';
+
+// Every log gets its own name, so two in the same millisecond can't overwrite
+// each other. Public questions are marked in the name: the public feed shows
+// only those. Throws when the log can't be written.
+async function writeLog(env, entry, { isPublic = false } = {}) {
+  const now = Date.now();
+  const timestamp = new Date(now).toISOString();
+  const uid = crypto.randomUUID();
+  const id = `avrs-${now}-${uid}`;
+  const key = `interactions/${timestamp.split('T')[0]}/log-${now}-${uid}${isPublic ? PUBLIC_LOG_SUFFIX : '.json'}`;
+  await twice(() => env.AVRS_DATA.put(key, JSON.stringify({ id, timestamp, ...entry })));
+  return { id, timestamp };
+}
+
+// Today's log names, oldest first (R2 lists in name order, a page at a time).
+async function todaysLogKeys(env) {
+  const prefix = `interactions/${new Date().toISOString().split('T')[0]}/`;
+  const keys = [];
+  let cursor;
+  do {
+    const page = await twice(() => env.AVRS_DATA.list({ prefix, cursor }));
+    keys.push(...page.objects.map(obj => obj.key));
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor);
+  return keys;
+}
+
+// Reads the last `limit` of these logs, newest first.
+async function newestLogs(env, keys, limit) {
+  const entries = await Promise.all(keys.slice(-limit).map(key => twice(async () => {
+    const val = await env.AVRS_DATA.get(key);
+    return val ? JSON.parse(await val.text()) : null;
+  })));
+  return entries.filter(Boolean).reverse();
+}
+
 // Public /api/ask is unauthenticated by design (it's the demo page's Q&A box)
 // and calls Workers AI per request — bounded by the account's Workers AI
-// usage, not literally free, so this cap still matters. R2-backed, same
-// storage pattern as the Feneris honeypot's per-IP state. Fails open on
-// storage errors (an abuse-guard outage should degrade to "allow", never
-// take down the demo).
+// usage, not literally free, so this cap still matters. The count is saved
+// before the AI runs, and only if nobody else changed it since it was read, so
+// requests that arrive together are each counted. Fails closed: a request that
+// can't be counted is refused.
 const RATE_LIMIT_MAX = 5;
 const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
+const RATE_LIMIT_TRIES = 5;
 
+// R2 takes about one write per second to the same key and refuses the rest with
+// error 10058. That is a busy key, not broken storage.
+const isBusyKey = err => /\(10058\)/.test(String(err?.message));
+
+// null when there is no valid count in the text.
+function parseCount(text) {
+  try {
+    const { windowStart, count } = JSON.parse(text);
+    return Number.isFinite(windowStart) && Number.isFinite(count) ? { windowStart, count } : null;
+  } catch {
+    return null;
+  }
+}
+
+// Returns null when the request may go on, otherwise the refusal to send.
 async function checkRateLimit(env, ip) {
   const key = `ratelimit/ask/${ip}.json`;
-  let state = { windowStart: Date.now(), count: 0 };
-  try {
-    const obj = await env.AVRS_DATA.get(key);
-    if (obj) state = JSON.parse(await obj.text());
-  } catch {
-    return { allowed: true }; // fail open on read errors
-  }
+  let storageFailed = false;
 
-  const now = Date.now();
-  if (now - state.windowStart > RATE_LIMIT_WINDOW_MS) {
-    state = { windowStart: now, count: 0 };
+  for (let attempt = 0; attempt < RATE_LIMIT_TRIES; attempt++) {
+    // Together the waits outlast R2's one second.
+    if (attempt > 0) await new Promise(done => setTimeout(done, 300 + Math.random() * 300));
+    storageFailed = false;
+    try {
+      const obj = await env.AVRS_DATA.get(key);
+      const now = Date.now();
+      let state = { windowStart: now, count: 0 };
+      if (obj) {
+        const saved = parseCount(await obj.text());
+        // A damaged count refuses for one window from when it was saved, then is replaced.
+        const windowStart = saved ? saved.windowStart : obj.uploaded.getTime();
+        if (now - windowStart <= RATE_LIMIT_WINDOW_MS) {
+          if (!saved) throw new Error('damaged count');
+          state = saved;
+        }
+      }
+      if (state.count >= RATE_LIMIT_MAX) {
+        const seconds = Math.ceil((state.windowStart + RATE_LIMIT_WINDOW_MS - now) / 1000);
+        return json({ error: `Rate limit exceeded. Try again in ${seconds}s.` }, 429);
+      }
+      const saved = await env.AVRS_DATA.put(
+        key,
+        JSON.stringify({ windowStart: state.windowStart, count: state.count + 1 }),
+        { onlyIf: obj ? { etagMatches: obj.etag } : { etagDoesNotMatch: '*' } },
+      );
+      if (saved) return null; // R2 answers null when the count changed in between
+    } catch (err) {
+      if (isBusyKey(err)) continue;
+      console.error('ask: rate limit check failed', err);
+      storageFailed = true;
+    }
   }
-  state.count += 1;
-  const allowed = state.count <= RATE_LIMIT_MAX;
-
-  env.AVRS_DATA.put(key, JSON.stringify(state)).catch(() => {});
-  return { allowed, retryAfterMs: state.windowStart + RATE_LIMIT_WINDOW_MS - now };
+  return storageFailed
+    ? json({ error: STORAGE_DOWN }, 503)
+    : json({ error: 'Too many requests at once. Try again in a few seconds.' }, 429);
 }
 
 // Uses the Worker's own bound Workers AI (env.AI, declared in wrangler.toml)
@@ -142,7 +228,7 @@ export default {
     if (request.method === 'GET' && url.pathname === '/') {
       return json({
         name:    'AVRS MK2 — Accountability Verification and Record System',
-        builder: 'Wyerd AI Governance · Veteran-Founded · Colorado',
+        builder: 'Wyerd AI Governance · Veteran-Founded · Washington State',
         status:  'WITHIN_TOLERANCE',
         model:   AI_MODEL,
         endpoints: {
@@ -169,6 +255,7 @@ export default {
 
       const { query, sessionId, history } = body;
       if (!query) return json({ error: 'query is required' }, 400);
+      if (!env.AVRS_DATA) return json({ error: STORAGE_DOWN }, 503);
 
       let response;
       try {
@@ -177,41 +264,21 @@ export default {
         return json({ error: e.message }, 502);
       }
 
-      const interactionId = `avrs-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
-      const timestamp     = new Date().toISOString();
-      const date          = timestamp.split('T')[0];
+      let log;
+      try {
+        log = await writeLog(env, { query, response, model: AI_MODEL, sessionId: sessionId ?? null });
+      } catch (err) {
+        console.error('query: log write failed', err);
+        return json({ error: NOT_RECORDED }, 503);
+      }
 
-      const logEntry = {
-        id: interactionId,
-        timestamp,
-        query,
-        response,
-        model: AI_MODEL,
-        sessionId: sessionId ?? null,
-      };
-
-      await env.AVRS_DATA.put(
-        `interactions/${date}/log-${Date.now()}.json`,
-        JSON.stringify(logEntry),
-      );
-
-      return json({ response, interactionId, timestamp });
+      return json({ response, interactionId: log.id, timestamp: log.timestamp });
     }
 
-    // GET /history — today's R2 logs
+    // GET /history — the newest 50 of today's R2 logs, newest first
     if (request.method === 'GET' && url.pathname === '/history') {
       if (!authenticate(request, env)) return json({ error: 'Unauthorized' }, 401);
-      const date = new Date().toISOString().split('T')[0];
-      const list = await env.AVRS_DATA.list({ prefix: `interactions/${date}/` });
-
-      const entries = await Promise.all(
-        list.objects.slice(0, 50).map(async obj => {
-          const val = await env.AVRS_DATA.get(obj.key);
-          return val ? JSON.parse(await val.text()) : null;
-        }),
-      );
-
-      return json(entries.filter(Boolean).reverse());
+      return json(await newestLogs(env, await todaysLogKeys(env), 50));
     }
 
     // /kennr/* → proxy to Kennr service binding
@@ -234,51 +301,52 @@ export default {
     // already renders those as "—" when absent, so omitting is honest,
     // not broken. Fail-closed per the same law AVRS itself describes: a
     // missing required binding is reported as FAILED_CLOSED with a 503, so
-    // a check that only reads the HTTP code sees the failure too.
+    // a check that only reads the HTTP code sees the failure too. Storage that
+    // is bound but can't be read is a 503 with no state: we don't know it, and
+    // a hiccup is not a FAILED_CLOSED.
     if (request.method === 'GET' && url.pathname === '/api/status') {
       const misconfigured = !env.AI || !env.AVRS_DATA;
       let interactionsToday = null;
-      try {
-        const date = new Date().toISOString().split('T')[0];
-        const list = await env.AVRS_DATA.list({ prefix: `interactions/${date}/` });
-        interactionsToday = list.objects.length;
-      } catch {
-        // leave null — unknown, not zero
+      if (env.AVRS_DATA) {
+        try {
+          interactionsToday = (await todaysLogKeys(env)).length;
+        } catch (err) {
+          console.error('status: storage read failed', err); // stays null — unknown, not zero
+        }
       }
+      const unreadable = !misconfigured && interactionsToday === null;
       return json({
-        system_state: misconfigured ? 'FAILED_CLOSED' : 'WITHIN_TOLERANCE',
+        system_state: misconfigured ? 'FAILED_CLOSED' : unreadable ? null : 'WITHIN_TOLERANCE',
         interactions_today: interactionsToday,
         updated_at: new Date().toISOString(),
-      }, misconfigured ? 503 : 200);
+        ...(unreadable ? { error: 'Record storage could not be read, so the state is unknown.' } : {}),
+      }, misconfigured || unreadable ? 503 : 200);
     }
 
     // GET /api/decisions?limit=N — public. Real Q&A interaction history
-    // (same R2 data /history uses), not fabricated governance decisions —
+    // from the public page only (never /query), not fabricated governance decisions —
     // "outcome" is whichever AVRS system-state word Claude's own answer
     // contained, defaulting to WITHIN_TOLERANCE for an ordinary answered
-    // question with none.
+    // question with none. Unreadable storage is a 503, not an empty list.
     if (request.method === 'GET' && url.pathname === '/api/decisions') {
-      const limit = Math.min(parseInt(url.searchParams.get('limit') ?? '10', 10) || 10, 50);
-      const date = new Date().toISOString().split('T')[0];
-      let entries = [];
+      const asked = parseInt(url.searchParams.get('limit') ?? '10', 10) || 10;
+      const limit = Math.min(Math.max(asked, 1), 50);
+      if (!env.AVRS_DATA) return json({ error: STORAGE_DOWN }, 503);
+      let logs;
       try {
-        const list = await env.AVRS_DATA.list({ prefix: `interactions/${date}/` });
-        const objs = await Promise.all(
-          list.objects.slice(-limit).map(async obj => {
-            const val = await env.AVRS_DATA.get(obj.key);
-            return val ? JSON.parse(await val.text()) : null;
-          }),
-        );
-        entries = objs.filter(Boolean).reverse().map(e => {
-          const text = e.response || '';
-          const outcome = /FAILED_CLOSED/.test(text) ? 'FAILED_CLOSED'
-            : /\bCONTROLLED\b/.test(text) ? 'CONTROLLED'
-            : 'WITHIN_TOLERANCE';
-          return { ts: e.timestamp, summary: (e.query || '').slice(0, 140), outcome };
-        });
-      } catch {
-        // leave entries empty — the frontend renders "No decision data available."
+        const keys = (await todaysLogKeys(env)).filter(key => key.endsWith(PUBLIC_LOG_SUFFIX));
+        logs = await newestLogs(env, keys, limit);
+      } catch (err) {
+        console.error('decisions: storage read failed', err);
+        return json({ error: STORAGE_DOWN }, 503);
       }
+      const entries = logs.map(e => {
+        const text = e.response || '';
+        const outcome = /FAILED_CLOSED/.test(text) ? 'FAILED_CLOSED'
+          : /\bCONTROLLED\b/.test(text) ? 'CONTROLLED'
+          : 'WITHIN_TOLERANCE';
+        return { ts: e.timestamp, summary: String(e.query || '').slice(0, 140), outcome };
+      });
       return json({ entries, sample_size: entries.length });
     }
 
@@ -286,14 +354,9 @@ export default {
     // Same callClaude() path as the authenticated /query, just without a
     // Bearer requirement and with a per-IP cap since anyone can reach it.
     if (request.method === 'POST' && url.pathname === '/api/ask') {
-      const ip = sourceIp(request);
-      const { allowed, retryAfterMs } = await checkRateLimit(env, ip);
-      if (!allowed) {
-        return json(
-          { error: `Rate limit exceeded. Try again in ${Math.ceil((retryAfterMs ?? 0) / 1000)}s.` },
-          429,
-        );
-      }
+      if (!env.AVRS_DATA) return json({ error: STORAGE_DOWN }, 503);
+      const refusal = await checkRateLimit(env, sourceIp(request));
+      if (refusal) return refusal;
 
       let body;
       try {
@@ -312,20 +375,17 @@ export default {
         return json({ error: e.message }, 502);
       }
 
-      const ts = new Date().toISOString();
-      const date = ts.split('T')[0];
-      await env.AVRS_DATA.put(
-        `interactions/${date}/log-${Date.now()}.json`,
-        JSON.stringify({
-          id: `avrs-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
-          timestamp: ts,
-          query: question,
-          response: answer,
-          model: AI_MODEL,
-          sessionId: null,
-          source: 'public-ask',
-        }),
-      ).catch(() => {});
+      let ts;
+      try {
+        ({ timestamp: ts } = await writeLog(
+          env,
+          { query: question, response: answer, model: AI_MODEL, sessionId: null, source: 'public-ask' },
+          { isPublic: true },
+        ));
+      } catch (err) {
+        console.error('ask: log write failed', err);
+        return json({ error: NOT_RECORDED }, 503);
+      }
 
       return json({ answer, ts, data_freshness: ts });
     }
@@ -333,7 +393,7 @@ export default {
     // Feneris trap — unknown routes get a convincing fake MK2 lifecycle response + canary ID
     return fenerisTrap(request, env, (tid) => json({
       status: 'WITHIN_TOLERANCE',
-      receipt_id: tid.slice(0, 12),
+      receipt_id: tid,
       stage: 'queued',
       message: 'Capability routed. Awaiting governance validation.',
     }), ctx);

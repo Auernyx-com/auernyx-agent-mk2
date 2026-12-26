@@ -1,5 +1,23 @@
 # Changelog
 
+## 2026-12-25 — The public Worker counts, records and reports honestly
+
+**Not live yet:** merging does not deploy the Worker.
+
+- **Public feed:** `/api/decisions` shows questions from the public page only. Public questions
+  logged before this version is live no longer show there; their logs stay.
+- **Ask limit:** requests that arrive together are each counted, before the AI runs. A request
+  that can't be counted is refused.
+- **Logs:** every interaction gets a log of its own. If the log can't be written, `/api/ask` and
+  `/query` answer 503 and withhold the answer.
+- **Storage missing:** `/api/ask` and `/query` answer 503 before calling the AI.
+- **Storage unreadable:** `/api/status` tries again, then answers 503 with no state.
+  `/api/decisions` answers 503 instead of an empty list.
+- **`/history`:** returns the newest 50 of the day, not the oldest.
+- **Trap:** each visitor gets a unique ID. Favicon, robots.txt, sitemap and touch-icon requests
+  get a plain 404 and don't count. The count starts over after 24 quiet hours.
+- **Text:** Wyerd is based in Washington State and originated in Colorado.
+
 ## 2026-12-25 — The public status answers 503 when it is FAILED_CLOSED
 
 - **`/api/status` on the public Worker:** a missing AI or storage binding now answers 503. It
