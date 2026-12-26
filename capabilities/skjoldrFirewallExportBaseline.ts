@@ -1,6 +1,7 @@
 import type { RouterContext } from "../core/router";
 import { asRefusal, beforeAnyChange } from "../core/governanceRefusal";
 import * as fs from "fs";
+import * as path from "path";
 import { sha256FileHex } from "../core/integrity";
 import { getSkjoldrFirewallStatus, runSkjoldrJsonCommand } from "../core/skjoldrFirewall";
 
@@ -45,8 +46,10 @@ export async function skjoldrFirewallExportBaseline(ctx: RouterContext, _input?:
     const exported = await runSkjoldrJsonCommand(status.resolvedCommand, ["export", ...common], status.timeoutMs);
     if (!exported.ok) throw new Error("Skjoldr export returned ok=false");
 
-    const snapshotPath = extractSnapshotPath(exported);
-    if (!snapshotPath) throw new Error("Skjoldr export JSON did not include a snapshot path");
+    const reportedPath = extractSnapshotPath(exported);
+    if (!reportedPath) throw new Error("Skjoldr export JSON did not include a snapshot path");
+    // Skjoldr runs in this process's folder. Restore reads a relative path from the repo, so give the full path.
+    const snapshotPath = path.resolve(reportedPath);
     if (!fs.existsSync(snapshotPath)) throw new Error(`Skjoldr snapshot path does not exist: ${snapshotPath}`);
 
     const reportedHash = extractHash(exported);
