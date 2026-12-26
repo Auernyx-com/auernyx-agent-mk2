@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import { createCore } from "../../core/server";
 import * as fs from "fs";
 import * as path from "path";
-import { DAEMON_BUSY, DAEMON_CHANGED, DAEMON_UNAUTHORIZED, DAEMON_UNROUTABLE, tryRunViaDaemon } from "../../core/daemonClient";
+import { DAEMON_BUSY, DAEMON_CHANGED, DAEMON_OTHER_REPO, DAEMON_OUTDATED, DAEMON_UNAUTHORIZED, DAEMON_UNROUTABLE, isSameFolder, tryRunViaDaemon } from "../../core/daemonClient";
 import { Approval, createHumanApproval } from "../../core/approvals";
 import { loadConfig } from "../../core/config";
 import { Plan, planForIntent } from "../../core/planner";
@@ -72,9 +72,6 @@ async function tryOpenJudgmentArt(repoRoot: string, channel: vscode.OutputChanne
 
 // The daemon answered the plan, then went away before any step was sent.
 const DAEMON_GONE = "daemon_gone";
-const DAEMON_OTHER_REPO = "daemon_other_repo";
-// Its plan doesn't say which repo it works on, as daemons before 2026-12-24 didn't.
-const DAEMON_OUTDATED = "daemon_outdated";
 const READ_ONLY_DAEMON = "write_disabled: the daemon was started without writes enabled";
 // Nothing ran, so a read-only command may still run here if the person says so.
 const NOTHING_RAN_TITLES: Record<string, string> = {
@@ -140,17 +137,6 @@ function infractionReviewLines(outputs: unknown): string[] | undefined {
         ...open.map((i) => String(i.summary)),
         "To record decisions, send them as input through the daemon API (/plan, then /step)."
     ];
-}
-
-function isSameFolder(a: string, b: string): boolean {
-    const real = (p: string) => {
-        try {
-            return fs.realpathSync(p);
-        } catch {
-            return path.resolve(p);
-        }
-    };
-    return path.relative(real(a), real(b)) === "";
 }
 
 type PlanApproval = Approval & { acknowledgedRollbackPointIds?: string[] };

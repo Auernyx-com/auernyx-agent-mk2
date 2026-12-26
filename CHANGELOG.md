@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-26 — The CLI only uses a daemon for the repo you are in
+
+- **CLI with a daemon for another repo:** nothing runs, read-only commands included. It says which repo the
+  daemon works on and exits with 3 (`daemon_other_repo`). Before, with the same `AUERNYX_SECRET` for both
+  repos, the command ran in the daemon's repo. `--local` runs it without the daemon.
+  A daemon on another machine or in a container is refused too, unless the repo has the same path there.
+- **A daemon too old to say which repo it works on:** refused too (`daemon_outdated`, exit 3). Restart it.
+- **A daemon that changes repo or plan between the check and the run:** nothing runs (`daemon_changed`, exit 3).
+
 ## 2026-12-26 — Paths in the CLI and in scan mean what you typed
 
 - **`scan` with a relative folder:** `.` or `docs` is read from the repo. Before, it was read from the folder

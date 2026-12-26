@@ -16,7 +16,7 @@
  */
 
 import { createCore } from "../../core/server";
-import { DAEMON_BUSY, DAEMON_UNROUTABLE, tryRunViaDaemon } from "../../core/daemonClient";
+import { DAEMON_BUSY, DAEMON_OTHER_REPO, DAEMON_OUTDATED, DAEMON_UNROUTABLE, isSameFolder, tryRunViaDaemon } from "../../core/daemonClient";
 import { createHumanApproval } from "../../core/approvals";
 import { capabilityRequiresApproval, CapabilityName, getCapabilityMeta } from "../../core/policy";
 import { runLifecycle } from "../../core/runLifecycle";
@@ -446,6 +446,26 @@ async function main() {
 
     // Try daemon first (unless explicitly disabled).
     let daemonResp = noDaemon ? null : await tryRunViaDaemon({ repoRoot }, daemonIntent, daemonInput);
+    // It only has a plan so far. A daemon for another repo would run it there.
+    const approved = {
+        planId: (daemonResp?.result as { plan?: { planId?: string } } | undefined)?.plan?.planId,
+        daemonRepoRoot: daemonResp?.daemonRepoRoot
+    };
+    if (daemonResp?.error === "step_approval_required") {
+        if (!approved.daemonRepoRoot) {
+            daemonResp = {
+                ok: false,
+                error: DAEMON_OUTDATED,
+                reason: "The daemon is an older version that doesn't say which repo it works on. Restart it, or use --local. Nothing ran."
+            };
+        } else if (!isSameFolder(approved.daemonRepoRoot, repoRoot)) {
+            daemonResp = {
+                ok: false,
+                error: DAEMON_OTHER_REPO,
+                reason: `The daemon works on ${approved.daemonRepoRoot}, but you are in ${repoRoot}. Nothing ran. Stop that daemon, or start one for this repo. --local runs the command without the daemon.`
+            };
+        }
+    }
     if (daemonResp !== null) {
         if (
             daemonResp !== null &&
@@ -488,7 +508,7 @@ async function main() {
                 ...(daemonRollbackPointIds.length > 0 ? { acknowledgedRollbackPointIds: daemonRollbackPointIds } : {}),
             };
 
-            const retry = await tryRunViaDaemon({ repoRoot, onSlowStep }, daemonIntent, daemonInput, approval);
+            const retry = await tryRunViaDaemon({ repoRoot, onSlowStep, approved }, daemonIntent, daemonInput, approval);
             if (retry === null) {
                 // daemon disappeared before any step was sent; fall through to local
                 daemonResp = null;

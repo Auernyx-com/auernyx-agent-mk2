@@ -88,9 +88,9 @@ Most common intents:
 | `not_connected` | VS Code: `docker` has no module yet, and `skadi` doesn't send the token its worker requires; nothing ran | None: Auernyx has to be changed first |
 | `COMMAND_FAILED` | The command hit an error; it is not a refusal | Read the reason, fix the cause, then retry. If a write had started, check the receipt first |
 | `reported_failure` | VS Code: a step ran but reported a failure | Read the reason shown, then check the receipt |
-| `daemon_other_repo` | VS Code: the daemon was started for another repo; nothing ran | Stop it or start one for this repo |
-| `daemon_outdated` | VS Code: the daemon is an older version that doesn't say which repo it works on; nothing ran | Restart the daemon |
-| `daemon_changed` / `daemon_gone` | VS Code: the daemon changed or stopped while you were approving; nothing ran | Try again |
+| `daemon_other_repo` | The daemon was started for another repo; nothing ran | Stop it or start one for this repo. CLI: `--local` runs the command without the daemon |
+| `daemon_outdated` | The daemon is an older version that doesn't say which repo it works on; nothing ran | Restart the daemon. CLI: or use `--local` |
+| `daemon_changed` / `daemon_gone` (VS Code only) | The daemon changed or stopped while you were approving; nothing ran | Try again |
 | `direct_execution_disabled` | Tried to bypass plan/rails | Use normal intent route (CLI/VS Code) |
 
 ## 5) Provenance / Judgment: how to recover
