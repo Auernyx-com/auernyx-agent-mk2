@@ -127,9 +127,9 @@ Important: `.auernyx/kintsugi/` is a protected path. Governed mutations must ref
 ### 11) Skjoldr firewall suite
 - `skjoldrFirewallStatus` — status/inspection
 - `skjoldrFirewallApplyProfile` — apply a named profile (mutating)
-- `skjoldrFirewallApplyRulesetFile` — apply a ruleset file (mutating). A relative `rulesetPath` is read from the repo root.
+- `skjoldrFirewallApplyRulesetFile` — apply a ruleset file (mutating). A relative `rulesetPath` is read from the repo root. Skjoldr gets a private temporary copy; `rulesetHash` is its SHA-256.
 - `skjoldrFirewallExportBaseline` — export baseline
-- `skjoldrFirewallRestoreBaseline` — restore baseline. A relative `baselineSnapshotPath`, typed or in the config, is read from the repo root; the hash must match.
+- `skjoldrFirewallRestoreBaseline` — restore baseline. A relative `baselineSnapshotPath`, typed or in the config, is read from the repo root; the hash must match. Skjoldr gets a private temporary copy, and the hash is checked on that copy.
 - `skjoldrFirewallAdviseInboundRuleSets` — analyze inbound rules and provide recommendations (read-only)
 
 Where the Skjoldr program is found (`addons.skjoldrFirewall` in the config):

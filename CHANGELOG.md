@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-26 — The firewall file that is checked is the one that is used
+
+- **`skjoldr restore-baseline` and `skjoldr apply-ruleset`:** Skjoldr gets a private temporary copy of the file, made
+  at the start and removed at the end. The hash check, the dry run and the real change all use that copy. Before,
+  a file that changed during the run could reach the firewall unchecked.
+- **The result:** `rulesetPath` and `baselineSnapshotPath` still name your file; Skjoldr's own replies name the copy.
+  `apply-ruleset` also gives `rulesetHash`, the SHA-256 of what was used. If the copy can't be removed, the
+  result (`copyNotRemoved`) or the error says so.
+- **Windows, `.cmd` or `.bat` Skjoldr:** the folder of the rules file may now have a character such as `&` in its
+  name. The temp folder may not: then nothing runs.
+
 ## 2026-12-26 — The Skjoldr program is found from the repo, and a refused name stops before anything runs
 
 - **A relative `command` or `path` in `addons.skjoldrFirewall`:** read from the repo, a bare `.py` or `.ps1`

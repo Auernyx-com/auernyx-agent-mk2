@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import { skjoldrFirewallStatus } from "../capabilities/skjoldrFirewallStatus";
 import { skjoldrFirewallApplyProfile } from "../capabilities/skjoldrFirewallApplyProfile";
@@ -202,6 +203,100 @@ test("skjoldrFirewallExportBaseline: a relative path from Skjoldr comes back as 
   }
 });
 
+// Runs with a temp folder of its own, so what is left behind can be seen.
+async function withTmp<T>(name: string, run: (left: () => string[]) => Promise<T>): Promise<T> {
+  const tmp = path.join(makeTempDir("mk2-skjoldr-tmp-"), name);
+  fs.mkdirSync(tmp);
+  const saved = process.env.TMPDIR;
+  process.env.TMPDIR = tmp;
+  try {
+    return await run(() => fs.readdirSync(tmp).filter((f) => f.startsWith("auernyx-skjoldr-")));
+  } finally {
+    if (saved === undefined) delete process.env.TMPDIR;
+    else process.env.TMPDIR = saved;
+  }
+}
+
+function withRules(prefix: string) {
+  const { repoRoot } = makeSkjoldrRepoRoot(prefix);
+  const file = path.join(repoRoot, "rules.json");
+  fs.writeFileSync(file, "checked");
+  const hash = sha256FileHex(file);
+  return { file, hash, restore: () => skjoldrFirewallRestoreBaseline(ctx(repoRoot), { baselineSnapshotPath: file, baselineSnapshotHash: hash }) as Promise<any>,
+    apply: () => skjoldrFirewallApplyRulesetFile(ctx(repoRoot), { rulesetPath: file }) as Promise<any> };
+}
+
+test("restore and apply: a file that changes during the run does not reach the firewall", async () => {
+  await withTmp("t", async (left) => {
+    try {
+      const a = withRules("mk2-skjoldr-swap-restore-");
+      process.env.FAKE_SKJOLDR_CHANGE_FILE = a.file;
+      const restored = await a.restore();
+      assert.equal(restored.restored.data.read, "checked");
+      assert.equal(restored.baselineSnapshotPath, a.file);
+      assert.equal(restored.baselineSnapshotHash, a.hash);
+
+      const b = withRules("mk2-skjoldr-swap-apply-");
+      process.env.FAKE_SKJOLDR_CHANGE_FILE = b.file;
+      const applied = await b.apply();
+      assert.equal(applied.dryRun.data.read, "checked");
+      assert.equal(applied.applied.data.read, "checked");
+      assert.equal(applied.rulesetPath, b.file);
+      assert.equal(applied.rulesetHash, b.hash);
+      assert.equal(fs.readFileSync(b.file, "utf8"), "changed during status");
+    } finally {
+      delete process.env.FAKE_SKJOLDR_CHANGE_FILE;
+    }
+    assert.deepEqual(left(), []);
+  });
+});
+
+test("restore and apply: the copy is removed after a failure too", async () => {
+  await withTmp("t", async (left) => {
+    const { restore, apply } = withRules("mk2-skjoldr-copy-fail-");
+    try {
+      for (const [verb, run, untouched] of [["restore", restore, false], ["apply", apply, true], ["export", restore, true]] as const) {
+        process.env.FAKE_SKJOLDR_FAIL_VERB = verb;
+        await assert.rejects(run(), (e: any) => /returned ok=false/.test(e.message) && isBeforeAnyChange(e) === untouched);
+        assert.deepEqual(left(), [], verb);
+      }
+    } finally {
+      delete process.env.FAKE_SKJOLDR_FAIL_VERB;
+    }
+  });
+});
+
+test("restore and apply: a copy that can't be removed is reported, and does not change how the run ended", async (t) => {
+  await withTmp("t", async (left) => {
+    const { restore, apply } = withRules("mk2-skjoldr-copy-stuck-");
+    t.mock.method(require("fs"), "rmSync", () => {
+      throw new Error("busy");
+    });
+    const result = await apply();
+    assert.equal(result.ok, true);
+    assert.match(result.copyNotRemoved, /could not be removed: busy/);
+    if (process.platform !== "win32") {
+      const dir = path.join(os.tmpdir(), left()[0]);
+      assert.equal(fs.statSync(dir).mode & 0o777, 0o700);
+      assert.equal(fs.statSync(path.join(dir, "rules.json")).mode & 0o777, 0o600);
+    }
+    process.env.FAKE_SKJOLDR_FAIL_VERB = "export";
+    try {
+      await assert.rejects(restore(), (e: any) => /export returned ok=false.*could not be removed: busy/.test(e.message) && isBeforeAnyChange(e));
+    } finally {
+      delete process.env.FAKE_SKJOLDR_FAIL_VERB;
+    }
+  });
+});
+
+test("restore and apply: nothing runs when the copy can't be made", { skip: process.platform === "win32" }, async () => {
+  await withTmp("t", async () => {
+    const { restore, apply } = withRules("mk2-skjoldr-copy-none-");
+    process.env.TMPDIR = path.join(os.tmpdir(), "missing");
+    for (const run of [restore, apply]) await assert.rejects(run(), (e: any) => e.code === "ENOENT" && isBeforeAnyChange(e));
+  });
+});
+
 test("Windows .cmd: a name cmd.exe would interpret is refused before anything runs", { skip: process.platform === "win32" }, async () => {
   const bin = makeTempDir("mk2-fake-cmd-");
   const log = path.join(bin, "calls");
@@ -226,8 +321,6 @@ test("Windows .cmd: a name cmd.exe would interpret is refused before anything ru
     const profile = (name: string) => (root: string) => skjoldrFirewallApplyProfile(ctx(root), { profile: name });
 
     const refused: Array<[(root: string) => Promise<unknown>, string, string, RegExp]> = [
-      [restore, "a&b", "skjoldr.cmd", /folder name.*"&"/],
-      [apply, "a&b", "skjoldr.cmd", /folder name.*"&"/],
       [profile("a&b"), "plain", "skjoldr.cmd", /profile name.*"&"/],
       [restore, "a&b", "./skjoldr.cmd", /not configured\/resolved.*folder name.*"&"/],
       [(root) => skjoldrFirewallExportBaseline(ctx(root)), "a&b", "./skjoldr.cmd", /not configured\/resolved.*folder name.*"&"/],
@@ -242,8 +335,17 @@ test("Windows .cmd: a name cmd.exe would interpret is refused before anything ru
       assert.equal(calls(), 0, `${folder} ${command}`);
     }
 
+    // The rules file goes through cmd.exe as a copy in the temp folder, so that folder's name counts.
+    for (const run of [restore, apply]) {
+      await withTmp("t&mp", () => assert.rejects(run(repo("plain", "skjoldr.cmd")), (e: Error) => /folder name.*"&"/.test(e.message) && isBeforeAnyChange(e)));
+    }
+    assert.equal(calls(), 0);
+
+    for (const run of [restore, apply]) assert.equal(((await run(repo("a&b", "skjoldr.cmd"))) as any).ok, true);
+    assert.equal(calls(), 3 + 4);
+
     for (const run of [restore, apply, profile("home")]) assert.equal(((await run(repo("plain", "./skjoldr.cmd"))) as any).ok, true);
-    assert.equal(calls(), 3 + 4 + 4);
+    assert.equal(calls(), 3 + 4 + 3 + 4 + 4);
   } finally {
     process.env.PATH = savedPath;
     Object.defineProperty(process, "platform", platform);
