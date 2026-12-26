@@ -1,0 +1,9 @@
+{
+  "governance_record": "2026-12-26-branch-fix-trap-body-limits",
+  "authorization_logic": "Ghostwolf101 authorized via allowlist for branch fix/trap-body-limits: fix: the trap saves the hit first and limits how much it reads (record committed by the author in the PR's first push, tools/open-pr.sh)",
+  "signature": "Ghostwolf101-2026-12-26-fix/trap-body-limits",
+  "authorizedBy": "Ghostwolf101",
+  "authorizedAt": "2026-12-26",
+  "reason": "fix/trap-body-limits: fix: the trap saves the hit first and limits how much it reads",
+  "branch": "fix/trap-body-limits"
+}
