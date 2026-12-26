@@ -3,6 +3,7 @@ import { createState } from "./state";
 import { Ledger } from "./ledger";
 import { createRouter, Router } from "./router";
 import { SignedApprovals, SIGNING_OFF_WARNING } from "./signedApproval";
+import type { KeyLimit } from "./signingRecords";
 import { loadConfig } from "./config";
 import { ApprovalRequiredError, isValidApproval } from "./approvals";
 
@@ -964,13 +965,13 @@ interface TreeHealth {
     leaf: Tolerance;
     detail: {
         root: { judgment_active: boolean };
-        trunk: { locked: boolean; reason?: string; risk_tolerance: unknown; policy_problem?: string };
+        trunk: { locked: boolean; reason?: string; risk_tolerance: unknown; policy_problem?: string; signing_key?: KeyLimit };
         branch: { critical_error_infractions: number | null; infraction_log_problem?: string; decision_log_problem?: string; provenance_log_problem?: string; kintsugi_ok: boolean; modules: ModuleHealthEntry[]; module_registry_problem?: string };
         leaf: { warn_info_infractions: number | null };
     };
 }
 
-async function computeTreeHealth(repoRoot: string): Promise<TreeHealth> {
+async function computeTreeHealth(repoRoot: string, signing: SignedApprovals): Promise<TreeHealth> {
     const judgment = judgmentInForce(repoRoot);
     const lock = readGovernanceLock(repoRoot);
     const openInfractions = getTrulyOpenInfractions(repoRoot); // reviewed ones no longer count
@@ -980,9 +981,11 @@ async function computeTreeHealth(repoRoot: string): Promise<TreeHealth> {
     const provenanceLogProblem = checkProvenanceAudit(repoRoot).problem;
     const kintsugi = await verifyKintsugiIntegrity(repoRoot, { initializePolicy: false });
 
-    // FAILED_CLOSED refuses the same commands as the lock, so the trunk shows both.
+    // FAILED_CLOSED refuses the same commands as the lock, and a key that is too old
+    // refuses every write, so the trunk shows all three.
     const { policy, problem: policyProblem } = readKintsugiPolicy(repoRoot);
-    const closed = lock.locked || isRiskToleranceFailClosed(policy.riskTolerance);
+    const keyLimit = signing.keyLimit(repoRoot);
+    const closed = lock.locked || isRiskToleranceFailClosed(policy.riskTolerance) || keyLimit?.locked;
     const registryProblem = moduleRegistryProblem(repoRoot);
 
     const allowlist = loadAllowlist(repoRoot);
@@ -1004,7 +1007,7 @@ async function computeTreeHealth(repoRoot: string): Promise<TreeHealth> {
         leaf:   (logProblem || warnInfoCount > 0) ? "OUT_OF_TOLERANCE" : "WITHIN_TOLERANCE",
         detail: {
             root:   { judgment_active: judgment !== null },
-            trunk:  { locked: lock.locked, ...(lock.reason ? { reason: lock.reason } : {}), risk_tolerance: policy.riskTolerance ?? null, ...(policyProblem ? { policy_problem: policyProblem.detail } : {}) },
+            trunk:  { locked: lock.locked, ...(lock.reason ? { reason: lock.reason } : {}), risk_tolerance: policy.riskTolerance ?? null, ...(policyProblem ? { policy_problem: policyProblem.detail } : {}), ...(keyLimit ? { signing_key: keyLimit } : {}) },
             branch: { critical_error_infractions: logProblem ? null : criticalErrorCount, ...(logProblem ? { infraction_log_problem: logProblem } : {}), ...(decisionProblem ? { decision_log_problem: decisionProblem } : {}), ...(provenanceLogProblem ? { provenance_log_problem: provenanceLogProblem } : {}), kintsugi_ok: kintsugi.ok, modules: moduleHealth, ...(registryProblem ? { module_registry_problem: registryProblem } : {}) },
             leaf:   { warn_info_infractions: logProblem ? null : warnInfoCount }
         }
@@ -1249,7 +1252,7 @@ function startLockedDaemon(repoRoot: string, instance: { release: () => void }, 
         }
 
         if (req.method === "GET" && (req.url === "/health" || req.url === "/health/detail")) {
-            const health = await computeTreeHealth(repoRoot);
+            const health = await computeTreeHealth(repoRoot, core.signing);
             const ok = health.root === "WITHIN_TOLERANCE"
                     && health.trunk === "WITHIN_TOLERANCE"
                     && health.branch === "WITHIN_TOLERANCE"
@@ -1687,6 +1690,9 @@ function startLockedDaemon(repoRoot: string, instance: { release: () => void }, 
         if (signing.state === "off") console.error(SIGNING_OFF_WARNING);
         // eslint-disable-next-line no-console
         if (signing.state === "broken") console.error(`WARNING: the trusted key can't be used, so high-risk commands are refused: ${signing.problem}`);
+        const keyLimit = core.signing.keyLimit(repoRoot);
+        // eslint-disable-next-line no-console
+        if (keyLimit) console.error(`WARNING: ${keyLimit.message}`);
     });
 
     const cleanup = () => {

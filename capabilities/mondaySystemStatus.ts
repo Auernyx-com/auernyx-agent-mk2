@@ -1,5 +1,5 @@
 // mondaySystemStatus — Monday-voiced full governance state surface
-// Surfaces governance lock, Obsidian's Judgment, and open infraction count in one call.
+// Surfaces governance lock, Obsidian's Judgment, open infraction count and an old signing key in one call.
 // Read-only. The human gets the complete picture of what the system is blocking on and why.
 
 import type { RouterContext } from "../core/router";
@@ -12,6 +12,7 @@ import {
 import { infractionLogProblem } from "../core/feneris";
 import { readGovernanceLock } from "../core/governanceLock";
 import { activeJudgment } from "../core/provenance";
+import { SignedApprovals } from "../core/signedApproval";
 
 export async function mondaySystemStatus(ctx: RouterContext, _input?: unknown): Promise<unknown> {
     const persona = loadMondayPersona(ctx.repoRoot);
@@ -24,9 +25,12 @@ export async function mondaySystemStatus(ctx: RouterContext, _input?: unknown): 
     // A damaged log reads as empty; never report that as "System is clear".
     const logProblem = infractionLogProblem(ctx.repoRoot);
 
+    const keyLimit = (ctx.signing ?? new SignedApprovals()).keyLimit(ctx.repoRoot);
+
     const alerts: string[] = [];
     if (judgment) alerts.push("OBSIDIAN_JUDGMENT");
     if (lock.locked) alerts.push("GOVERNANCE_LOCK");
+    if (keyLimit) alerts.push(keyLimit.locked ? "SIGNING_KEY_EXPIRED" : "SIGNING_KEY_DUE");
     if (logProblem) alerts.push("INFRACTION_LOG_UNREADABLE");
     else if (openInfractions.length > 0) alerts.push(`OPEN_INFRACTIONS(${openInfractions.length})`);
 
@@ -43,6 +47,8 @@ export async function mondaySystemStatus(ctx: RouterContext, _input?: unknown): 
     sections["governance_lock"] = lock.locked
         ? { active: true, reason: lock.reason ?? "(no reason recorded)", human_readable: formatGovernanceLockForHuman(lock, ctx.repoRoot) }
         : { active: false };
+
+    if (keyLimit) sections["signing_key"] = { locked: keyLimit.locked, locked_from: keyLimit.lockedFrom, human_readable: keyLimit.message };
 
     // count is null, not 0: with a damaged log the real number is unknown.
     sections["open_infractions"] = logProblem

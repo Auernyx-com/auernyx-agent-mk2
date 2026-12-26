@@ -630,10 +630,12 @@ A typed name proves nothing: the approver's name is in the config. With signed a
 
 The typed name, APPLY, the lock and Judgment all still count.
 
-**Not finished: don't turn it on yet.** It is off until `/etc/auernyx/approvers` exists. Until then everything works as before; the daemon at its start, and the CLI on such a command, warn that it is off. Still to come: the 30-day limit on a key.
+It is off until `/etc/auernyx/approvers` exists. Until then everything works as before; the daemon at its start, and the CLI on such a command, warn that it is off. Not tried yet with a real key in that folder.
 
 - `/etc/auernyx/approvers` holds exactly one public key and the day it starts: `approver namespaces="auernyx-approval",valid-after="20261226" ssh-ed25519 AAAA...`. It counts for every Mk2 on the PC. It must be a plain file owned by root that nobody else can change, in a folder that is too. If it is there but isn't like that, can't be read, is empty, has a second key, no date, a date that is wrong or in the future, or a line in another form, these commands are refused. No setting or environment variable moves it.
 - Each install accepts the key once, with `signing accept-key --apply`, and again after every change. Until then, and whenever the key or its date differs from the accepted one, these commands are refused.
+- A key lasts 30 days, counted from its date. From day 25 every CLI command, the daemon's start and `mondaySystemStatus` say it must be changed. From day 30, local midnight, every writing command is refused (`REFUSE_SYSTEM_LOCKED`, `signing_key_expired`), Tier 1, `governanceUnlock` and an applied re-seal included. Still working: read-only commands, the previews of `proposeFixes` and `provenanceReseal`, `enter-failed-closed`, and `approvalKeyAccept`, the way out.
+- The date is that of the key accepted here, or the key file's if none was. If they differ, or the key records and ledgers don't agree, the oldest date counts. A missing key file doesn't stop the clock. If the records can't be read at all, writes are refused too (`signing_records_unreadable`). While locked, `/health` answers 503. Limits: setting the PC's clock back, and someone who forges the records and ledgers together while the key file is gone or holds another key.
 - Once a key was accepted, a missing key file doesn't turn signing off: these commands are refused.
 - An earlier key is revoked for good. For that, two of the key records, the Kintsugi ledger and the audit ledger must agree, or whichever of them still name any key.
 - A signed approval that can't be written to the audit ledger is refused, and nothing runs.

@@ -14,8 +14,11 @@ import { keyFingerprint, localMidnight, verifySignature, type TrustedKey } from 
 const KINTSUGI_CODE = "SIGNING_KEY_CHANGE";
 const LEDGER_EVENT = "signing.key.accepted";
 export const SIGNED_EVENT = "approval.signed";
-// Before this day a "scheduled" change is flagged: it is a thief's easiest excuse.
+// From this day the approver is reminded to change the key. Before it a "scheduled"
+// change is flagged: it is a thief's easiest excuse.
 export const SCHEDULED_FROM_DAY = 25;
+// From this day every writing command is refused until another key is accepted.
+export const LOCKED_FROM_DAY = 30;
 
 export const KEY_CHANGE_REASONS = ["scheduled", "lost-key", "breach", "other"] as const;
 export type KeyChangeReason = (typeof KEY_CHANGE_REASONS)[number];
@@ -129,6 +132,17 @@ function ledgerEntries(repoRoot: string, event: string): Array<{ ts: string; dat
 export function readKeyRecords(repoRoot: string): KeyRecords {
     const files = readFiles(repoRoot);
     const twins = readTwins(repoRoot);
+    return { ...agreeOn(files, twins), problem: findProblem(files, twins.flat()) };
+}
+
+// The start days the key in use may have: of the key accepted last, and of whatever any
+// source names beside or after it. More than one means the records don't agree.
+export function keyStartDays(repoRoot: string): string[] {
+    const { known, newest } = agreeOn(readFiles(repoRoot), readTwins(repoRoot));
+    return known.filter((k) => k.seq >= (newest?.seq ?? 0)).map((k) => k.validAfter);
+}
+
+function agreeOn(files: ReturnType<typeof readFiles>, twins: Known[][]): Omit<KeyRecords, "problem"> {
     const recorded = files.flatMap(({ seq, record: r }) => (r ? [{ seq, hash: r.record_hash, key: r.key_change.key, validAfter: r.key_change.validAfter }] : []));
     // One planted record or ledger line must not revoke the approver's good key. So two
     // sources have to agree, unless the others are gone altogether.
@@ -137,7 +151,7 @@ export function readKeyRecords(repoRoot: string): KeyRecords {
     const all = new Map(sources.flatMap((s) => [...s]));
     const inOrder = (entries: Array<[string, Known]>) => entries.map(([, k]) => k).sort((a, b) => a.seq - b.seq);
     const accepted = inOrder([...all].filter(([id]) => sources.filter((s) => s.has(id)).length >= Math.min(2, sources.length)));
-    return { known: inOrder([...all]), accepted, newest: accepted[accepted.length - 1], problem: findProblem(files, twins.flat()) };
+    return { known: inOrder([...all]), accepted, newest: accepted[accepted.length - 1] };
 }
 
 function findProblem(files: ReturnType<typeof readFiles>, twins: Known[]): string | undefined {
@@ -182,6 +196,29 @@ export function makeKeyChange(repoRoot: string, key: TrustedKey): KeyChange {
         lastKintsugiRecord: newestRecordHash(repoRoot) ?? null,
         lastLedgerEntry: newestLedgerHash(repoRoot) ?? null,
     };
+}
+
+export interface KeyLimit {
+    locked: boolean; // false: a reminder
+    lockedFrom: string | null; // YYYY-MM-DD, local midnight; null: not known
+    message: string;
+}
+
+const NEXT_KEY = "Make a new key, put it with its date in the key file, then run: auernyx signing accept-key --why scheduled --apply";
+
+// What the start day of a key means today. undefined: nothing to do yet.
+export function keyLimit(startDay: string, now: number): KeyLimit | undefined {
+    const remindAt = localMidnight(startDay, SCHEDULED_FROM_DAY);
+    const lockAt = localMidnight(startDay, LOCKED_FROM_DAY);
+    if (remindAt === undefined || lockAt === undefined) {
+        return { locked: true, lockedFrom: null, message: `signing_key_expired: the date of the key for signed approvals can't be read (${JSON.stringify(startDay)}), so it counts as too old. ${NEXT_KEY}` };
+    }
+    if (now < remindAt) return undefined;
+    const at = new Date(lockAt);
+    const lockedFrom = [at.getFullYear(), at.getMonth() + 1, at.getDate()].map((n) => String(n).padStart(2, "0")).join("-");
+    return now < lockAt
+        ? { locked: false, lockedFrom, message: `The key for signed approvals must be changed before ${lockedFrom}. From that day on, commands that change something are refused. ${NEXT_KEY}` }
+        : { locked: true, lockedFrom, message: `signing_key_expired: the key for signed approvals is more than ${LOCKED_FROM_DAY - 1} days old, so since ${lockedFrom} commands that change something are refused. ${NEXT_KEY}` };
 }
 
 export type KeyAcceptPlan =

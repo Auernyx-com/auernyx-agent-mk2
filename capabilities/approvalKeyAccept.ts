@@ -5,7 +5,7 @@ import { asRefusal, beforeAnyChange, RouterRefusalError } from "../core/governan
 import { planReseal } from "../core/provenance";
 import type { RouterContext } from "../core/router";
 import { hasBeenSealed } from "../core/sealState";
-import { appendKeyRecord, KEY_CHANGE_REASONS, logKeyRecord, planKeyAccept, type KeyChangeReason, type KeyRecord } from "../core/signingRecords";
+import { appendKeyRecord, KEY_CHANGE_REASONS, keyLimit, logKeyRecord, planKeyAccept, type KeyChangeReason, type KeyRecord } from "../core/signingRecords";
 
 // approvalKeyAccept (2026-12-26, Justin's decisions): accepts the key in
 // /etc/auernyx/approvers for signed approvals here. The first one is the "signing starts
@@ -40,7 +40,9 @@ export async function approvalKeyAccept(ctx: RouterContext, input?: unknown): Pr
     const key = ctx.signed?.key ?? keyFile;
 
     const plan = planKeyAccept(ctx.repoRoot, key, why, ctx.signing.now());
-    const shown = { key: key.fingerprint, validAfter: key.validAfter };
+    // An old key can be accepted, but it is due or locked at once.
+    const limit = keyLimit(key.validAfter, ctx.signing.now());
+    const shown = { key: key.fingerprint, validAfter: key.validAfter, ...(limit ? { keyLimit: limit.message } : {}) };
     if (plan.state === "nothing") return { ok: true, nothingToAccept: true, ...shown, message: "This key is already accepted here." };
     if (plan.state === "refused") return refuse(plan.error, plan.detail, shown);
 

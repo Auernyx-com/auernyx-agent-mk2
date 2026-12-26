@@ -5,7 +5,7 @@ import { RouterRefusalError } from "./governanceRefusal";
 import type { Plan, PlanStep } from "./planner";
 import { getCapabilityMeta, type CapabilityName } from "./policy";
 import { APPROVERS_FILE, checkKeyFile, SSH_KEYGEN, verifySignature, type KeyFile } from "./signingKey";
-import { keyChangeLine, makeKeyChange, readKeyRecords, type KeyChange, type SignedApproval } from "./signingRecords";
+import { keyChangeLine, keyLimit, makeKeyChange, keyStartDays, readKeyRecords, type KeyChange, type KeyLimit, type SignedApproval } from "./signingRecords";
 
 // Signed approvals: a high-risk write or a policy change needs a signature made
 // with the approver's private key. Off until the trusted key file exists. Which key this
@@ -23,6 +23,13 @@ export function needsSignature(capability: CapabilityName, input: unknown): bool
     if ((capability === "provenanceReseal" || capability === "approvalKeyAccept") && !asked.apply) return false; // a preview
     const meta = getCapabilityMeta(capability);
     return !meta.readOnly && meta.tier >= 2;
+}
+
+// Commands that still run when the key is too old: reading, looking at a policy change
+// or a re-seal, closing the system, and accepting a new key.
+export function runsWithOldKey(capability: CapabilityName, input: unknown): boolean {
+    if (getCapabilityMeta(capability).readOnly || capability === "approvalKeyAccept") return true;
+    return (capability === "proposeFixes" || capability === "provenanceReseal") && !needsSignature(capability, input);
 }
 
 export function stepToSign(plan: Plan): PlanStep | undefined {
@@ -109,9 +116,32 @@ export class SignedApprovals {
         }
     }
 
+    // Is the key due for a change, or too old? undefined: neither, or signing never started.
+    // The key accepted here counts, also when the key file is gone or already has the next
+    // one. Of several dates the oldest counts, so one edited record or ledger line wins no
+    // time. Records and ledgers forged together do, while the key file doesn't name that key.
+    keyLimit(repoRoot: string): KeyLimit | undefined {
+        if (process.platform !== "linux") return undefined;
+        const now = this.now();
+        let days: string[];
+        try {
+            const keyFile = this.keyFile();
+            days = [...keyStartDays(repoRoot), ...(keyFile.state === "on" ? [keyFile.validAfter] : [])];
+        } catch (err) {
+            return { locked: true, lockedFrom: null, message: `signing_records_unreadable: the age of the key for signed approvals can't be checked, so commands that change something are refused (${err instanceof Error ? err.message : String(err)}). Fix the permissions on .auernyx and logs, or put the damaged files back from a backup. A new key does not help` };
+        }
+        const limits = days.map((d) => keyLimit(d, now)).filter((l) => l !== undefined);
+        // The one that locks first; a date that can't be read (null) before all others.
+        return limits.sort((a, b) => ((a.lockedFrom ?? "") < (b.lockedFrom ?? "") ? -1 : 1))[0];
+    }
+
     // Accepting a key is signed with that new key, so only the key file counts for it.
     private keyFor(capability: CapabilityName, repoRoot: string): KeyFile {
-        if (capability !== "approvalKeyAccept") return this.status(repoRoot);
+        if (capability !== "approvalKeyAccept") {
+            // Nobody should type a passphrase for a command that is refused anyway.
+            const limit = this.keyLimit(repoRoot);
+            return limit?.locked ? { state: "broken", problem: limit.message } : this.status(repoRoot);
+        }
         const keyFile = this.keyFile();
         return keyFile.state === "off" ? { state: "broken", problem: `there is no ${this.approversFile} (or this is not Linux), so there is no key to accept` } : keyFile;
     }

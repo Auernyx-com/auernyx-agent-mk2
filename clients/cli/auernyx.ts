@@ -22,7 +22,7 @@ import { capabilityRequiresApproval, CapabilityName, getCapabilityMeta } from ".
 import { runLifecycle } from "../../core/runLifecycle";
 import { loadConfig } from "../../core/config";
 import { planForIntent } from "../../core/planner";
-import { needsSignature } from "../../core/signedApproval";
+import { needsSignature, SignedApprovals } from "../../core/signedApproval";
 import { reportedFailure, stillLockedMessage } from "../../core/reportedFailure";
 import { isAuernyxRepo, notAuernyxRepo } from "../../core/sealState";
 import { DISPOSITION_DECISIONS } from "../../core/monday";
@@ -481,6 +481,10 @@ async function main() {
         console.error(notAuernyxRepo(repoRoot));
         process.exit(3);
     }
+
+    const keyLimit = new SignedApprovals().keyLimit(repoRoot);
+    // eslint-disable-next-line no-console
+    if (keyLimit) console.error(`WARNING: ${keyLimit.message}`);
 
     const noDaemon = flags.has("--no-daemon") || flags.has("--local") || process.env.AUERNYX_NO_DAEMON === "1";
 
