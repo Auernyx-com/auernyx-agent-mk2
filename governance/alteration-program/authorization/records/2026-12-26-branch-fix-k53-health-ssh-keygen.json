@@ -1,0 +1,9 @@
+{
+  "governance_record": "2026-12-26-branch-fix-k53-health-ssh-keygen",
+  "authorization_logic": "Ghostwolf101 authorized via allowlist for branch fix/k53-health-ssh-keygen: fix: /health no longer starts ssh-keygen on every request (record committed by the author in the PR's first push, tools/open-pr.sh)",
+  "signature": "Ghostwolf101-2026-12-26-fix/k53-health-ssh-keygen",
+  "authorizedBy": "Ghostwolf101",
+  "authorizedAt": "2026-12-26",
+  "reason": "fix/k53-health-ssh-keygen: fix: /health no longer starts ssh-keygen on every request",
+  "branch": "fix/k53-health-ssh-keygen"
+}
