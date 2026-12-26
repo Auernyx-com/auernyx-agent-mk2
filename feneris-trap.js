@@ -114,12 +114,12 @@ function logEvent(env, ctx, type, ip, tid, extra = {}) {
 
 // Reads the body itself, not a clone: a clone's other half would pile up in memory.
 // `unread` says why reading stopped early. A body that breaks off keeps what arrived.
-async function readBody(request) {
+export async function readBody(request, maxBytes, maxMs) {
   if (!request.body) return { text: '', unread: null };
   const reader = request.body.getReader();
   const decoder = new TextDecoder();
   let timer;
-  const timeUp = new Promise(done => { timer = setTimeout(done, MAX_BODY_MS, 'time up'); });
+  const timeUp = new Promise(done => { timer = setTimeout(done, maxMs, 'time up'); });
   let text = '';
   let size = 0;
   let unread = null;
@@ -131,13 +131,13 @@ async function readBody(request) {
       } else if (part.done) {
         break;
       } else {
-        text += decoder.decode(part.value.subarray(0, MAX_BODY_BYTES - size), { stream: true });
+        text += decoder.decode(part.value.subarray(0, maxBytes - size), { stream: true });
         size += part.value.byteLength;
-        if (size > MAX_BODY_BYTES) unread = 'too large';
+        if (size > maxBytes) unread = 'too large';
       }
     }
   } catch (err) {
-    console.error('feneris-trap: body broke off', err);
+    console.error('body broke off', err);
   } finally {
     clearTimeout(timer);
   }
@@ -157,7 +157,9 @@ async function checkCanary(env, network, request, body) {
   const found = new Map();
   let tooManyIn = null;
   for (const [place, text] of Object.entries(places)) {
-    const plain = text.replace(/%([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+    // An ID can come back with characters written as %5f or, in JSON, as \u005f.
+    const plain = [/%([0-9a-f]{2})/gi, /\\u([0-9a-f]{4})/gi].reduce((decoded, code) =>
+      decoded.replace(code, (_, hex) => String.fromCharCode(parseInt(hex, 16))), text);
     for (const [match] of plain.matchAll(TRAP_ID)) {
       const tid = match.toLowerCase();
       if (found.has(tid)) continue;
@@ -206,7 +208,7 @@ async function recordAndAnswer(request, env, fakeResponse, ctx) {
     await twice(() => env.AVRS_DATA.put(hitKey(network, tid), JSON.stringify({ ip })));
     saved = true;
     [canary, hits] = await Promise.all([
-      readBody(request).then(read => {
+      readBody(request, MAX_BODY_BYTES, MAX_BODY_MS).then(read => {
         body = read;
         return checkCanary(env, network, request, body);
       }),

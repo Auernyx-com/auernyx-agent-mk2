@@ -487,3 +487,96 @@ test("a trap hit is kept and logged even when reading storage fails", () => {
     print({ status, hits: [...b.files.keys()].filter(key => key.startsWith("honeypot/hits/")).length, saved: event && JSON.parse(event[1].value).hit_saved });`);
   assert.deepEqual(result, { status: 503, hits: 1, saved: true });
 });
+
+// Sends a body in pieces, so a test can see how much of it was read.
+const SEND_JSON = `
+async function sendJson(env, url, { start = "", bytes = 0, stall = false }) {
+  let sent = 0, started = false;
+  const body = new ReadableStream({
+    pull(out) {
+      if (!started) { started = true; return out.enqueue(new TextEncoder().encode(start || " ")); }
+      if (sent >= bytes) return stall ? new Promise(() => {}) : out.close();
+      const piece = new Uint8Array(Math.min(16384, bytes - sent)).fill(32);
+      sent += piece.length;
+      out.enqueue(piece);
+    },
+  }, { highWaterMark: 0 });
+  const headers = { "CF-Connecting-IP": "192.0.2.1", Authorization: "Bearer key" };
+  const request = new Request("https://worker.test" + url, { method: "POST", headers, body, duplex: "half" });
+  const res = await worker.fetch(request, env, { waitUntil() {} });
+  return { status: res.status, error: (await res.json()).error, sent };
+}
+const ASK = '{"question":"hi"}', QUERY = '{"query":"hi"}';
+`;
+
+test("a too-large body to the Ask box or /query is refused early, before the AI and the log", () => {
+  const result = run(`${SEND_JSON}
+    const b = bucket();
+    const env = make(b);
+    const big = 1024 * 1024;
+    const answers = [await sendJson(env, "/api/ask", { start: ASK, bytes: big }), await sendJson(env, "/query", { start: QUERY, bytes: big })];
+    print({ answers, aiCalls, logs: logs(b).length });`);
+  const [ask, query] = result.answers;
+  assert.deepEqual([ask.status, query.status], [413, 413]);
+  assert.match(ask.error, /64 KB/);
+  assert.match(query.error, /256 KB/);
+  assert.ok(ask.sent <= 96 * 1024, `ask read ${ask.sent} bytes`);
+  assert.ok(query.sent <= 288 * 1024, `query read ${query.sent} bytes`);
+  assert.deepEqual([result.aiCalls, result.logs], [0, 0]);
+});
+
+test("a body of exactly the limit is still answered", () => {
+  const statuses = run(`${SEND_JSON}
+    const env = make(bucket());
+    print([
+      (await sendJson(env, "/api/ask", { start: ASK, bytes: 64 * 1024 - ASK.length })).status,
+      (await sendJson(env, "/query", { start: QUERY, bytes: 256 * 1024 - QUERY.length })).status,
+    ]);`);
+  assert.deepEqual(statuses, [200, 200]);
+});
+
+test("a body that never ends gets a 408 from the Ask box and /query", () => {
+  const result = run(`${SEND_JSON}
+    const from = performance.now();
+    const late = new Promise(done => setTimeout(done, 9000, [{ status: "still waiting" }]));
+    const both = Promise.all(["/api/ask", "/query"].map(url => sendJson(make(bucket()), url, { start: "{", stall: true })));
+    const answers = await Promise.race([both, late]);
+    print({ statuses: answers.map(a => a.status), ms: performance.now() - from, aiCalls });
+    process.exit(0);`);
+  assert.deepEqual([result.statuses, result.aiCalls], [[408, 408], 0]);
+  assert.ok(result.ms >= 4900, `gave up after ${result.ms} ms`);
+});
+
+test("the Ask box takes text of up to 2,000 characters, and says why it refuses the rest", () => {
+  const result = run(`
+    const env = make(bucket());
+    const answers = [];
+    for (const question of ["a".repeat(2000), "a".repeat(2001), { a: 1 }]) answers.push(await ask(env, "192.0.2.1", question));
+    print({ answers, aiCalls });`);
+  assert.deepEqual(result.answers.map((a: any) => a.status), [200, 400, 400]);
+  assert.match(result.answers[1].body.error, /2000 characters/);
+  assert.match(result.answers[2].body.error, /must be text/);
+  assert.equal(result.aiCalls, 1);
+});
+
+test("JSON that is not an object gets a 400", () => {
+  const statuses = run(`
+    const env = make(bucket());
+    const send = (url, body) => call(env, url, { method: "POST", login: true, body: { toJSON: () => body } });
+    print([(await send("/api/ask", null)).status, (await send("/query", null)).status, (await send("/query", 5)).status]);`);
+  assert.deepEqual(statuses, [400, 400, 400]);
+});
+
+test("a trap ID written with JSON or % codes is still noticed", () => {
+  const statuses = run(`
+    const statuses = [];
+    for (const code of ["\\\\u005f", "\\\\u005F", "%5f", "%5cu005f"]) {
+      const env = make(bucket());
+      const id = (await call(env, "/nope")).body.receipt_id;
+      const body = '{"id":"' + id.replace("_", code) + '"}';
+      const request = new Request("https://worker.test/nope", { method: "POST", body, headers: { "CF-Connecting-IP": "192.0.2.1" } });
+      statuses.push((await worker.fetch(request, env, { waitUntil() {} })).status);
+    }
+    print(statuses);`);
+  assert.deepEqual(statuses, [403, 403, 403, 403]);
+});
