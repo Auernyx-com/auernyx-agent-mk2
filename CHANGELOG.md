@@ -3,6 +3,7 @@
 ## 2026-12-26 — The CLI says why it stopped
 
 - **No reason or identity:** the CLI says which one is missing and which flag to add. Still exit code 4.
+- **`--identity` without `--reason`:** only the reason is asked for. Before, the flag was ignored.
 - **Closed input (CI):** counts as no answer, so exit code 4. Before, it was 0 although nothing ran.
 - **Read-only daemon:** the CLI's switch to running locally is gone (it never fired). The refusal says how
   to allow writes.

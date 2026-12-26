@@ -423,7 +423,7 @@ async function main() {
             const reason = typeof reasonInput === "string" && reasonInput.trim().length > 0 ? reasonInput.trim() : "read-only auto-approved";
 
             const identity = effectiveControlled && identityRequiredForControlled
-                ? (approvalFlags.nonInteractive ? approvalFlags.identity : await promptText(`Approver identity required. Type identity (expected: ${cfg.governance.approverIdentity}): `))
+                ? (approvalFlags.identity || (approvalFlags.nonInteractive ? null : await promptText(`Approver identity required. Type identity (expected: ${cfg.governance.approverIdentity}): `)))
                 : null;
             if (effectiveControlled && identityRequiredForControlled && (!identity || identity.trim().length === 0)) exitNotApproved(cap, "the approver's identity", '--identity "<APPROVER>"');
 
@@ -507,7 +507,7 @@ async function main() {
     const reason = typeof reasonInput === "string" && reasonInput.trim().length > 0 ? reasonInput.trim() : "read-only auto-approved";
 
     const identity = effectiveControlled && identityRequiredForControlled
-        ? (approvalFlags.nonInteractive ? approvalFlags.identity : await promptText(`Approver identity required. Type identity (expected: ${cfg.governance.approverIdentity}): `))
+        ? (approvalFlags.identity || (approvalFlags.nonInteractive ? null : await promptText(`Approver identity required. Type identity (expected: ${cfg.governance.approverIdentity}): `)))
         : null;
     if (effectiveControlled && identityRequiredForControlled && (!identity || identity.trim().length === 0)) exitNotApproved(capability, "the approver's identity", '--identity "<APPROVER>"');
 

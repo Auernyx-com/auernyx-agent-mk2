@@ -63,6 +63,25 @@ for (const via of ["local", "daemon"]) {
   }
 }
 
+for (const via of ["local", "daemon"]) {
+  test(`CLI (${via}): --identity is not asked for again, and a wrong one is still refused`, async () => {
+    const root = makeRepo();
+    const daemon = via === "daemon" ? await startTestDaemon(root, { writeEnabled: true }) : null;
+    const typed = (identity: string) => cli(root, ["baseline", "pre", "--identity", identity, "--apply"], { input: "why\n", port: daemon?.port });
+    try {
+      const wrong = await typed("Someone Else");
+      assert.equal(wrong.code, 3, wrong.err);
+      assert.match(wrong.err, /^REFUSE_NO_AUTHORITY\n/);
+      nothingRan(root);
+      const right = await typed("Test Approver");
+      assert.equal(right.code, 0, right.err);
+      assert.doesNotMatch(right.out, /Type identity/);
+    } finally {
+      daemon?.close();
+    }
+  });
+}
+
 for (const writes of ["1", "0"]) {
   test(`a read-only daemon's refusal is shown and nothing runs locally (CLI writes ${writes})`, async () => {
     const root = makeRepo();
