@@ -3,7 +3,7 @@ import test from "node:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { spawn, spawnSync } from "child_process";
+import { execFileSync, spawn, spawnSync } from "child_process";
 import { governanceUnlock } from "../capabilities/governanceUnlock";
 import { proposeFixes } from "../capabilities/proposeFixes";
 import { provenanceReseal } from "../capabilities/provenanceReseal";
@@ -12,12 +12,12 @@ import { Ledger } from "../core/ledger";
 import { getTrulyOpenInfractions } from "../core/monday";
 import { planForIntent, type Plan } from "../core/planner";
 import { createPolicy, getCapabilityMeta, isKnownCapability } from "../core/policy";
-import { ensureGenesisRecord } from "../core/provenance";
+import { ensureGenesisRecord, verifyProvenance } from "../core/provenance";
 import { createRouter } from "../core/router";
 import { runLifecycle } from "../core/runLifecycle";
 import { APPROVERS_FILE, approvalText, needsSignature, SIGNATURE_NAMESPACE, SignedApprovals, stepToSign } from "../core/signedApproval";
 import { runVsCode } from "./helpers/fakeVsCode";
-import { makeSigning, sign, UID } from "./helpers/signing";
+import { makeSigning, openSecurityKeyFile, sign, sshPart, UID } from "./helpers/signing";
 import { httpPostJson, makeGitRepoRoot, startTestDaemon, type TestDaemon } from "./helpers/testDaemon";
 
 process.env.AUERNYX_WRITE_ENABLED = "1";
@@ -28,6 +28,11 @@ const CAPS = { governanceUnlock, proposeFixes, provenanceReseal };
 const ELEVATE = { apply: true, suggestionId: "enable-riskTolerance-controlled" };
 const SLIP = /^this command needs a signed approval: /;
 const WRONG = ["FENERIS.REFUSAL.WRONG_SIGNATURE"];
+
+const editConfig = (root: string) => {
+  const file = path.join(root, "config", "auernyx.config.json");
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), daemon: { port: 45000 } }));
+};
 
 type Signing = ReturnType<typeof makeSigning>;
 
@@ -195,8 +200,7 @@ for (const apply of ["yes", 1]) {
 
 test("a re-seal needs a signature too, its preview does not", linux, async () => {
   const s = setUp();
-  const file = path.join(s.root, "config", "auernyx.config.json");
-  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), daemon: { port: 45000 } }));
+  editConfig(s.root);
   const preview = await run(s, "reseal provenance", {}, { ...approvalFor(), allowDirty: true });
   assert.equal(preview.ok, true);
   const input = { apply: true, governanceHash: (preview.result as any)[0].output.confirm.governanceHash };
@@ -391,7 +395,7 @@ sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
 `;
 
 // The CLI has no way to name another key file, so a test loads one in before it starts.
-function cli(s: Setup, options: { port?: number; passphrase?: string; terminal?: boolean; words?: string[] } = {}) {
+function cli(s: Setup, options: { port?: number; passphrase?: string; terminal?: boolean; words?: string[]; identity?: string } = {}) {
   const preload = path.join(s.keys.dir, "preload.js");
   fs.writeFileSync(preload, `
     const m = require(${JSON.stringify(path.join(DIST, "core", "signedApproval.js"))});
@@ -399,7 +403,7 @@ function cli(s: Setup, options: { port?: number; passphrase?: string; terminal?:
     m.SignedApprovals = class extends Real { constructor() { super({ approversFile: ${JSON.stringify(s.keys.approversFile)}, trustedUid: ${UID} }); } };
   `);
   const args = [process.execPath, "-r", preload, path.join(DIST, "clients", "cli", "auernyx.js"),
-    ...(options.words ?? ["propose", "apply", ELEVATE.suggestionId]), "--reason", "test \u202e reason", "--identity", APPROVER, "--apply", "--confirm", "APPLY",
+    ...(options.words ?? ["propose", "apply", ELEVATE.suggestionId]), "--reason", "test \u202e reason", ...(options.identity === "" ? [] : ["--identity", options.identity ?? APPROVER]), "--apply", "--confirm", "APPLY",
     ...(options.port ? [] : ["--local"])];
   // DISPLAY: on a desktop ssh-keygen would rather open a window than ask in the terminal.
   const env: NodeJS.ProcessEnv = { ...process.env, DISPLAY: ":99", HOME: s.keys.dir, AUERNYX_WRITE_ENABLED: "1" };
@@ -450,6 +454,67 @@ test("CLI: a high-risk command is signed too", linux, async () => {
   const r = await cli(s, { words: ["governance", "unlock"] });
   assert.equal(r.code, 0, r.out);
   assert.match(r.out, /Command:  governance unlock\r\n  Repo:     .*\r\n  Risk:     HIGH/);
+});
+
+for (const via of ["local", "daemon"]) {
+  test(`CLI (${via}): a re-seal is shown first, then signed with the hash that was shown`, linux, async () => {
+    const s = setUpCli();
+    editConfig(s.root);
+    const daemon = via === "daemon" ? await startTestDaemon(s.root, { writeEnabled: true, signing: asDaemon(s.keys) }) : null;
+    const words = ["provenance", "reseal", "--allow-dirty"];
+    try {
+      const preview = await cli(s, { port: daemon?.port, terminal: false, words });
+      assert.equal(preview.code, 0, preview.out);
+      const hash = /"governanceHash": "([0-9a-f]{64})"/.exec(preview.out)?.[1];
+      assert.ok(hash, preview.out);
+      assert.match(preview.out, new RegExp(`CLI: provenance reseal --hash ${hash} --apply`));
+      assert.equal(verifyProvenance(s.root).ok, false, "a preview seals nothing");
+
+      const old = await cli(s, { port: daemon?.port, words: [...words, "--hash", "0".repeat(64)] });
+      assert.equal(old.code, 6, old.out);
+      assert.match(old.out, /PREVIEW_STALE/);
+      assert.equal(verifyProvenance(s.root).ok, false);
+
+      const r = await cli(s, { port: daemon?.port, words: [...words, "--hash", hash!] });
+      assert.equal(r.code, 0, r.out);
+      assert.match(r.out, new RegExp(`Command:  provenance reseal\\r\\n  Details:  .*${hash}`));
+      assert.equal(verifyProvenance(s.root).ok, true);
+    } finally {
+      daemon?.close();
+    }
+  });
+}
+
+test("CLI: a re-seal always needs a name, also when the edited config has none", linux, async () => {
+  const s = setUpCli();
+  const file = path.join(s.root, "config", "auernyx.config.json");
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), governance: {} }));
+  const words = ["reseal", "provenance", "--allow-dirty", "--hash", "0".repeat(64)];
+  const nameless = await cli(s, { terminal: false, words, identity: "" });
+  assert.equal(nameless.code, 4, nameless.out);
+  assert.match(nameless.out, /provenanceReseal needs the approver's identity/);
+  const preview = await cli(s, { terminal: false, words: words.slice(0, 3), identity: "" });
+  assert.equal(preview.code, 0, preview.out);
+  const hash = /"governanceHash": "([0-9a-f]{64})"/.exec(preview.out)![1];
+  const r = await cli(s, { words: [...words.slice(0, 4), hash] });
+  assert.equal(r.code, 0, r.out);
+  assert.equal(verifyProvenance(s.root).ok, true);
+});
+
+test("CLI: a key without a passphrase is not used, a security key either", linux, async () => {
+  const s = setUpCli();
+  const key = path.join(s.keys.dir, ".config", "auernyx", "approver_key");
+  execFileSync("/usr/bin/ssh-keygen", ["-q", "-p", "-P", PASSPHRASE, "-N", "", "-f", key]);
+  const refused = async () => {
+    const r = await cli(s);
+    assert.equal(r.code, 4, r.out);
+    assert.match(r.out, /approver_key has no passphrase, so it would sign without asking you\. Add one \(ssh-keygen -p -f .*\)\. Nothing ran\./s);
+    assert.doesNotMatch(r.out, /You are signing this/);
+    assert.equal(tolerance(s.root), "WITHIN_TOLERANCE");
+  };
+  await refused();
+  fs.writeFileSync(key, openSecurityKeyFile(), { mode: 0o600 });
+  await refused();
 });
 
 test("CLI: without a terminal, or without a key, it says so and nothing runs", linux, async () => {
@@ -503,9 +568,8 @@ test("CLI: with signing on, an older daemon that knows nothing about it gets no 
 
 test("other key types count as a key line, security keys too", linux, () => {
   const s = makeSigning();
-  const part = (v: string | Buffer) => { const b = Buffer.from(v as string); const n = Buffer.alloc(4); n.writeUInt32BE(b.length); return Buffer.concat([n, b]); };
   const type = "sk-ssh-ed25519@openssh.com";
-  const key = Buffer.concat([part(type), part(Buffer.alloc(32, 7)), part("ssh:")]).toString("base64");
+  const key = Buffer.concat([sshPart(type), sshPart(Buffer.alloc(32, 7)), sshPart("ssh:")]).toString("base64");
   fs.appendFileSync(s.approversFile, `approver namespaces="${SIGNATURE_NAMESPACE}" ${type} ${key} my security key\n`);
   assert.equal(asDaemon(s).keyFile().state, "on");
 });

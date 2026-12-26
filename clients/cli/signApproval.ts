@@ -15,6 +15,22 @@ const keyFile = () => path.join(os.homedir(), ".config", "auernyx", "approver_ke
 const visible = (text: string) =>
     text.replace(/[\p{C}\p{Zl}\p{Zp}]/gu, (c) => `\\u{${c.codePointAt(0)!.toString(16)}}`);
 
+// No agent or helper program may sign or answer for the person. "never": on a
+// desktop ssh-keygen would open a helper window instead of asking here.
+const signingEnv = () => ({
+    ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("SSH_"))),
+    SSH_ASKPASS_REQUIRE: "never",
+});
+
+// A key without a passphrase signs without asking anybody. It is the one that opens
+// with an empty passphrase; security keys are no exception. Any other trouble with
+// the file (255) is left to the signing itself, which says what is wrong.
+function passphraseProblem(): string | undefined {
+    const { status } = spawnSync(SSH_KEYGEN, ["-y", "-P", "", "-f", keyFile()], { env: signingEnv(), stdio: "ignore", timeout: 10_000 });
+    if (status === 0) return `The key ${keyFile()} has no passphrase, so it would sign without asking you. Add one (ssh-keygen -p -f ${keyFile()}).`;
+    return status === null ? `${SSH_KEYGEN} could not check that the key has a passphrase.` : undefined;
+}
+
 function hasTerminal(): boolean {
     try {
         fs.closeSync(fs.openSync("/dev/tty", "r+"));
@@ -52,6 +68,8 @@ export function signApproval<A extends Partial<StepApproval>>(
     if (!isPlanFor(plan, intent, input)) return { problem: "The plan to sign is not for this command." };
     if (!hasTerminal()) return { problem: "This command needs a signed approval, and the passphrase can only be typed in a terminal." };
     if (!fs.existsSync(keyFile())) return { problem: `This command needs a signed approval, but there is no key at ${keyFile()}.` };
+    const noPassphrase = passphraseProblem();
+    if (noPassphrase) return { problem: noPassphrase };
 
     // eslint-disable-next-line no-console
     console.error([
@@ -66,14 +84,8 @@ export function signApproval<A extends Partial<StepApproval>>(
     ].join("\n"));
 
     const text = approvalText({ repoRoot, capability: step.tool.name, planId: plan.planId, stepId: step.id }, approval, signing.number);
-    // No agent or helper program may sign or answer for the person. "never": on a
-    // desktop ssh-keygen would open a helper window instead of asking here.
-    const env = {
-        ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith("SSH_"))),
-        SSH_ASKPASS_REQUIRE: "never",
-    };
     const r = spawnSync(SSH_KEYGEN, ["-q", "-Y", "sign", "-f", keyFile(), "-n", SIGNATURE_NAMESPACE], {
-        input: text, env, encoding: "utf8", stdio: ["pipe", "pipe", "inherit"],
+        input: text, env: signingEnv(), encoding: "utf8", stdio: ["pipe", "pipe", "inherit"],
     });
     if (r.status !== 0 || !r.stdout) return { problem: "The approval was not signed." };
     return { approval: { ...approval, signature: { number: signing.number, value: r.stdout } } };

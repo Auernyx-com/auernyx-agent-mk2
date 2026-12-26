@@ -46,11 +46,16 @@ function cleanUp() {
 // would match nothing. Names relative to the repo leave that folder out.
 const names = files.map((file) => path.relative(repoRoot, file).split(path.sep).join("/"));
 
+// NODE_OPTIONS also reaches the CLIs and daemons that tests start. In quotes, for a
+// checkout folder with a space, and with "/", because a backslash is an escape there.
+const preload = path.join(repoRoot, "tools", "no-approvers-file.cjs").split(path.sep).join("/");
+const nodeOptions = `${process.env.NODE_OPTIONS ?? ""} --require "${preload}"`.trim();
+
 // TMPDIR is read on Linux and macOS, TEMP and TMP on Windows.
 const child = spawn(process.execPath, ["--test", ...flags, ...names], {
   cwd: repoRoot,
   stdio: "inherit",
-  env: { ...process.env, TMPDIR: tempDir, TEMP: tempDir, TMP: tempDir },
+  env: { ...process.env, TMPDIR: tempDir, TEMP: tempDir, TMP: tempDir, NODE_OPTIONS: nodeOptions },
 });
 
 // Pass a stop request on and wait for the tests to end, so the folder still goes.

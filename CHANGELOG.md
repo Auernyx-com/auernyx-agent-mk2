@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-26 — The CLI can re-seal, and refuses to sign with an unprotected key
+
+- **Re-seal from the CLI:** `provenance reseal --apply` shows what changed, `provenance reseal --hash <HASH> --apply`
+  seals it. Before, the CLI could only show it. With signed approvals on, it is signed like any other command. It
+  always asks for the name, and says it is the approver named in the seal.
+- **Passphrase:** the CLI no longer signs with a key that has no passphrase and says how to add one. Security keys too.
+- **Tests:** `npm test` no longer looks at this PC's `/etc/auernyx/approvers`, so it still passes once signed
+  approvals are on. Mk2 itself still has no setting that moves that file.
+- Signed approvals are still not finished: don't turn them on yet.
+
 ## 2026-12-26 — High-risk commands can need a signed approval (off for now)
 
 - **Signed approvals:** once `/etc/auernyx/approvers` exists, every Tier 2 write and every policy change needs a

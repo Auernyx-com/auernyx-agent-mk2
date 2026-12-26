@@ -115,6 +115,7 @@ Quick recovery options:
   - Intended: run `provenanceReseal` (intent text `reseal provenance`, since 2026-11-27):
     1. Preview with input `{}`: it shows why Judgment tripped, what changed in each file (compared with the sealed copy; secrets only as `[redacted]`) and `confirm.governanceHash`. Nothing is written.
     2. Apply with `{ "apply": true, "governanceHash": "<from the preview>" }`, typed APPLY, approved by the approver named in the seal (not the one in the edited config). The audit ledger and every self-test check must pass. If the config changes after the preview it refuses (`PREVIEW_STALE`). If the change isn't committed yet, the lifecycle also needs `allowDirty`.
+    - CLI: `provenance reseal --apply` for the preview, then `provenance reseal --hash <hash> --apply` (`--allow-dirty` for an uncommitted change).
   - It writes `.auernyx/provenance/seals/NNNNNN.json` (chained to the seal before it; `genesis.json` is never rewritten), a sealed copy in `.auernyx/provenance/sealed/`, a Kintsugi record and the receipt. It runs under Judgment, the governance lock and Kintsugi FAILED_CLOSED, but never clears the lock or FAILED_CLOSED (that's `governanceUnlock`).
   - A seal made before 2026-11-27 has no sealed copy, so it can't name its approver (`SEALED_APPROVER_UNKNOWN`): put the config back as sealed, run once with writes enabled (the copy is written then), then make the change again and re-seal.
 
