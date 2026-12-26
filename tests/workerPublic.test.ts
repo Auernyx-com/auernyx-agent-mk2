@@ -610,6 +610,27 @@ test("a trap ID encoded more than once is still noticed, and named in the log", 
   assert.deepEqual(answers, Array(10).fill({ status: 403, named: true, still: false }));
 });
 
+test("a trap ID written with %u, \\x, \\u{} or HTML codes is noticed, and named in the log", () => {
+  const codes = ["%u005f", "\\x5f", "\\u{5f}", "\\u{00005f}", "&#95;", "&#0095;", "&#x5f;", "&#X5F;", "&amp;#95;",
+    "%25u005f", "\\\\x5f", "%5cx5f", "\\%785f", "\\u0026#95;",
+    "%25%75%30%30%35%66", "%26%23%78%35%66%3b", "%\\u0075005f", "&#\\u00785f;", "%\\u0035f"];
+  const answers = run(`${SEND_CODES}
+    print(await sendCodes(${JSON.stringify(codes)}));`);
+  assert.deepEqual(answers, Array(codes.length).fill({ status: 403, named: true, still: false }));
+});
+
+test("ordinary text with codes in it is not a find, and a code for no real character breaks nothing", () => {
+  const texts = ["C:\\users\\xavier\\x86", "100%u &amp; more", "&lt;b&gt; it&#39;s &#128512;", "\\xff \\u{1f600}",
+    "&#99999999999999999999;", "&#x" + "f".repeat(400) + ";", "\\u{ffffffffff}"];
+  const statuses = run(`
+    const statuses = [];
+    for (const text of ${JSON.stringify(texts)}) {
+      statuses.push((await call(make(bucket()), "/nope", { method: "POST", body: { text } })).status);
+    }
+    print(statuses);`);
+  assert.deepEqual(statuses, Array(texts.length).fill(200));
+});
+
 test("text still encoded after the last round counts as a find", () => {
   const answers = run(`${SEND_CODES}
     print(await sendCodes([nested(6), "%"]));`);
