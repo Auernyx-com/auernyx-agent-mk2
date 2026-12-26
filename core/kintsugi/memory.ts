@@ -5,6 +5,7 @@ import { createHash, randomUUID } from "crypto";
 import { REASONS_VERSION, type RefusalReasonCode } from "./reasons";
 import { loadConfig } from "../config";
 import { sleepSync, withFileLock } from "../fileLock";
+import { asRefusal } from "../governanceRefusal";
 import { hasBeenSealed } from "../sealState";
 
 export type FailureType = "logic" | "data" | "execution" | "governance";
@@ -462,7 +463,6 @@ function readRecordProblems(repoRoot: string): { problems: string[]; notes: stri
 // Nothing is deleted or repaired; the chain starts again at this record.
 export function acceptRecordLoss(repoRoot: string, expectedHash: string, reason: string): { accepted: string[] } {
     const base = path.join(repoRoot, LEDGER_RECORDS_DIR);
-    fs.mkdirSync(base, { recursive: true });
     return withRecordsLock(base, () => {
         const { problems, records } = findRecordProblems(repoRoot);
         if (!problems.length || problemsHash(problems) !== expectedHash) {
@@ -626,9 +626,14 @@ export async function snapshotPolicyAndActivate(
 // core/ledger.ts, a timeout is thrown: a Kintsugi record often gates governance
 // behavior, so it must never be dropped with only a warning.
 function withRecordsLock<T>(base: string, fn: () => T): T {
-    return withFileLock(path.join(base, ".ledger.lock"), fn, {
-        timeoutMessage: "kintsugi_ledger_lock_timeout: could not acquire ledger lock",
-    });
+    try {
+        fs.mkdirSync(base, { recursive: true });
+        return withFileLock(path.join(base, ".ledger.lock"), fn, {
+            timeoutMessage: "kintsugi_ledger_lock_timeout: could not acquire ledger lock",
+        });
+    } catch (e) {
+        throw asRefusal(e); // the audit record was not saved
+    }
 }
 
 // The lock above serializes writes correctly (verified directly: traced
@@ -688,7 +693,6 @@ function writeWhole(filePath: string, body: string): void {
 // record goes again.
 export function appendRecord(repoRoot: string, record: KintsugiLedgerRecord, commit?: () => void): KintsugiLedgerRecord {
     const base = path.join(repoRoot, LEDGER_RECORDS_DIR);
-    fs.mkdirSync(base, { recursive: true });
 
     return withRecordsLock(base, () => {
         const tip = readChainTip(base);

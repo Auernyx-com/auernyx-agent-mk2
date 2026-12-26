@@ -321,7 +321,13 @@ export async function tryRunViaDaemon(
         let ledgerProblem: string | undefined;
         let lastCapability = capability;
         if (opts.onSlowStep) slowTimer = setTimeout(opts.onSlowStep, SLOW_STEP_MS);
+        const isWrite = (id: string) =>
+            String(plan?.steps?.find((s: any) => s?.id === id)?.type).toUpperCase() !== "READ_ONLY";
+        const armed = (approval as { apply?: unknown }).apply === true;
         for (const stepId of stepIds) {
+            // Not armed: the read-only steps are the answer. The write would only
+            // answer with an empty preview and hide theirs.
+            if (!armed && doneStepIds.length > 0 && isWrite(stepId)) break;
             sendingStepId = stepId;
             const stepResp = await post("/step", { intent, input, stepId, approval, requestId }, opts.stepTimeoutMs ?? STEP_TIMEOUT_MS);
             const stepJson = stepResp.json as any;
@@ -330,8 +336,6 @@ export async function tryRunViaDaemon(
             lastCapability = typeof stepJson?.capability === "string" ? stepJson.capability : lastCapability;
 
             if (stepResp.status >= 400) {
-                const isWrite = (id: string) =>
-                    String(plan?.steps?.find((s: any) => s?.id === id)?.type).toUpperCase() !== "READ_ONLY";
                 const started: string[] = Array.isArray(stepJson?.hints?.writesStarted) ? stepJson.hints.writesStarted : [];
                 // A crash reply (5xx) can't say how far the step got.
                 const crashed = stepResp.status >= 500 && isWrite(stepId);

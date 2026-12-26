@@ -338,7 +338,7 @@ test("the receipt itself says a failed write had started, and a lost reply point
     const id = requestIdIn(r!.reason!);
     const find = () => findReceiptsByRequestId(receiptsIn(repoRoot), id)[0];
     await waitFor(() => find()?.status !== undefined);
-    assert.equal(find().status, "REFUSED");
+    assert.equal(find().status, "FAILED");
     assert.deepEqual(find().writesStarted, ["step-1"]);
     assert.match(fs.readFileSync(path.join(find().dirPath, "events.ndjson"), "utf8"), /"write\.start"/);
   } finally {

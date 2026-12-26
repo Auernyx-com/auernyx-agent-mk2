@@ -60,7 +60,20 @@ export function beforeAnyChange<E extends Error>(err: E): E {
     return err;
 }
 
-// Same, for a whole block of checks that changes nothing.
+const refusals = new WeakSet<object>();
+
+// Marks a plain error as a refusal: the command stopped on purpose, or the
+// audit record could not be saved. Unmarked errors are reported as COMMAND_FAILED.
+export function asRefusal<E>(err: E): E {
+    if (typeof err === "object" && err !== null) refusals.add(err);
+    return err;
+}
+
+export function isMarkedRefusal(err: unknown): boolean {
+    return typeof err === "object" && err !== null && refusals.has(err);
+}
+
+// Like beforeAnyChange, for a whole block of checks that changes nothing.
 export async function preflight<T>(checks: () => Promise<T>): Promise<T> {
     try {
         return await checks();

@@ -21,6 +21,9 @@ object DecisionCodes {
     const val REFUSE_AUDIT_WEAKENING = "REFUSE_AUDIT_WEAKENING"
     const val REFUSE_AMBIGUOUS_REQUEST = "REFUSE_AMBIGUOUS_REQUEST"
 
+    // Not a refusal: the command hit an error
+    const val COMMAND_FAILED = "COMMAND_FAILED"
+
     val ALL: Set<String> = setOf(
         OK_PREVIEW_ONLY,
         OK_APPLIED,
@@ -33,6 +36,7 @@ object DecisionCodes {
         REFUSE_PROTECTED_PATH,
         REFUSE_CANON_NOT_IGNORED,
         REFUSE_AUDIT_WEAKENING,
-        REFUSE_AMBIGUOUS_REQUEST
+        REFUSE_AMBIGUOUS_REQUEST,
+        COMMAND_FAILED
     )
 }

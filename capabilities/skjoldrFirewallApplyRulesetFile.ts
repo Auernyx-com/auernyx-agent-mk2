@@ -1,5 +1,5 @@
 import type { RouterContext } from "../core/router";
-import { beforeAnyChange, preflight } from "../core/governanceRefusal";
+import { asRefusal, beforeAnyChange, preflight } from "../core/governanceRefusal";
 import * as fs from "fs";
 import { getSkjoldrFirewallStatus, runSkjoldrJsonCommand } from "../core/skjoldrFirewall";
 
@@ -11,7 +11,7 @@ export async function skjoldrFirewallApplyRulesetFile(ctx: RouterContext, input?
     const status = getSkjoldrFirewallStatus(ctx.repoRoot, { allowAutoDetect: false });
     if (!status.enabled) throw beforeAnyChange(new Error("Skjoldr Firewall add-on is disabled."));
     if (!status.available || !status.resolvedCommand) throw beforeAnyChange(new Error("Skjoldr command not configured/resolved."));
-    if (!status.json) throw beforeAnyChange(new Error("Refusing to apply firewall changes without JSON mode."));
+    if (!status.json) throw beforeAnyChange(asRefusal(new Error("Refusing to apply firewall changes without JSON mode.")));
 
     const rulesetPath = String((input as any)?.rulesetPath ?? "").trim();
     if (!rulesetPath) throw beforeAnyChange(new Error("Input.rulesetPath is required"));

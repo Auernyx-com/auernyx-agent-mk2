@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-26 — A crash is not a refusal, and a preview shows the preview
+
+- **New code `COMMAND_FAILED`:** the command hit an error, such as a wrong path. Before, that said
+  `REFUSE_AUDIT_WEAKENING`. `final.json` and the VS Code title say `FAILED` instead of `REFUSED`. The run
+  still stops, with the same reason and exit code. Audit problems, and commands that stop on purpose
+  (such as a scan outside the allowed folders), keep `REFUSE_AUDIT_WEAKENING`.
+- **`search doc` without `--apply`:** runs the read-only preview step and stops before the write. Before, it
+  ran nothing and answered OK with an empty result, also for a wrong path. With no approval at all, it is
+  refused. On `/run`, a single `approval` covers the preview, never the write.
+- **Through the daemon:** the answer is the preview. Before, the write step's empty answer replaced it.
+- **Kotlin verifier:** has the same new code.
+
 ## 2026-12-26 — A typo in the CLI is not a refusal
 
 - **CLI with a daemon running:** a command that doesn't exist says "Unroutable intent" and exits with code 2,

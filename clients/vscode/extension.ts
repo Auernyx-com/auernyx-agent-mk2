@@ -264,6 +264,7 @@ function nextValidStateForRefusal(code: string, reason: string, mayHaveRun: bool
     if (code === "REFUSE_SYSTEM_LOCKED") return "Nothing but memory, self-test, unlock and re-seal runs until this is cleared. Find out why it closed, then run governance unlock with the CLI.";
     if (code === "REFUSE_NOT_ALLOWLISTED") return "This command is not on the list in config/allowlist.json, or that file is missing or damaged. On a sealed repo, turning it on needs a re-seal.";
     if (code === "REFUSE_BY_COMMAND") return "The command itself refused; the reason above says why.";
+    if (code === "COMMAND_FAILED") return "The command hit an error; the reason above says what went wrong.";
     if (code === "REFUSE_WRITE_GATE_MISSING") return "Set AUERNYX_WRITE_ENABLED=1 and use an Apply command/flag.";
     if (code === "REFUSE_CANON_NOT_IGNORED") return "Add .canon/ and var/canon/ to .gitignore, then retry Apply.";
     if (code === "PRECONDITIONS_NOT_MET") return "Ensure git is available and working tree is clean (or explicitly allow dirty for apply).";
@@ -279,7 +280,7 @@ async function showRefused(
 ): Promise<void> {
     const { code, reason } = refusalSummary(refusal);
     // "Refused" would read as "nothing happened".
-    const title = mayHaveRun ? "CHECK THE RECEIPT" : "REFUSED";
+    const title = mayHaveRun ? "CHECK THE RECEIPT" : code === "COMMAND_FAILED" ? "FAILED" : "REFUSED";
     channel.appendLine(title);
     channel.appendLine(`Reason: ${reason}`);
     channel.appendLine(`Next valid state: ${nextValidStateForRefusal(code, reason, mayHaveRun)}`);
