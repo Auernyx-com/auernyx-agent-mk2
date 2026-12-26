@@ -16,6 +16,7 @@ import {
   sealRecordPath,
   verifyProvenance,
 } from "../core/provenance";
+import { GovernanceRefusalError, isBeforeAnyChange, RouterRefusalError } from "../core/governanceRefusal";
 import { provenanceReseal } from "../capabilities/provenanceReseal";
 import { governanceUnlock } from "../capabilities/governanceUnlock";
 import { governanceSelfTest } from "../capabilities/governanceSelfTest";
@@ -75,6 +76,9 @@ function sealedRepo(): string {
   assert.equal(verifyProvenance(repoRoot).ok, true);
   return repoRoot;
 }
+
+const wrongApprover = (err: unknown) =>
+  err instanceof RouterRefusalError && err.code === "REFUSE_NO_AUTHORITY" && err.message.startsWith("SEALED_APPROVER_MISMATCH: ") && isBeforeAnyChange(err);
 
 type LedgerEvent = { event: string; data: any };
 
@@ -275,9 +279,7 @@ test("someone who puts their own name in the config can't approve their own re-s
   const repoRoot = sealedRepo();
   editConfig(repoRoot, (c) => (c.governance.approverIdentity = "Mallory"));
   const events: LedgerEvent[] = [];
-  const r = await apply(repoRoot, { identity: "Mallory", events });
-  assert.equal(r.ok, false);
-  assert.equal(r.error, "SEALED_APPROVER_MISMATCH");
+  await assert.rejects(() => apply(repoRoot, { identity: "Mallory", events }), wrongApprover);
   assert.deepEqual(sealFiles(repoRoot), []);
   assert.equal(verifyProvenance(repoRoot).ok, false);
   assert.ok(events.some((e) => e.event === "provenance.reseal.refused" && e.data.reason === "SEALED_APPROVER_MISMATCH"));
@@ -291,7 +293,7 @@ test("handover: the old approver signs off on a new approver; after that only th
   assert.equal(readSeal(repoRoot, 1).approver_identity, "New Approver");
 
   editConfig(repoRoot, (c) => (c.daemon.port = 43121));
-  assert.equal((await apply(repoRoot, { identity: APPROVER })).error, "SEALED_APPROVER_MISMATCH");
+  await assert.rejects(() => apply(repoRoot, { identity: APPROVER }), wrongApprover);
   const r2 = await apply(repoRoot, { identity: "New Approver" });
   assert.equal(r2.ok, true, JSON.stringify(r2));
   assert.equal(r2.resealed.seq, 2);
@@ -300,9 +302,7 @@ test("handover: the old approver signs off on a new approver; after that only th
 test("a missing identity is refused", async () => {
   const repoRoot = sealedRepo();
   editConfig(repoRoot, (c) => (c.daemon.port = 43118));
-  const r = await apply(repoRoot, { identity: null });
-  assert.equal(r.ok, false);
-  assert.equal(r.error, "SEALED_APPROVER_MISMATCH");
+  await assert.rejects(() => apply(repoRoot, { identity: null }), wrongApprover);
   assert.deepEqual(sealFiles(repoRoot), []);
 });
 
@@ -313,9 +313,8 @@ test("a broken audit ledger blocks the re-seal", async () => {
   editConfig(repoRoot, (c) => (c.daemon.port = 43118));
   fs.mkdirSync(path.join(repoRoot, "logs"), { recursive: true });
   fs.writeFileSync(path.join(repoRoot, "logs", "ledger.ndjson"), "not json\n");
-  const r = await apply(repoRoot);
-  assert.equal(r.ok, false);
-  assert.equal(r.error, "AUDIT_INVARIANT_VIOLATION");
+  await assert.rejects(() => apply(repoRoot), (err: unknown) =>
+    err instanceof GovernanceRefusalError && err.refusal.refusalReason === "AUDIT_INVARIANT_VIOLATION" && isBeforeAnyChange(err));
   assert.deepEqual(sealFiles(repoRoot), []);
 });
 
@@ -487,7 +486,7 @@ test("a damage re-seal checks the approver against the surviving sealed copy, no
   const repoRoot = sealedRepo();
   fs.rmSync(genesisPath(repoRoot));
   editConfig(repoRoot, (c) => (c.governance.approverIdentity = "Mallory"));
-  assert.equal((await apply(repoRoot, { identity: "Mallory" })).error, "SEALED_APPROVER_MISMATCH");
+  await assert.rejects(() => apply(repoRoot, { identity: "Mallory" }), wrongApprover);
   const r = await apply(repoRoot, { identity: APPROVER });
   assert.equal(r.ok, true, JSON.stringify(r));
 });

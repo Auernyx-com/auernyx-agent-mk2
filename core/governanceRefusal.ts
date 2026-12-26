@@ -38,7 +38,7 @@ export class GovernanceRefusalError extends Error {
 // What a refusal is recorded as in the Feneris infraction log (refusalInfraction.ts).
 export type RefusalRule = "WRONG_IDENTITY" | "NOT_ALLOWLISTED" | "PROTECTED_PATH" | "AUDIT_INVARIANT";
 
-// A gate in the router said no. It carries its own code, so nobody has to guess
+// A gate in the router, or the re-seal's own approver check, said no. It carries its own code, so nobody has to guess
 // it from the text. rule is set only when the refusal is also an infraction.
 export class RouterRefusalError extends Error {
     constructor(
@@ -58,6 +58,20 @@ const untouched = new WeakSet<object>();
 export function beforeAnyChange<E extends Error>(err: E): E {
     untouched.add(err);
     return err;
+}
+
+// The audit ledger doesn't verify, so a way out of a lock or Judgment stays shut.
+export function brokenLedgerRefusal(system: string, requestedAction: string, warnings: string[]): GovernanceRefusalError {
+    const whatWouldBeRequired = "Ledger integrity must validate (hash chain)";
+    return beforeAnyChange(new GovernanceRefusalError({
+        system,
+        requestedAction,
+        refusalReason: "AUDIT_INVARIANT_VIOLATION",
+        policyRefs: [],
+        riskLevel: "HIGH",
+        whatWouldBeRequired,
+        notes: [whatWouldBeRequired, ...warnings].join("; "),
+    }));
 }
 
 const refusals = new WeakSet<object>();

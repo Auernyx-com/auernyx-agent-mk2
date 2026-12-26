@@ -1,3 +1,4 @@
+import { asRefusal } from "./governanceRefusal";
 import * as fs from "fs";
 import * as path from "path";
 import { sha256Hex, stableStringify } from "./crypto";
@@ -177,7 +178,13 @@ export function createLedgerIfMissing(repoRoot: string): void {
 }
 
 // For the ways out. A lost ledger is recorded as lost first; from then on the new
-// one is checked like any other.
+// one is checked like any other. Not saved (another process holds the ledger, a full
+// disk) is not a broken record, so it stops here, before the check that says so. Not
+// marked beforeAnyChange: the governance lock can already be on.
 export function recordLostLedger(ctx: { repoRoot: string; sessionId: string; ledger?: { append(sessionId: string, event: string, data?: unknown): unknown } }): void {
-    if (auditLedgerLost(ctx.repoRoot)) (ctx.ledger ?? new Ledger(ctx.repoRoot)).append(ctx.sessionId, "ledger.loss_reviewed");
+    if (!auditLedgerLost(ctx.repoRoot)) return;
+    const entry = (ctx.ledger ?? new Ledger(ctx.repoRoot)).append(ctx.sessionId, "ledger.loss_reviewed") as { persisted?: boolean } | undefined;
+    if (entry?.persisted === false) {
+        throw asRefusal(new Error("audit_ledger_not_saved: the audit ledger is missing and a new one could not be started. Check disk space and permissions on logs/, then try again"));
+    }
 }

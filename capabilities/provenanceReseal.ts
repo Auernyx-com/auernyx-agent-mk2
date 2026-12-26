@@ -1,6 +1,7 @@
 import type { RouterContext } from "../core/router";
 import { approvalIdentity } from "../core/approvals";
 import { sha256Hex, stableStringify } from "../core/crypto";
+import { beforeAnyChange, brokenLedgerRefusal, RouterRefusalError } from "../core/governanceRefusal";
 import { verifyLedgerIntegrity } from "../core/integrity";
 import { recordLostLedger } from "../core/ledger";
 import { runSelfTestChecks } from "../core/selfTestChecks";
@@ -71,8 +72,13 @@ export async function provenanceReseal(ctx: RouterContext, input?: unknown): Pro
         approverSource: plan.approver.source,
     };
 
-    const refuse = (error: string, whatWouldBeRequired: string, extra: Record<string, unknown> = {}) => {
+    const logRefused = (error: string, extra: Record<string, unknown> = {}) =>
         ctx.ledger?.append(ctx.sessionId, "provenance.reseal.refused", { reason: error, failure: plan.failure.code, ...extra });
+
+    // For what the caller can put right from the answer. A wrong approver and a
+    // broken audit ledger are thrown instead, so they count as refusals.
+    const refuse = (error: string, whatWouldBeRequired: string, extra: Record<string, unknown> = {}) => {
+        logRefused(error, extra);
         return { ok: false, error, whatWouldBeRequired, ...summary, ...extra };
     };
 
@@ -128,22 +134,21 @@ export async function provenanceReseal(ctx: RouterContext, input?: unknown): Pro
 
     const provided = approvalIdentity(ctx.approval);
     if (!provided || provided !== plan.approver.identity) {
-        return refuse(
-            "SEALED_APPROVER_MISMATCH",
-            `The approval's identity must be the approver named in the seal (${plan.approver.source}), not the one in the edited config. ` +
-                "A new approver takes over only after the current one approves the re-seal"
-        );
+        logRefused("SEALED_APPROVER_MISMATCH");
+        // As in the router: a forgotten identity is a slip, a wrong one is an infraction.
+        throw beforeAnyChange(new RouterRefusalError(
+            `SEALED_APPROVER_MISMATCH: The approval's identity must be the approver named in the seal (${plan.approver.source}), not the one in the edited config. ` +
+                "A new approver takes over only after the current one approves the re-seal",
+            "REFUSE_NO_AUTHORITY",
+            provided?.trim() ? "WRONG_IDENTITY" : undefined
+        ));
     }
 
     recordLostLedger(ctx);
     const integrity = verifyLedgerIntegrity(ctx.repoRoot, { maxEntries: Infinity });
     if (!integrity.ok) {
-        const reason = "AUDIT_INVARIANT_VIOLATION";
-        return refuse(
-            reason,
-            "Ledger integrity must validate (hash chain)",
-            { warnings: integrity.warnings }
-        );
+        logRefused("AUDIT_INVARIANT_VIOLATION", { warnings: integrity.warnings });
+        throw brokenLedgerRefusal("provenance:obsidian", "Re-seal the governance config", integrity.warnings);
     }
 
     // Lost Kintsugi records don't stop the repair of a damaged seal: only

@@ -2,6 +2,7 @@ import type { RouterContext } from "../core/router";
 import { verifyLedgerIntegrity } from "../core/integrity";
 import { recordLostLedger } from "../core/ledger";
 import { appendInfraction, checkKintsugiPolicy } from "../core/feneris";
+import { brokenLedgerRefusal } from "../core/governanceRefusal";
 import { readGovernanceLock, tripGovernanceLock, writeGovernanceLock } from "../core/governanceLock";
 import { runSelfTestChecks } from "../core/selfTestChecks";
 import { acceptRecordLoss, isRiskToleranceFailClosed, lastRecordedPolicy, policyHash, readKintsugiPolicy, recordHumanApprovedPolicyChange, verifyKintsugiIntegrity } from "../core/kintsugi/memory";
@@ -53,17 +54,11 @@ export async function governanceUnlock(ctx: RouterContext, input?: unknown): Pro
 
     const integrity = verifyLedgerIntegrity(ctx.repoRoot, { maxEntries: Infinity });
     if (!integrity.ok) {
-        const reason = "AUDIT_INVARIANT_VIOLATION";
         ctx.ledger?.append(ctx.sessionId, "governance.unlock.refused", {
-            reason,
+            reason: "AUDIT_INVARIANT_VIOLATION",
             warnings: integrity.warnings,
         });
-        return {
-            ok: false,
-            error: reason,
-            whatWouldBeRequired: "Ledger integrity must validate (hash chain)",
-            warnings: integrity.warnings,
-        };
+        throw brokenLedgerRefusal("governance:unlock", "Clear the governance lock", integrity.warnings);
     }
 
     // Lost or damaged Kintsugi records never come back without a backup, so the

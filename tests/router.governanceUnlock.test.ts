@@ -6,7 +6,8 @@ import * as path from "path";
 import { createRouter } from "../core/router";
 import { ensureGenesisRecord } from "../core/provenance";
 import { createPolicy } from "../core/policy";
-import { writeGovernanceLock } from "../core/governanceLock";
+import { readGovernanceLock, writeGovernanceLock } from "../core/governanceLock";
+import { GovernanceRefusalError } from "../core/governanceRefusal";
 import { governanceUnlock } from "../capabilities/governanceUnlock";
 
 // Regression coverage for a real deadlock found in a 2026-09-05 top-down
@@ -40,6 +41,8 @@ function makeTempRepoRoot(): string {
   assert.equal(ensureGenesisRecord(dir, { writeEnabled: true }).created, true);
   return dir;
 }
+
+const brokenLedger = (err: unknown) => err instanceof GovernanceRefusalError && err.refusal.refusalReason === "AUDIT_INVARIANT_VIOLATION";
 
 const approval = {
   approvedBy: "human" as const,
@@ -106,13 +109,8 @@ test("governanceUnlock is still blocked while locked if ledger integrity fails",
     execution: { planId: "p1", stepId: "s1" }
   };
 
-  const result = (await router.run("governanceUnlock" as any, ctx as any, undefined, approval)) as {
-    ok: boolean;
-    error?: string;
-  };
-
-  assert.equal(result.ok, false);
-  assert.equal(result.error, "AUDIT_INVARIANT_VIOLATION");
+  await assert.rejects(() => router.run("governanceUnlock" as any, ctx as any, undefined, approval), brokenLedger);
+  assert.equal(readGovernanceLock(repoRoot).locked, true);
 });
 
 // A long ledger is checked from its first entry, so a busy install can unlock and
@@ -137,8 +135,8 @@ for (const damaged of ["", "damaged near the start", "first entries cut off"]) {
 
     const router = createRouter(createPolicy(repoRoot), { governanceUnlock } as any);
     const ctx = { repoRoot, sessionId: "test-session", execution: { planId: "p1", stepId: "s1" } };
-    const result = (await router.run("governanceUnlock" as any, ctx as any, undefined, approval)) as { ok: boolean; error?: string };
-    assert.equal(result.ok, !damaged);
-    assert.equal(result.error, damaged ? "AUDIT_INVARIANT_VIOLATION" : undefined);
+    const unlock = () => router.run("governanceUnlock" as any, ctx as any, undefined, approval);
+    if (damaged) await assert.rejects(unlock, brokenLedger);
+    else assert.equal(((await unlock()) as { ok: boolean }).ok, true);
   });
 }

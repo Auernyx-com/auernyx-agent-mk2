@@ -176,7 +176,7 @@ for (const via of ["daemon", "local"] as const) {
   });
 
   test(`${via}: a step that ran but reported a failure is not shown as a success`, async () => {
-    // Unlock refuses, in its own output, while the audit ledger is damaged.
+    // The audit ledger is damaged: memory reports it in its own output, unlock refuses.
     const makeLockedRepo = async () => {
       const root = makeRepo();
       await vscode(root, null); // seals the repo; a bad ledger with no seal trips Judgment
@@ -200,10 +200,19 @@ for (const via of ["daemon", "local"] as const) {
 
     const root = await makeLockedRepo();
     const r = await unlock(root, "APPLY");
-    const outputs = ran(root).map((x) => JSON.parse(fs.readFileSync(path.join(x.dir, "outputs.json"), "utf8")).outputs[0]?.output);
-    assert.equal(outputs[0]?.ok, false, JSON.stringify([outputs, r.dialogs]));
-    assert.deepEqual([r.titles, r.infos], [["CHECK THE RECEIPT"], []]);
-    assert.ok(r.dialogs[0].includes(outputs[0].error));
+    assert.deepEqual([r.titles, r.infos], [["REFUSED"], []]);
+    assert.match(r.dialogs[0], /AUDIT_INVARIANT_VIOLATION[^]*Next valid state: Put logs\/ledger\.ndjson back from a backup/);
+
+    // Lost Kintsugi records are in unlock's own output, with how to accept them.
+    const lost = await makeLockedRepo();
+    fs.rmSync(path.join(lost, "logs", "ledger.ndjson"));
+    fs.mkdirSync(path.join(lost, ".auernyx", "kintsugi", "ledger", "records"), { recursive: true });
+    fs.writeFileSync(path.join(lost, ".auernyx", "kintsugi", "ledger", "records", "x.json"), "{oops");
+    const l = await unlock(lost, "APPLY");
+    const outputs = ran(lost).map((x) => JSON.parse(fs.readFileSync(path.join(x.dir, "outputs.json"), "utf8")).outputs[0]?.output);
+    assert.equal(outputs[0]?.error, "KINTSUGI_RECORDS_LOST", JSON.stringify([outputs, l.dialogs]));
+    assert.deepEqual([l.titles, l.infos], [["CHECK THE RECEIPT"], []]);
+    assert.ok(l.dialogs[0].includes(outputs[0].error));
   });
 
   test(`${via}: an infraction review shows its list and says no decisions were recorded`, async () => {
