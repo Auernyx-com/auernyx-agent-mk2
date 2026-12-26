@@ -1,0 +1,9 @@
+{
+  "governance_record": "2026-12-26-branch-fix-cli-typo-and-tier-table",
+  "authorization_logic": "Ghostwolf101 authorized via allowlist for branch fix/cli-typo-and-tier-table: fix: a typo in the CLI is not a refusal (record committed by the author in the PR's first push, tools/open-pr.sh)",
+  "signature": "Ghostwolf101-2026-12-26-fix/cli-typo-and-tier-table",
+  "authorizedBy": "Ghostwolf101",
+  "authorizedAt": "2026-12-26",
+  "reason": "fix/cli-typo-and-tier-table: fix: a typo in the CLI is not a refusal",
+  "branch": "fix/cli-typo-and-tier-table"
+}

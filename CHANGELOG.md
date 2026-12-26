@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-26 — A typo in the CLI is not a refusal
+
+- **CLI with a daemon running:** a command that doesn't exist says "Unroutable intent" and exits with code 2,
+  as it does without a daemon. Before, it printed `REFUSE_AMBIGUOUS_REQUEST` and exited with 3. Nothing ran
+  either way.
+- **`AUERNYX_AGENT_MK2_SUMMARY.md`:** the capability tier examples match `core/policy.ts`, and it says four
+  capabilities run while locked, not three.
+
 ## 2026-12-26 — The browser page and the self-test say what happened
 
 - **Browser page (`/ui`):** it says that it only previews changes, and shows "Preview only: ... did not run"

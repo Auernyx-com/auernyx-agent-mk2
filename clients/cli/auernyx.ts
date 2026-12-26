@@ -16,7 +16,7 @@
  */
 
 import { createCore } from "../../core/server";
-import { DAEMON_BUSY, tryRunViaDaemon } from "../../core/daemonClient";
+import { DAEMON_BUSY, DAEMON_UNROUTABLE, tryRunViaDaemon } from "../../core/daemonClient";
 import { createHumanApproval } from "../../core/approvals";
 import { capabilityRequiresApproval, CapabilityName, getCapabilityMeta } from "../../core/policy";
 import { runLifecycle } from "../../core/runLifecycle";
@@ -370,6 +370,12 @@ async function confirmTypedApply(command: string, confirmFlag: "APPLY" | undefin
     process.exit(4);
 }
 
+function exitUnroutable(intent: string): never {
+    // eslint-disable-next-line no-console
+    console.error(`Unroutable intent: ${intent}\nStart with the command itself, for example: auernyx governance self-test`);
+    process.exit(2);
+}
+
 function onSlowStep(): void {
     // eslint-disable-next-line no-console
     console.error("Daemon is still working. Stopping this command won't stop the run.");
@@ -461,6 +467,7 @@ async function main() {
             // eslint-disable-next-line no-console
             if (daemonResp.ledgerProblem) console.error(daemonResp.ledgerProblem);
             if (!daemonResp.ok) {
+                if (daemonResp.reason === DAEMON_UNROUTABLE) exitUnroutable(daemonIntent);
                 // eslint-disable-next-line no-console
                 console.error(daemonResp.error ?? "daemon error");
                 if (daemonResp.reason) {
@@ -489,11 +496,7 @@ async function main() {
 
     const core = createCore(repoRoot);
     const capability = core.router.route({ raw: daemonIntent });
-    if (!capability) {
-        // eslint-disable-next-line no-console
-        console.error(`Unroutable intent: ${daemonIntent}\nStart with the command itself, for example: auernyx governance self-test`);
-        process.exit(2);
-    }
+    if (!capability) exitUnroutable(daemonIntent);
 
     const localInput = daemonInput;
 

@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import { createCore } from "../../core/server";
 import * as fs from "fs";
 import * as path from "path";
-import { DAEMON_BUSY, DAEMON_CHANGED, DAEMON_UNAUTHORIZED, tryRunViaDaemon } from "../../core/daemonClient";
+import { DAEMON_BUSY, DAEMON_CHANGED, DAEMON_UNAUTHORIZED, DAEMON_UNROUTABLE, tryRunViaDaemon } from "../../core/daemonClient";
 import { Approval, createHumanApproval } from "../../core/approvals";
 import { loadConfig } from "../../core/config";
 import { Plan, planForIntent } from "../../core/planner";
@@ -75,8 +75,6 @@ const DAEMON_GONE = "daemon_gone";
 const DAEMON_OTHER_REPO = "daemon_other_repo";
 // Its plan doesn't say which repo it works on, as daemons before 2026-12-24 didn't.
 const DAEMON_OUTDATED = "daemon_outdated";
-// The daemon's own router found no command in the words (core/runLifecycle.ts).
-const DAEMON_UNROUTABLE = "unroutable_intent:unroutable_intent";
 const READ_ONLY_DAEMON = "write_disabled: the daemon was started without writes enabled";
 // Nothing ran, so a read-only command may still run here if the person says so.
 const NOTHING_RAN_TITLES: Record<string, string> = {
