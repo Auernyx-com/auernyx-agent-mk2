@@ -1,5 +1,240 @@
 {
   "stagingBranch": "staging/platform-canary",
-  "generatedAt": "2026-01-08T10:41:33.328Z",
-  "branches": []
+  "generatedAt": "2026-12-26T10:59:24.926Z",
+  "branches": [
+    {
+      "name": "autosave/fix/damaged-infraction-log-not-clear",
+      "requires": [
+        "install",
+        "build",
+        "test",
+        "baseline"
+      ]
+    },
+    {
+      "name": "autosave/main",
+      "requires": [
+        "install",
+        "build",
+        "test",
+        "baseline"
+      ]
+    },
+    {
+      "name": "ci/registry-update",
+      "requires": [
+        "install",
+        "build",
+        "test",
+        "baseline"
+      ]
+    },
+    {
+      "name": "dependabot/npm_and_yarn/webpack-cli-7.3.3",
+      "requires": [
+        "install",
+        "build",
+        "test",
+        "baseline"
+      ]
+    },
+    {
+      "name": "fix/audit-records",
+      "requires": [
+        "install",
+        "build",
+        "test",
+        "baseline"
+      ]
+    },
+    {
+      "name": "fix/code-scanning-findings",
+      "requires": [
+        "install",
+        "build",
+        "test",
+        "baseline"
+      ]
+    },
+    {
+      "name": "fix/daemon-caller-and-settings",
+      "requires": [
+        "install",
+        "build",
+        "test",
+        "baseline"
+      ]
+    },
+    {
+      "name": "fix/daemon-timeout-double-run",
+      "requires": [
+        "install",
+        "build",
+        "test",
+        "baseline"
+      ]
+    },
+    {
+      "name": "fix/damaged-infraction-log-not-clear",
+      "requires": [
+        "install",
+        "build",
+        "test",
+        "baseline"
+      ]
+    },
+    {
+      "name": "fix/failures-read-as-ok",
+      "requires": [
+        "install",
+        "build",
+        "test",
+        "baseline"
+      ]
+    },
+    {
+      "name": "fix/judgment-live-check-daemon-secret",
+      "requires": [
+        "install",
+        "build",
+        "test",
+        "baseline"
+      ]
+    },
+    {
+      "name": "fix/mandatory-receipts",
+      "requires": [
+        "install",
+        "build",
+        "test",
+        "baseline"
+      ]
+    },
+    {
+      "name": "fix/pr-gate-exact-commit",
+      "requires": [
+        "install",
+        "build",
+        "test",
+        "baseline"
+      ]
+    },
+    {
+      "name": "fix/pr-gate-gaps",
+      "requires": [
+        "install",
+        "build",
+        "test",
+        "baseline"
+      ]
+    },
+    {
+      "name": "fix/public-worker-group-h",
+      "requires": [
+        "install",
+        "build",
+        "test",
+        "baseline"
+      ]
+    },
+    {
+      "name": "fix/public-worker-limits",
+      "requires": [
+        "install",
+        "build",
+        "test",
+        "baseline"
+      ]
+    },
+    {
+      "name": "fix/safety-state-fail-closed",
+      "requires": [
+        "install",
+        "build",
+        "test",
+        "baseline"
+      ]
+    },
+    {
+      "name": "fix/smoke-topdown-identity-and-daemon",
+      "requires": [
+        "install",
+        "build",
+        "test",
+        "baseline"
+      ]
+    },
+    {
+      "name": "fix/status-503-when-failed-closed",
+      "requires": [
+        "install",
+        "build",
+        "test",
+        "baseline"
+      ]
+    },
+    {
+      "name": "fix/test-scripts-unhealthy-daemon",
+      "requires": [
+        "install",
+        "build",
+        "test",
+        "baseline"
+      ]
+    },
+    {
+      "name": "fix/text-and-paths",
+      "requires": [
+        "install",
+        "build",
+        "test",
+        "baseline"
+      ]
+    },
+    {
+      "name": "fix/trap-body-limits",
+      "requires": [
+        "install",
+        "build",
+        "test",
+        "baseline"
+      ]
+    },
+    {
+      "name": "fix/vscode-daemon-approval",
+      "requires": [
+        "install",
+        "build",
+        "test",
+        "baseline"
+      ]
+    },
+    {
+      "name": "fix/vscode-review-notes",
+      "requires": [
+        "install",
+        "build",
+        "test",
+        "baseline"
+      ]
+    },
+    {
+      "name": "main",
+      "requires": [
+        "install",
+        "build",
+        "test",
+        "baseline"
+      ]
+    },
+    {
+      "name": "worker-preview",
+      "requires": [
+        "install",
+        "build",
+        "test",
+        "baseline"
+      ]
+    }
+  ]
 }
