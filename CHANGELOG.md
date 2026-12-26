@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-25 — The public status answers 503 when it is FAILED_CLOSED
+
+- **`/api/status` on the public Worker:** a missing AI or storage binding now answers 503. It
+  answered 200 before, so a check that only reads the code saw a failure as OK. The body is the
+  same, and a healthy Worker still answers 200.
+- **Order:** the avrs.wyerd.org page must be live with its own fix first; the old page ignores a 503.
+- **Not live yet:** merging does not deploy the Worker.
+
 ## 2026-12-25 — Main needs the owner's approval, and the gate checks who pushed
 
 **What changes for you:** every PR to main now needs the code owner's approval, and the
