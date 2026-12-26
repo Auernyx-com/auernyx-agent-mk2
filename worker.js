@@ -1,4 +1,4 @@
-import { fenerisTrap, networkOf, twice } from './feneris-trap.js';
+import { fenerisTrap, networkOf, readBody, twice } from './feneris-trap.js';
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -207,6 +207,29 @@ async function callClaude(env, userMessage, conversationHistory = []) {
   return text;
 }
 
+const MAX_ASK_BYTES = 64 * 1024;
+const MAX_QUERY_BYTES = 256 * 1024; // carries the chat history
+const MAX_JSON_MS = 5000; // longer than the trap's: people on slow phones ask too
+const MAX_QUESTION_CHARS = 2000;
+
+// The JSON object in the body, or the refusal to send.
+async function readJson(request, maxBytes) {
+  const { text, unread } = await readBody(request, maxBytes, MAX_JSON_MS);
+  if (unread === 'too large') {
+    return { refusal: json({ error: `Request is too large. The limit is ${maxBytes / 1024} KB.` }, 413) };
+  }
+  if (unread) {
+    return { refusal: json({ error: 'Request is too slow. It did not arrive in time.' }, 408) };
+  }
+  try {
+    const body = JSON.parse(text);
+    if (body !== null && typeof body === 'object') return { body };
+  } catch {
+    // answered below
+  }
+  return { refusal: json({ error: 'Invalid JSON body' }, 400) };
+}
+
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
@@ -237,12 +260,8 @@ export default {
     // POST /query — main AVRS assistant
     if (request.method === 'POST' && url.pathname === '/query') {
       if (!authenticate(request, env)) return json({ error: 'Unauthorized' }, 401);
-      let body;
-      try {
-        body = await request.json();
-      } catch {
-        return json({ error: 'Invalid JSON body' }, 400);
-      }
+      const { body, refusal } = await readJson(request, MAX_QUERY_BYTES);
+      if (refusal) return refusal;
 
       const { query, sessionId, history } = body;
       if (!query) return json({ error: 'query is required' }, 400);
@@ -352,18 +371,18 @@ export default {
     // Bearer requirement and with a per-IP cap since anyone can reach it.
     if (request.method === 'POST' && url.pathname === '/api/ask') {
       if (!env.AVRS_DATA) return json({ error: STORAGE_DOWN }, 503);
-      const refusal = await checkRateLimit(env, sourceIp(request));
-      if (refusal) return refusal;
+      const limited = await checkRateLimit(env, sourceIp(request));
+      if (limited) return limited;
 
-      let body;
-      try {
-        body = await request.json();
-      } catch {
-        return json({ error: 'Invalid JSON body' }, 400);
-      }
+      const { body, refusal } = await readJson(request, MAX_ASK_BYTES);
+      if (refusal) return refusal;
 
       const question = body.question;
       if (!question) return json({ error: 'question is required' }, 400);
+      if (typeof question !== 'string') return json({ error: 'question must be text' }, 400);
+      if (question.length > MAX_QUESTION_CHARS) {
+        return json({ error: `Question is too long. The limit is ${MAX_QUESTION_CHARS} characters.` }, 400);
+      }
 
       let answer;
       try {

@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-26 — The Ask box and /query limit what they read
+
+**Not live yet:** merging does not deploy the Worker.
+
+- **Body size:** `/api/ask` reads at most 64 KB and `/query` at most 256 KB. More gets a 413.
+- **Time:** a body that hasn't arrived in 5 seconds gets a 408.
+- **Question:** `/api/ask` takes text of up to 2,000 characters. Anything else gets a 400 that says why.
+- **Trap IDs:** noticed when characters are written as JSON codes (`\u005f`) too.
+
 ## 2026-12-25 — The trap saves the hit first and limits how much it reads
 
 **Not live yet:** merging does not deploy the Worker.
