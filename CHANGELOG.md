@@ -1,5 +1,19 @@
 # Changelog
 
+## 2026-12-25 — The public Worker's limits count connections, and the trap keeps every hit
+
+**Not live yet:** merging does not deploy the Worker.
+
+- **Ask limit and trap count:** IPv6 visitors are counted by their /64 network. IPv4 is unchanged,
+  and the trap's event log keeps the exact address.
+- **Trap hits:** each hit is saved as a file of its own before the answer is sent, so hits that
+  arrive together all count. The count now covers the last 24 hours, so a visitor with two hits
+  a day no longer reaches the third-hit message. Counts and IDs from before this version is
+  live no longer count; their files stay.
+- **Trap IDs:** noticed in the address and headers too, not only the body. The event log says where
+  the ID was; header values are never logged.
+- **Storage missing or failing:** `/history` and the trap answer 503.
+
 ## 2026-12-25 — The public Worker counts, records and reports honestly
 
 **Not live yet:** merging does not deploy the Worker.

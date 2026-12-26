@@ -2,14 +2,16 @@
  * Feneris Trap — deception layer for Avars CF Workers.
  *
  * Unknown routes get a convincing fake response with an embedded canary trap ID.
- * Hit state and event log live in R2 (AVRS_DATA). Two-tier escalation under the
+ * Hits and the event log live in R2 (AVRS_DATA). Two-tier escalation under the
  * Feneris persona. No external dependencies — requires only env.AVRS_DATA (R2).
  *
- * Writes are handed to ctx.waitUntil(): an un-awaited promise can be cancelled
- * once the response is returned, which silently dropped every hit and log.
+ * Every hit is a file of its own, named by its trap ID and written before the
+ * answer, so hits that arrive together can't overwrite each other. A hit that
+ * can't be recorded is answered with a 503. All of it is handed to
+ * ctx.waitUntil(), so it finishes even when the visitor hangs up early.
  *
  * Ordinary misses (favicon, robots.txt and the like) get a plain 404 and are
- * never counted. The hit count starts over after 24 quiet hours.
+ * never counted. The hit count covers the last 24 hours.
  *
  * Silent phase (hits 1–2): fake 200, canary ID in body.
  * Tier 1 (hit 3):          mask drops — Knight's Tale / Daniel 5:27.
@@ -17,7 +19,9 @@
  */
 
 const ESCALATION_THRESHOLD = 3;
-const COUNT_EXPIRES_MS = 24 * 60 * 60 * 1000;
+const COUNT_WINDOW_MS = 24 * 60 * 60 * 1000;
+const TRAP_ID = /rcpt_[0-9a-f]{32}/gi;
+const MAX_IDS_CHECKED = 20; // each one costs a storage read
 // What browsers and search engines ask for on their own.
 const ORDINARY_MISS = /^\/(favicon\.(ico|png|svg)|robots\.txt|sitemap\.xml|apple-touch-icon[\w-]*\.png)$/;
 const ESCALATION_MESSAGE_FIRST =
@@ -25,10 +29,37 @@ const ESCALATION_MESSAGE_FIRST =
 const ESCALATION_MESSAGE_CONTINUED =
   "you reached into the dark. something woke up. you're marked.";
 
-// Unique per visit and shown in full, so a canary that comes back names one visitor.
-function trapId() {
-  return `rcpt_${crypto.randomUUID().replaceAll('-', '')}`;
+// One retry, so a brief storage hiccup is not reported as a failure.
+export async function twice(action) {
+  try {
+    return await action();
+  } catch {
+    return action();
+  }
 }
+
+// Who to count: the address itself for IPv4, the /64 for IPv6, because one
+// connection usually has a whole /64 of addresses.
+export function networkOf(ip) {
+  const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/i.exec(ip);
+  if (mapped) return mapped[1];
+  if (!ip.includes(':')) return ip;
+  const [left, right] = ip.toLowerCase().split('::').map(part => (part ? part.split(':') : []));
+  const groups = right
+    ? [...left, ...Array(Math.max(0, 8 - left.length - right.length)).fill('0'), ...right]
+    : left;
+  return `${groups.slice(0, 4).map(group => group.replace(/^0+(?=.)/, '')).join(':')}::`;
+}
+
+// Unique per visit and shown in full, so a canary that comes back names one visitor.
+// Starts with the time in hex, which tells where its hit is filed.
+function trapId(now) {
+  return `rcpt_${now.toString(16).padStart(12, '0')}${crypto.randomUUID().replaceAll('-', '').slice(12)}`;
+}
+
+const timeOf = tid => parseInt(tid.slice(5, 17), 16);
+const dayFolder = (network, time) => `honeypot/hits/${network}/${new Date(time).toISOString().split('T')[0]}/`;
+const hitKey = (network, tid) => dayFolder(network, timeOf(tid)) + tid;
 
 function isOrdinaryMiss(request) {
   return ['GET', 'HEAD'].includes(request.method) && ORDINARY_MISS.test(new URL(request.url).pathname);
@@ -42,23 +73,29 @@ function sourceIp(request) {
   );
 }
 
-async function getState(env, ip) {
-  try {
-    const obj = await env.AVRS_DATA.get(`honeypot/state/${ip}.json`);
-    if (obj) return JSON.parse(await obj.text());
-  } catch {}
-  return { count: 0, traps: [] };
-}
-
 function keepAlive(ctx, promise) {
   if (ctx?.waitUntil) ctx.waitUntil(promise);
 }
 
-function saveState(env, ctx, ip, state) {
-  keepAlive(ctx, env.AVRS_DATA.put(
-    `honeypot/state/${ip}.json`,
-    JSON.stringify(state),
-  ).catch(err => console.error('feneris-trap: state write failed', err)));
+// One day's hits since `since`. Names sort by time, so older hits are skipped, not
+// read. Reading stops once there are enough to escalate; `more` says it stopped early.
+async function countDay(env, prefix, since) {
+  const startAfter = `${prefix}rcpt_${since.toString(16).padStart(12, '0')}`;
+  let count = 0;
+  let cursor;
+  do {
+    const page = await twice(() => env.AVRS_DATA.list({ prefix, startAfter, cursor }));
+    count += page.objects.filter(obj => timeOf(obj.key.slice(prefix.length)) >= since).length;
+    cursor = page.truncated ? page.cursor : undefined;
+  } while (cursor && count <= ESCALATION_THRESHOLD);
+  return { count, more: Boolean(cursor) };
+}
+
+// Hits in the last 24 hours, which always touch two days.
+async function countHits(env, network, now) {
+  const since = now - COUNT_WINDOW_MS;
+  const days = await Promise.all([since, now].map(time => countDay(env, dayFolder(network, time), since)));
+  return { count: days[0].count + days[1].count, more: days.some(day => day.more) };
 }
 
 function logEvent(env, ctx, type, ip, tid, extra = {}) {
@@ -70,11 +107,33 @@ function logEvent(env, ctx, type, ip, tid, extra = {}) {
   ).catch(err => console.error('feneris-trap: event write failed', err)));
 }
 
-function checkCanary(state, bodyText) {
-  for (const tid of (state.traps ?? [])) {
-    if (bodyText.includes(tid)) return tid;
+// Looks for an ID this network was given, in the address, the headers and the body.
+// Nobody sends this many IDs by accident, so more than the limit counts as a find
+// too: otherwise made-up IDs could hide a real one.
+async function checkCanary(env, network, request, bodyText) {
+  const places = {
+    address: request.url,
+    headers: [...request.headers.values()].join('\n'),
+    body: bodyText,
+  };
+  const found = new Map();
+  let tooManyIn = null;
+  for (const [place, text] of Object.entries(places)) {
+    const plain = text.replace(/%([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+    for (const [match] of plain.matchAll(TRAP_ID)) {
+      const tid = match.toLowerCase();
+      if (found.has(tid)) continue;
+      if (found.size >= MAX_IDS_CHECKED) {
+        tooManyIn ??= place;
+        break;
+      }
+      found.set(tid, place);
+    }
   }
-  return null;
+  const hits = await Promise.all([...found].map(async ([tid, place]) =>
+    (await twice(() => env.AVRS_DATA.head(hitKey(network, tid)))) ? { tid, place } : null));
+  const hit = hits.find(Boolean) ?? null;
+  return tooManyIn ? { tid: null, place: tooManyIn, ...hit, tooMany: true } : hit;
 }
 
 /**
@@ -89,26 +148,50 @@ function checkCanary(state, bodyText) {
  */
 export async function fenerisTrap(request, env, fakeResponse, ctx) {
   if (isOrdinaryMiss(request)) return new Response('Not found', { status: 404 });
+  const answer = recordAndAnswer(request, env, fakeResponse, ctx);
+  keepAlive(ctx, answer.catch(() => {}));
+  return answer;
+}
 
+async function recordAndAnswer(request, env, fakeResponse, ctx) {
   const ip       = sourceIp(request);
+  const network  = networkOf(ip);
   const bodyText = await request.clone().text().catch(() => '');
-  const state    = await getState(env, ip);
+  const now      = Date.now();
+  const tid      = trapId(now);
 
-  const canaryHit   = checkCanary(state, bodyText);
-  const now         = Date.now();
-  const recent      = now - state.lastHit <= COUNT_EXPIRES_MS; // false when there is no lastHit
-  state.count       = (recent ? state.count ?? 0 : 0) + 1;
-  state.lastHit     = now;
-  const hitNumber   = state.count;
-  const tid         = trapId();
-  state.traps       = [...(state.traps ?? []), tid].slice(-20);
+  let canary, hits;
+  let saved = false;
+  try {
+    if (!env.AVRS_DATA) throw new Error('the AVRS_DATA binding is missing');
+    // The hit goes first: whatever fails after it, the hit still counts.
+    await twice(() => env.AVRS_DATA.put(hitKey(network, tid), JSON.stringify({ ip })));
+    saved = true;
+    [canary, hits] = await Promise.all([
+      checkCanary(env, network, request, bodyText),
+      countHits(env, network, now),
+    ]);
+  } catch (err) {
+    console.error('feneris-trap: hit could not be recorded or counted', err);
+    if (env.AVRS_DATA) logEvent(env, ctx, 'HONEYPOT_TRAP', ip, tid, { hit_number: null, hit_saved: saved });
+    return new Response(
+      JSON.stringify({ error: 'Service unavailable. Try again later.' }),
+      { status: 503, headers: { 'Content-Type': 'application/json' } },
+    );
+  }
 
-  const forceEscalate = canaryHit !== null;
+  const hitNumber     = hits.count;
+  const hitInfo       = { hit_number: hitNumber, ...(hits.more ? { hit_number_is_minimum: true } : {}) };
+  const forceEscalate = canary !== null;
 
-  if (canaryHit) {
-    logEvent(env, ctx, 'HONEYPOT_FOLLOW', ip, canaryHit, {
+  if (canary) {
+    // Says where the ID was, but never copies header values: they can hold passwords.
+    logEvent(env, ctx, 'HONEYPOT_FOLLOW', ip, canary.tid, {
+      found_in: canary.place,
+      ...(canary.tooMany ? { too_many_ids: true } : {}),
+      ...(canary.place === 'address' ? { follow_address: request.url.slice(0, 512) } : {}),
       follow_payload: bodyText.slice(0, 512),
-      hit_number: hitNumber,
+      ...hitInfo,
     });
   }
 
@@ -120,14 +203,14 @@ export async function fenerisTrap(request, env, fakeResponse, ctx) {
     const msg      = firstHit ? ESCALATION_MESSAGE_FIRST : ESCALATION_MESSAGE_CONTINUED;
     const tier     = firstHit ? 1 : 2;
 
-    logEvent(env, ctx, 'HONEYPOT_ESCALATION', ip, tid, { tier, hit_number: hitNumber, message: msg });
+    logEvent(env, ctx, 'HONEYPOT_ESCALATION', ip, tid, { tier, ...hitInfo, message: msg });
 
     response = new Response(
       JSON.stringify({ error: msg }),
       { status: 403, headers: { 'Content-Type': 'application/json' } },
     );
   } else {
-    logEvent(env, ctx, 'HONEYPOT_TRAP', ip, tid, { hit_number: hitNumber });
+    logEvent(env, ctx, 'HONEYPOT_TRAP', ip, tid, hitInfo);
 
     response = fakeResponse
       ? fakeResponse(tid)
@@ -137,6 +220,5 @@ export async function fenerisTrap(request, env, fakeResponse, ctx) {
         );
   }
 
-  saveState(env, ctx, ip, state);
   return response;
 }
