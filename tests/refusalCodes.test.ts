@@ -187,6 +187,14 @@ for (const [name, text] of [["damaged", "{oops"], ["empty", '{"allowedCapabiliti
   });
 }
 
+test("a review command that is not on the allowlist opens no infraction about itself", async (t) => {
+  withWrites(t);
+  const root = makeRepo();
+  const { result } = await run(root, { intent: "infraction review" });
+  assert.equal(result.refusal!.code, "REFUSE_NOT_ALLOWLISTED");
+  assert.deepEqual(rules(root), []);
+});
+
 for (const via of ["local", "daemon"]) {
   test(`CLI (${via}): infraction review records a decision, only with the right approver and a known decision`, async () => {
     const root = makeRepo([...CAPS, "mondayInfractionReview"]);
@@ -203,12 +211,14 @@ for (const via of ["local", "daemon"]) {
       assert.equal(await cli("infraction", "review", "--id", id, ...me), 1);
       assert.equal(await cli("infraction", "review", "--id", id, "--decision", "fine", ...me), 1);
       assert.equal(await cli("infraction", "review", "--id", id, "--decision", "closed", "--identity", "Someone Else"), 3);
+      assert.equal(await cli("infraction", "review", "--id", "no-such-id", "--decision", "closed", ...me), 6);
       assert.equal(getTrulyOpenInfractions(root).some((i) => i.infraction_id === id), true);
 
       for (const open of getTrulyOpenInfractions(root)) {
         assert.equal(await cli("infraction", "review", "--id", open.infraction_id, "--decision", "false_positive", ...me), 0);
       }
       assert.deepEqual(getTrulyOpenInfractions(root), []);
+      assert.equal(await cli("infraction", "review", "--id", id, "--decision", "closed", ...me), 6);
       assert.equal(readDispositions(root)[0].rationale, "typed it wrong");
     } finally {
       daemon?.close();

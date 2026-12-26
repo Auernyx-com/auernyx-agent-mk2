@@ -54,7 +54,9 @@ export async function mondayInfractionReview(ctx: RouterContext, input?: unknown
     const decisionProblem = dispositionLogProblem(ctx.repoRoot);
 
     if (openInfractions.length === 0) {
+        const sent = (input as MondayInfractionReviewInput | undefined)?.dispositions?.length ?? 0;
         return {
+            ...(sent > 0 ? { ok: false, error: "Nothing was recorded: no infraction is open." } : {}),
             monday: persona.member,
             status: "no_open_infractions",
             message: "No open infractions. System is clear.",
@@ -136,7 +138,10 @@ export async function mondayInfractionReview(ctx: RouterContext, input?: unknown
         alreadyDispositioned.add(d.infraction_id);
     }
 
+    // Every decision sent must be saved, or the answer is a failure.
+    const notSaved = [...invalid, ...skipped.map((id) => `${id}: already reviewed`)];
     return {
+        ...(notSaved.length > 0 ? { ok: false, error: `Not recorded: ${notSaved.join("; ")}` } : {}),
         monday: persona.member,
         status: "dispositions_written",
         dispositions_written: written.length,

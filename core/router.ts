@@ -98,7 +98,8 @@ export function createRouter(policy: Policy, capabilities: Record<CapabilityName
         if (!policy.isAllowed(capability)) {
             // An empty, missing or damaged allowlist blocks everything, the review of
             // infractions too. That is one fault, and a Feneris scan has a rule for it.
-            const listed = loadAllowlist(ctx.repoRoot).allowedCapabilities.length > 0;
+            // Trying to review infractions never opens another one.
+            const listed = capability !== "mondayInfractionReview" && loadAllowlist(ctx.repoRoot).allowedCapabilities.length > 0;
             throw new RouterRefusalError(`Policy blocked capability: ${capability}`, "REFUSE_NOT_ALLOWLISTED", listed ? "NOT_ALLOWLISTED" : undefined);
         }
 

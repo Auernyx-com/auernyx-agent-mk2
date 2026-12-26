@@ -11,7 +11,7 @@
   of the same command adds no second one while the first is open. With writes off, nothing is saved.
   Re-seal and unlock report a wrong approver or a broken record in their own answer: no infraction.
 - **CLI:** `infraction review --id <ID> --decision <decision> --reason <text> --apply` records a decision.
-  Before, only the daemon API could.
+  Before, only the daemon API could. A decision that wasn't saved now answers `ok: false` (exit code 6).
 - **VS Code:** advice for the new codes, and the "Run Scan" button shows during Obsidian's Judgment.
 - **Kotlin verifier:** has the same five codes.
 
