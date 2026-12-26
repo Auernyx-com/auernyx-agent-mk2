@@ -1,6 +1,7 @@
 import * as fs from "fs";
 import * as path from "path";
 import { randomUUID } from "crypto";
+import { asRefusal } from "../governanceRefusal";
 import { getApproverIdentity, getLastLedgerRecord, makeMfr, makeSnapshotHash, recordFailure } from "./memory";
 
 const KINTSUGI_DIR = path.join(".auernyx", "kintsugi");
@@ -130,7 +131,7 @@ export async function recordKnownGoodSnapshot(
         head = await getLastLedgerRecord(repoRoot);
         ledgerHeadHash = String((head as any)?.record_hash ?? "");
         if (!ledgerHeadHash) {
-            throw new Error("Cannot mark Known Good: ledger head hash unavailable");
+            throw asRefusal(new Error("Cannot mark Known Good: ledger head hash unavailable"));
         }
     }
 

@@ -1,4 +1,5 @@
 import type { RouterContext } from "../core/router";
+import { asRefusal } from "../core/governanceRefusal";
 import { getSkjoldrFirewallStatus, runSkjoldrJsonCommand } from "../core/skjoldrFirewall";
 
 export interface SkjoldrAdviseInboundRuleSetsInput {
@@ -81,7 +82,7 @@ export async function skjoldrFirewallAdviseInboundRuleSets(
         throw new Error("Skjoldr command not configured/resolved.");
     }
     if (!status.json) {
-        throw new Error("Refusing to analyze firewall rules without JSON mode.");
+        throw asRefusal(new Error("Refusing to analyze firewall rules without JSON mode."));
     }
     
     const common = ["--json", "--timeout", String(status.timeoutMs)];

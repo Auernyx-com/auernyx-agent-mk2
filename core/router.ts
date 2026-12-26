@@ -5,7 +5,7 @@ import { capabilityRequiresApproval, CapabilityName, getCapabilityMeta, loadAllo
 import { Approval, ApprovalRequiredError, approvalIdentity, isValidApproval, isValidStepApproval, StepApproval } from "./approvals";
 import { loadConfig } from "./config";
 import { readGovernanceLock } from "./governanceLock";
-import { RouterRefusalError } from "./governanceRefusal";
+import { asRefusal, RouterRefusalError } from "./governanceRefusal";
 import { judgmentInForce } from "./provenance";
 import { isRiskToleranceFailClosed, readKintsugiPolicy } from "./kintsugi/memory";
 import type { PlanStep } from "./planner";
@@ -92,7 +92,7 @@ export function createRouter(policy: Policy, capabilities: Record<CapabilityName
     async function runInternal(capability: CapabilityName, ctx: RouterContext, input?: unknown, approval?: Approval): Promise<unknown> {
         // Block any direct execution that isn't explicitly marked as plan-based.
         if (!ctx.execution) {
-            throw new Error("direct_execution_disabled");
+            throw asRefusal(new Error("direct_execution_disabled"));
         }
 
         if (!policy.isAllowed(capability)) {
@@ -230,7 +230,7 @@ export function createRouter(policy: Policy, capabilities: Record<CapabilityName
 
         async executeStep(step: PlanStep, ctx: RouterContext, approval: StepApproval): Promise<unknown> {
             if (!ctx.execution || ctx.execution.stepId !== step.id) {
-                throw new Error("direct_execution_disabled");
+                throw asRefusal(new Error("direct_execution_disabled"));
             }
             if (!isValidStepApproval(approval) || approval.stepId !== step.id) {
                 throw new ApprovalRequiredError(step.tool.name);

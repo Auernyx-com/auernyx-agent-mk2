@@ -17,7 +17,7 @@ import { seedPolicy } from "./helpers/kintsugiPolicy";
 
 process.setMaxListeners(200);
 
-const CAPS = ["scanRepo", "memoryCheck", "baselinePre", "fenerisPrep", "governanceSelfTest", "governanceUnlock", "skjoldrFirewallExportBaseline", "rollbackKnownGood", "skjoldrFirewallRestoreBaseline", "searchDocPreview", "searchDocApply", "mondayInfractionReview", "skadiLeadScan", "docker"];
+const CAPS = ["scanRepo", "memoryCheck", "baselinePre", "fenerisPrep", "governanceSelfTest", "governanceUnlock", "skjoldrFirewallExportBaseline", "rollbackKnownGood", "skjoldrFirewallRestoreBaseline", "searchDocPreview", "searchDocApply", "mondayInfractionReview", "skadiLeadScan", "docker", "skjoldrFirewallAdviseInboundRuleSets"];
 const APPLY = "auernyx.askApply";
 const ASK = "auernyx.ask";
 const TYPED = ["baseline pre", "a reason", "Test Approver"];
@@ -139,6 +139,13 @@ for (const via of ["daemon", "local"] as const) {
       assert.match(r.opened[0], /final\.json$/);
       assert.equal(receipts(root).filter((x) => x.final.decision_code === "OK_APPLIED").length, 0);
     }
+  });
+
+  test(`${via}: a command that hits an error says FAILED, not REFUSED`, async () => {
+    const root = makeRepo();
+    const r = await vscode(root, daemonFor(root), { user: { command: ASK, inputs: ["skjoldr advise inbound"] } });
+    assert.deepEqual(r.titles, ["FAILED"]);
+    assert.match(r.dialogs[0], /COMMAND_FAILED[\s\S]*add-on is disabled[\s\S]*The command hit an error/);
   });
 
   test(`${via}: each refusal code gets its own advice, and Judgment offers a scan`, async () => {

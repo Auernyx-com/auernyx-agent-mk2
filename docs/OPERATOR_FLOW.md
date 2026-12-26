@@ -86,6 +86,7 @@ Most common intents:
 | `kintsugi_failed_closed` | Risk tolerance is `FAILED_CLOSED`, or the policy file is damaged, missing or was edited by hand | Run `memory` to see which, then `governance unlock` with typed APPLY |
 | `needs_details` | VS Code can't pass on the details this command takes; nothing ran | `rollback`, `propose`, `skjoldr`: use the CLI. Others: send `input` through the daemon API |
 | `not_connected` | VS Code: `docker` has no module yet, and `skadi` doesn't send the token its worker requires; nothing ran | None: Auernyx has to be changed first |
+| `COMMAND_FAILED` | The command hit an error; it is not a refusal | Read the reason, fix the cause, then retry. If a write had started, check the receipt first |
 | `reported_failure` | VS Code: a step ran but reported a failure | Read the reason shown, then check the receipt |
 | `daemon_other_repo` | VS Code: the daemon was started for another repo; nothing ran | Stop it or start one for this repo |
 | `daemon_outdated` | VS Code: the daemon is an older version that doesn't say which repo it works on; nothing ran | Restart the daemon |

@@ -13,7 +13,7 @@ import { sha256Hex, stableStringify } from "./crypto";
 import { computeReceiptHash, RECEIPT_HASH_VERSION } from "./receiptHash";
 import { gitStatusPorcelain, isDirtyPorcelain } from "./git";
 import { canonGitignoreStatus, computePlanHash, computePseudoDiff, loadVsCodePolicy } from "./vscodePolicy";
-import { GovernanceRefusalError, isBeforeAnyChange, RouterRefusalError, type RefusalRule } from "./governanceRefusal";
+import { GovernanceRefusalError, isBeforeAnyChange, isMarkedRefusal, RouterRefusalError, type RefusalRule } from "./governanceRefusal";
 import { recordRefusalInfraction } from "./refusalInfraction";
 import { getApproverIdentity } from "./kintsugi/memory";
 
@@ -29,7 +29,11 @@ type RefusalCode =
     | "REFUSE_PROTECTED_PATH"
     | "REFUSE_CANON_NOT_IGNORED"
     | "REFUSE_AUDIT_WEAKENING"
-    | "REFUSE_AMBIGUOUS_REQUEST";
+    | "REFUSE_AMBIGUOUS_REQUEST"
+    // Not a refusal: the command hit an error.
+    | "COMMAND_FAILED";
+
+const notOkStatus = (code: string) => code === "COMMAND_FAILED" ? "FAILED" : "REFUSED";
 
 
 export type RunLifecycleResult = {
@@ -62,7 +66,8 @@ type RunLifecycleArgs = {
     input?: unknown;
     // Optional: execute only a single step from the planned steps.
     executeStepId?: string;
-    // Legacy approval: used only for single-step plans (mapped to step-1).
+    // Legacy approval: for single-step plans (mapped to step-1), and for the
+    // read-only steps of a longer plan that is not armed.
     approval?: Approval;
     // Preferred path: per-step approvals.
     stepApprovals?: StepApproval[];
@@ -168,10 +173,12 @@ async function runWithReceipt(args: RunLifecycleArgs): Promise<RunLifecycleResul
     if (progress.runningStepId) parts.push(`step failed partway: ${progress.runningStepId}`);
     parts.push(progress.completedStepIds.length || progress.runningStepId ? "changes not undone" : "no steps run");
 
-    // A run already refused for its own reason keeps that code and reason.
+    // A run already refused for its own reason keeps that code and reason. A crash
+    // keeps only its reason: the broken receipt is the audit problem.
     const own = result.refusal && result.refusal.reason !== RECEIPT_STOP ? result.refusal : undefined;
+    const ownCode = own?.code === "COMMAND_FAILED" ? undefined : own?.code;
     const refusal = {
-        code: own?.code ?? "REFUSE_AUDIT_WEAKENING",
+        code: ownCode ?? "REFUSE_AUDIT_WEAKENING",
         reason: [...(own ? [own.reason] : []), ...parts].join("; "),
     };
     receipt.replaceRecord("final.json", { ok: false, status: "REFUSED", decision_code: refusal.code, stage: "receipt", ...(progress.writesStarted.length ? { writesStarted: progress.writesStarted } : {}), refusal });
@@ -184,7 +191,7 @@ async function runWithReceipt(args: RunLifecycleArgs): Promise<RunLifecycleResul
 }
 
 // governance.json is written before the last receipt files, so it can already
-// say OK_* with a valid hash when the receipt breaks. Turn it into the refusal.
+// say OK_* or COMMAND_FAILED with a valid hash when the receipt breaks. Turn it into the refusal.
 function correctGovernanceRecord(receipt: ReceiptWriter, refusal: { code: string; reason: string }) {
     let record: any;
     try {
@@ -192,7 +199,8 @@ function correctGovernanceRecord(receipt: ReceiptWriter, refusal: { code: string
     } catch {
         return; // Missing or half-written: it claims nothing, and verify-receipts flags it.
     }
-    if (!String(record?.decision_code).startsWith("OK_")) return;
+    const code = String(record?.decision_code);
+    if (!code.startsWith("OK_") && code !== "COMMAND_FAILED") return;
     receipt.replaceRecord("governance.json", {
         ...record,
         decision_code: refusal.code,
@@ -279,8 +287,11 @@ async function executeRun(
             return { code: "REFUSE_WRITE_GATE_MISSING", message: msg, protectedPathViolation: false };
         }
 
-        // Default catch-all: anything else is expressed as audit-weakening (cannot safely proceed).
-        return { code: "REFUSE_AUDIT_WEAKENING", message: msg, protectedPathViolation: false };
+        if (msg === RECEIPT_STOP || isMarkedRefusal(err)) {
+            return { code: "REFUSE_AUDIT_WEAKENING", message: msg, protectedPathViolation: false };
+        }
+
+        return { code: "COMMAND_FAILED", message: msg, protectedPathViolation: false };
     };
 
     const now = new Date();
@@ -579,7 +590,7 @@ async function executeRun(
     }
 
     // Execute the plan steps. (Planner may emit N steps.)
-    // If a legacy approval is provided, only map it for single-step execution.
+    // A legacy approval is never mapped to a write in a multi-step plan.
     // This keeps the invariants: every executed step has an explicit StepApproval.
     const requestedStepId = typeof args.executeStepId === "string" ? args.executeStepId.trim() : "";
     const approvals: StepApproval[] = Array.isArray(args.stepApprovals) ? [...args.stepApprovals] : [];
@@ -593,6 +604,12 @@ async function executeRun(
 
         if (stepExists && (isSingleStepPlan || isSingleRequestedStep)) {
             approvals.push({ ...args.approval, stepId });
+        } else if (!requestedStepId && args.approval.apply !== true) {
+            // Not armed: it covers the read-only steps before the first write.
+            for (const s of plan.steps) {
+                if (String(s.type).toUpperCase() !== "READ_ONLY") break;
+                approvals.push({ ...args.approval, stepId: s.id });
+            }
         }
     }
     const planStepIds = new Set(plan.steps.map((s) => s.id));
@@ -746,8 +763,15 @@ async function executeRun(
     // Verified directly: /step targeting step-1 with a plain, non-apply
     // approval returned ok:true but result:[] — nothing executed. Scoped to
     // just the step(s) this invocation is actually about to run (mirrors the
-    // start/endExclusive slicing used by the execution loop below).
-    const stepsAboutToRun = requestedStepId ? [plan.steps[targetStepIndex]] : plan.steps;
+    // start/endExclusive slicing the execution loop below uses).
+    //
+    // A whole plan that isn't armed runs its read-only steps and stops before
+    // the first write.
+    const firstWrite = plan.steps.findIndex((s) => String(s.type).toUpperCase() !== "READ_ONLY");
+    const stopBeforeWrite = !requestedStepId && !armed && firstWrite > 0;
+    const start = requestedStepId ? requestedIndex : 0;
+    const endExclusive = requestedStepId ? requestedIndex + 1 : stopBeforeWrite ? firstWrite : plan.steps.length;
+    const stepsAboutToRun = plan.steps.slice(start, endExclusive);
     const targetIsMutating = stepsAboutToRun.some((s) => s && String(s.type).toUpperCase() !== "READ_ONLY");
 
     if (targetIsMutating && !armed) {
@@ -816,15 +840,12 @@ async function executeRun(
     let lastAttemptedStep: PlanStep | undefined;
 
     try {
-        const start = requestedStepId ? requestedIndex : 0;
-        const endExclusive = requestedStepId ? requestedIndex + 1 : plan.steps.length;
-
         for (let i = start; i < endExclusive; i++) {
             const step = plan.steps[i];
             lastAttemptedStep = step;
             const approval = byStepId.get(step.id);
             if (!approval) {
-                const missingStepIds = (requestedStepId ? [step.id] : plan.steps.slice(i).map((s) => s.id));
+                const missingStepIds = (requestedStepId ? [step.id] : plan.steps.slice(i, endExclusive).map((s) => s.id));
                 receipt.appendEvent("approval.missing", { missingStepIds });
                 receipt.writeJson("outputs.json", { outputs });
                 const gitPost = vscodePolicy.git_rules.capture_status_porcelain_post ? captureGit("post") : { ok: false, error: "git_capture_disabled" };
@@ -1044,6 +1065,8 @@ async function executeRun(
             receipt.appendEvent("step.ok", { id: step.id, tool: step.tool });
         }
 
+        if (stopBeforeWrite) receipt.appendEvent("preview_only", { reason: "not_armed", notRun: plan.steps.slice(endExclusive).map((s) => s.id) });
+
         const gitPost = vscodePolicy.git_rules.capture_status_porcelain_post ? captureGit("post") : { ok: false, error: "git_capture_disabled" };
         const changedFiles = (gitPost.ok ? (gitPost.porcelain ?? "") : "")
             .split("\n")
@@ -1096,7 +1119,7 @@ async function executeRun(
             decision_code: decision,
             planId: plan.planId,
             ...(warnings.length ? { warnings } : {}),
-            steps: requestedStepId ? [requestedStepId] : plan.steps.map((s: any) => s.id)
+            steps: stepsAboutToRun.map((s) => s.id)
         });
         const finalized = receipt.finalize();
         return {
@@ -1143,7 +1166,7 @@ async function executeRun(
 
         receipt.writeJson("final.json", {
             ok: false,
-            status: "REFUSED",
+            status: notOkStatus(refusal.code),
             decision_code: refusal.code,
             stage: "execution",
             planId: plan.planId,

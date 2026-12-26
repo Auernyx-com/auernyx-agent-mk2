@@ -1,5 +1,5 @@
 import type { RouterContext } from "../core/router";
-import { beforeAnyChange, preflight } from "../core/governanceRefusal";
+import { asRefusal, beforeAnyChange, preflight } from "../core/governanceRefusal";
 import { getSkjoldrFirewallStatus, runSkjoldrJsonCommand } from "../core/skjoldrFirewall";
 
 export interface SkjoldrApplyProfileInput {
@@ -10,7 +10,7 @@ export async function skjoldrFirewallApplyProfile(ctx: RouterContext, input?: un
     const status = getSkjoldrFirewallStatus(ctx.repoRoot, { allowAutoDetect: false });
     if (!status.enabled) throw beforeAnyChange(new Error("Skjoldr Firewall add-on is disabled."));
     if (!status.available || !status.resolvedCommand) throw beforeAnyChange(new Error("Skjoldr command not configured/resolved."));
-    if (!status.json) throw beforeAnyChange(new Error("Refusing to apply firewall changes without JSON mode."));
+    if (!status.json) throw beforeAnyChange(asRefusal(new Error("Refusing to apply firewall changes without JSON mode.")));
 
     const profile = String((input as any)?.profile ?? "").trim();
     if (!profile) throw beforeAnyChange(new Error("Input.profile is required"));

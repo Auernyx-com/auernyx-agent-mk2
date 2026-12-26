@@ -1,12 +1,12 @@
 import type { RouterContext } from "../core/router";
-import { beforeAnyChange, preflight } from "../core/governanceRefusal";
+import { asRefusal, beforeAnyChange, preflight } from "../core/governanceRefusal";
 import { getSkjoldrFirewallStatus, runSkjoldrJsonCommand, verifyBaselineSnapshot } from "../core/skjoldrFirewall";
 
 export async function skjoldrFirewallRestoreBaseline(ctx: RouterContext, input?: unknown): Promise<unknown> {
     const status = getSkjoldrFirewallStatus(ctx.repoRoot, { allowAutoDetect: false });
     if (!status.enabled) throw beforeAnyChange(new Error("Skjoldr Firewall add-on is disabled."));
     if (!status.available || !status.resolvedCommand) throw beforeAnyChange(new Error("Skjoldr command not configured/resolved."));
-    if (!status.json) throw beforeAnyChange(new Error("Refusing to restore baseline without JSON mode."));
+    if (!status.json) throw beforeAnyChange(asRefusal(new Error("Refusing to restore baseline without JSON mode.")));
 
     const baselineSnapshotPath = String((input as any)?.baselineSnapshotPath ?? status.baselineSnapshotPath ?? "").trim();
     const baselineSnapshotHash = String((input as any)?.baselineSnapshotHash ?? status.baselineSnapshotHash ?? "").trim();
@@ -15,7 +15,7 @@ export async function skjoldrFirewallRestoreBaseline(ctx: RouterContext, input?:
     if (!baselineSnapshotHash) throw beforeAnyChange(new Error("baselineSnapshotHash is required (config or input)"));
 
     const verified = verifyBaselineSnapshot(baselineSnapshotPath, baselineSnapshotHash);
-    if (!verified.ok) throw beforeAnyChange(new Error(`Baseline verification failed: ${verified.error}`));
+    if (!verified.ok) throw beforeAnyChange(asRefusal(new Error(`Baseline verification failed: ${verified.error}`)));
 
     const common = ["--json", "--timeout", String(status.timeoutMs)];
 

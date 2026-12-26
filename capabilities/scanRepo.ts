@@ -2,6 +2,7 @@ import * as fs from "fs";
 import * as path from "path";
 import type { RouterContext } from "../core/router";
 import { loadConfig } from "../core/config";
+import { asRefusal } from "../core/governanceRefusal";
 
 export interface ScanRepoInput {
     targetDir?: string;
@@ -59,7 +60,7 @@ export async function scanRepo(ctx: RouterContext, input?: unknown): Promise<Sca
     }
 
     if (!allowed) {
-        throw new Error("scan_root_not_allowed");
+        throw asRefusal(new Error("scan_root_not_allowed"));
     }
 
     const result: ScanRepoResult = { root, fileCount: 0, linksSkipped: 0, unreadableCount: 0, unreadable: [] };

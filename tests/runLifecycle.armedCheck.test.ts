@@ -221,7 +221,7 @@ test("(the fix) the success-path receipt's write_gate.armed reflects the real ap
   assert.equal(governance.write_gate.armed, false);
 });
 
-test("without a matching step-2 approval, the same plan still correctly falls back to preview-only", async () => {
+test("without any approval, the same plan runs nothing and asks for the preview step's approval", async () => {
   const repoRoot = makeRepoRoot();
   const applyCalled = { value: false };
   const router = createRouter(
@@ -240,11 +240,11 @@ test("without a matching step-2 approval, the same plan still correctly falls ba
     ctx: { repoRoot, sessionId: "test-session" } as any,
     intent: "search doc apply",
     input: { action: "add", docPath: "docs/x.md", title: "X" },
-    // No executeStepId, no stepApprovals at all — the ordinary "just plan
-    // and preview" path must remain preview-only, not accidentally armed.
+    // No executeStepId, no stepApprovals at all: must not be armed by accident.
   })) as any;
 
   assert.equal(applyCalled.value, false);
-  assert.equal(result.ok, true);
-  assert.deepEqual(result.result, []);
+  assert.equal(result.ok, false);
+  assert.equal(result.refusal.code, "REFUSE_WRITE_GATE_MISSING");
+  assert.deepEqual(result.missingStepIds, ["step-1"]);
 });
