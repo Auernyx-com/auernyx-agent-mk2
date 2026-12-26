@@ -30,7 +30,7 @@ async function openPage(port: number) {
     return elements.get(id);
   };
   const steps: any[] = [];
-  vm.runInNewContext(/<script>([\s\S]*)<\/script>/.exec(html)![1], {
+  vm.runInNewContext(html.split("<script>")[1].split("</script>")[0], {
     document: { getElementById: el, createElement: () => ({}), addEventListener() {}, hidden: false },
     localStorage: { getItem: () => null, setItem() {} },
     fetch: async (url: string, o: any = {}) => {
