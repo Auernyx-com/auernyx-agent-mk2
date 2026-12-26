@@ -263,6 +263,14 @@ for (const via of ["daemon", "local"] as const) {
     assert.ok(r.dialogs[0].includes(`The repo is now locked: ${lock.reason}`), r.dialogs[0]);
   });
 
+  test(`${via}: a self-test that passes on a locked repo says it is still locked`, async () => {
+    const root = makeRepo();
+    fs.mkdirSync(path.join(root, "logs"), { recursive: true });
+    fs.writeFileSync(path.join(root, "logs", "governance.lock.json"), JSON.stringify({ locked: true, reason: "An earlier reason." }));
+    const r = await vscode(root, daemonFor(root), { user: { command: APPLY, inputs: ["governance self-test", ...TYPED.slice(1)] } });
+    assert.deepEqual([r.dialogs, r.infos], [[], ["Auernyx: Ran governanceSelfTest. The self-test passed, but the repo is still locked: An earlier reason. To clear it, run governance unlock with the CLI."]]);
+  });
+
   test(`${via}: a typo is unroutable, not refused`, async () => {
     for (const command of [ASK, APPLY]) {
       const root = makeRepo();

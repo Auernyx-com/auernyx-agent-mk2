@@ -7,10 +7,12 @@ export async function governanceSelfTest(ctx: RouterContext, _input?: unknown): 
     // governanceUnlock so that clearing the lock re-checks the same things.
     const checks = await runSelfTestChecks(ctx);
     const now = checks.timestamp;
+    const current = readGovernanceLock(ctx.repoRoot);
+    const failedMessage = (reason?: string) =>
+        `The self-test failed. The repo ${current.locked ? "was already locked and stays locked" : "is now locked"}: ${reason}`;
 
     // If integrity is already broken, lock immediately.
     if (checks.stoppedAtIntegrity) {
-        const current = readGovernanceLock(ctx.repoRoot);
         const next = {
             locked: true,
             reason: current.locked && current.reason
@@ -21,7 +23,7 @@ export async function governanceSelfTest(ctx: RouterContext, _input?: unknown): 
             lastSelfTest: { timestamp: now, ok: false, warnings: checks.warnings },
         };
         writeGovernanceLock(ctx.repoRoot, next);
-        return { ok: false, warnings: checks.warnings, lock: next };
+        return { ok: false, message: failedMessage(next.reason), warnings: checks.warnings, lock: next };
     }
 
     // 2026-11-27: the reason used to be chosen on whether the tripwire write
@@ -30,8 +32,6 @@ export async function governanceSelfTest(ctx: RouterContext, _input?: unknown): 
     // was not blocked". Each reason now names the check that actually failed.
     const tripwireFailed = checks.failedChecks.includes("tripwire");
     const ghostCriticalFail = checks.failedChecks.includes("ghost_critical");
-
-    const current = readGovernanceLock(ctx.repoRoot);
 
     // Circuit breaker (Justin's decision, 2026-11-27): the self-test trips the
     // lock but never clears it. governanceUnlock is the only way out, because
@@ -48,6 +48,7 @@ export async function governanceSelfTest(ctx: RouterContext, _input?: unknown): 
         return {
             ok: true,
             unlockRequired: true,
+            message: `The self-test passed, but the repo is still locked: ${String(held.reason).replace(/[^.!?]$/, "$&.")} To clear it, run governance unlock with the CLI.`,
             warnings: checks.warnings,
             lock: held,
             refusal: checks.refusal,
@@ -76,6 +77,7 @@ export async function governanceSelfTest(ctx: RouterContext, _input?: unknown): 
 
     return {
         ok: checks.ok,
+        message: checks.ok ? undefined : failedMessage(next.reason),
         warnings: checks.warnings,
         lock: next,
         refusal: checks.refusal,

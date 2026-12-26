@@ -399,7 +399,7 @@ function uiHtml(): string {
         </div>
 
         <h1>Auernyx Mk2 (Daemon UI)</h1>
-        <div class="hint">Read-only by default. Enable writes with <code>AUERNYX_WRITE_ENABLED=1</code>.</div>
+        <div class="hint">This page only previews changes. Read-only commands, such as scan, do run. To make a change, use the CLI with <code>--apply</code>.</div>
 
         <div class="row">
             <label for="secret">Secret</label>
@@ -424,11 +424,6 @@ function uiHtml(): string {
         <div class="row">
             <label for="approvalIdentity">Approver identity</label>
             <input id="approvalIdentity" placeholder="Optional (if configured)" />
-        </div>
-
-        <div class="row">
-            <label for="approvalConfirm">Confirm</label>
-            <input id="approvalConfirm" placeholder='Type APPLY for controlled ops (if required)' />
         </div>
 
         <div class="buttons">
@@ -496,14 +491,11 @@ function uiHtml(): string {
             const inputEl = el('inputJson');
             const reasonEl = el('approvalReason');
             const identEl = el('approvalIdentity');
-            const confirmEl = el('approvalConfirm');
             const stepIdEl = el('stepId');
             const receiptLimitEl = el('receiptLimit');
             const receiptRunIdEl = el('receiptRunId');
             const receiptFileEl = el('receiptFile');
             const historyRunIdEl = el('historyRunId');
-
-            let lastPlannedPlan = null;
 
             secretEl.value = localStorage.getItem('auernyx.secret') || '';
             secretEl.addEventListener('input', () => localStorage.setItem('auernyx.secret', secretEl.value));
@@ -536,8 +528,16 @@ function uiHtml(): string {
                 if (!historyRunIdEl.value && runIds.length) historyRunIdEl.value = runIds[0];
             }
 
-            function setOut(obj) {
-                out.textContent = typeof obj === 'string' ? obj : JSON.stringify(obj, null, 2);
+            function setOut(obj, note = '') {
+                out.textContent = note + (typeof obj === 'string' ? obj : JSON.stringify(obj, null, 2));
+            }
+
+            // This page never sends the apply flag, so a step that is not read-only only previews.
+            function previewNote(stepResp, stepId) {
+                const json = stepResp.json;
+                const plan = json && json.ok && json.result ? json.result.plan : null;
+                const step = plan && Array.isArray(plan.steps) ? plan.steps.find((s) => s.id === stepId) : null;
+                return step && step.type !== 'READ_ONLY' ? 'Preview only: ' + step.tool.name + ' did not run.\\n\\n' : '';
             }
 
             function buildApproval() {
@@ -545,14 +545,12 @@ function uiHtml(): string {
                 if (!reason) return null;
 
                 const identity = (identEl.value || '').trim();
-                const confirm = (confirmEl.value || '').trim();
 
                 return {
                     approvedBy: 'human',
                     at: new Date().toISOString(),
                     reason,
-                    identity: identity || undefined,
-                    confirm: confirm || undefined
+                    identity: identity || undefined
                 };
             }
 
@@ -560,22 +558,7 @@ function uiHtml(): string {
                 const plan = planRespJson && planRespJson.result ? planRespJson.result.plan : null;
                 const step0 = plan && Array.isArray(plan.steps) ? plan.steps[0] : null;
                 const stepId = step0 && typeof step0.id === 'string' ? step0.id : null;
-                const stepType = step0 && typeof step0.type === 'string' ? step0.type : null;
-                const requiresApply = stepType && stepType !== 'READ_ONLY';
-                return { plan, step0, stepId, stepType, requiresApply };
-            }
-
-            function rememberPlan(planRespJson) {
-                const plan = planRespJson && planRespJson.result ? planRespJson.result.plan : null;
-                if (plan && Array.isArray(plan.steps)) {
-                    lastPlannedPlan = plan;
-                }
-            }
-
-            function findStepTypeInLastPlan(stepId) {
-                if (!lastPlannedPlan || !Array.isArray(lastPlannedPlan.steps)) return null;
-                const step = lastPlannedPlan.steps.find((s) => s && typeof s.id === 'string' && s.id === stepId);
-                return step && typeof step.type === 'string' ? step.type : null;
+                return { stepId };
             }
 
             async function getConfig() {
@@ -702,15 +685,11 @@ function uiHtml(): string {
                         return setOut({ plan: planResp });
                     }
 
-                    rememberPlan(planResp.json);
-
                     const extracted = extractFirstStep(planResp.json);
                     if (extracted.stepId) stepIdEl.value = extracted.stepId;
-                    if (extracted.requiresApply) confirmEl.value = 'APPLY';
-
                     const stepId = (stepIdEl.value || '').trim() || 'step-1';
                     const stepResp = await postStep(intent, input, stepId, approval);
-                    setOut({ plan: planResp, step: stepResp });
+                    setOut({ plan: planResp, step: stepResp }, previewNote(stepResp, stepId));
                 } catch (e) {
                     setOut(String(e && e.message ? e.message : e));
                 }
@@ -723,10 +702,8 @@ function uiHtml(): string {
                     const input = buildInput();
                     const resp = await postPlan(intent, input);
                     if (resp && resp.json && resp.json.ok) {
-                        rememberPlan(resp.json);
                         const extracted = extractFirstStep(resp.json);
                         if (extracted.stepId) stepIdEl.value = extracted.stepId;
-                        if (extracted.requiresApply) confirmEl.value = 'APPLY';
                     }
                     setOut(resp);
                 } catch (e) {
@@ -742,19 +719,14 @@ function uiHtml(): string {
                     if (!stepId) return setOut('Missing stepId.');
                     const input = buildInput();
 
-                    const inferredType = findStepTypeInLastPlan(stepId);
-                    if (inferredType && inferredType !== 'READ_ONLY') {
-                        confirmEl.value = 'APPLY';
-                    }
                     const approval = buildApproval();
                     if (!approval) return setOut('Missing approval reason.');
 
                     const idCheck = await ensureIdentityIfConfigured();
                     if (!idCheck.ok) return setOut(idCheck.error);
 
-                    // Step execution requires APPLY for non-readonly operations.
                     const resp = await postStep(intent, input, stepId, approval);
-                    setOut(resp);
+                    setOut(resp, previewNote(resp, stepId));
                 } catch (e) {
                     setOut(String(e && e.message ? e.message : e));
                 }
@@ -777,21 +749,12 @@ function uiHtml(): string {
                         return setOut({ plan: planResp });
                     }
 
-                    rememberPlan(planResp.json);
-
                     const extracted = extractFirstStep(planResp.json);
                     const stepId = extracted.stepId || 'step-1';
                     stepIdEl.value = stepId;
 
-                    if (extracted.requiresApply) {
-                        confirmEl.value = 'APPLY';
-                    }
-
-                    const approval2 = buildApproval();
-                    if (!approval2) return setOut('Missing approval reason.');
-
-                    const stepResp = await postStep(intent, input, stepId, approval2);
-                    setOut({ plan: planResp, step: stepResp });
+                    const stepResp = await postStep(intent, input, stepId, approval);
+                    setOut({ plan: planResp, step: stepResp }, previewNote(stepResp, stepId));
                 } catch (e) {
                     setOut(String(e && e.message ? e.message : e));
                 }
