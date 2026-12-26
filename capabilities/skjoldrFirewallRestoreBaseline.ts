@@ -1,3 +1,4 @@
+import * as path from "path";
 import type { RouterContext } from "../core/router";
 import { asRefusal, beforeAnyChange, preflight } from "../core/governanceRefusal";
 import { getSkjoldrFirewallStatus, runSkjoldrJsonCommand, verifyBaselineSnapshot } from "../core/skjoldrFirewall";
@@ -8,12 +9,14 @@ export async function skjoldrFirewallRestoreBaseline(ctx: RouterContext, input?:
     if (!status.available || !status.resolvedCommand) throw beforeAnyChange(new Error("Skjoldr command not configured/resolved."));
     if (!status.json) throw beforeAnyChange(asRefusal(new Error("Refusing to restore baseline without JSON mode.")));
 
-    const baselineSnapshotPath = String((input as any)?.baselineSnapshotPath ?? status.baselineSnapshotPath ?? "").trim();
+    const givenPath = String((input as any)?.baselineSnapshotPath ?? status.baselineSnapshotPath ?? "").trim();
     const baselineSnapshotHash = String((input as any)?.baselineSnapshotHash ?? status.baselineSnapshotHash ?? "").trim();
 
-    if (!baselineSnapshotPath) throw beforeAnyChange(new Error("baselineSnapshotPath is required (config or input)"));
+    if (!givenPath) throw beforeAnyChange(new Error("baselineSnapshotPath is required (config or input)"));
     if (!baselineSnapshotHash) throw beforeAnyChange(new Error("baselineSnapshotHash is required (config or input)"));
 
+    // A relative path, typed or from the config, is read from the repo, not from where the process was started.
+    const baselineSnapshotPath = path.resolve(ctx.repoRoot, givenPath);
     const verified = verifyBaselineSnapshot(baselineSnapshotPath, baselineSnapshotHash);
     if (!verified.ok) throw beforeAnyChange(asRefusal(new Error(`Baseline verification failed: ${verified.error}`)));
 

@@ -37,9 +37,10 @@ export async function scanRepo(ctx: RouterContext, input?: unknown): Promise<Sca
     const allowedRoots = (cfg.paths.scanAllowedRoots.length > 0 ? cfg.paths.scanAllowedRoots : [ctx.repoRoot]).map((r) => real(path.resolve(ctx.repoRoot, r)));
 
     // The folder a link in the path leads to is the one that must be allowed.
+    // .native also gives a folder's own capital letters, on a disk where they don't matter.
     function real(p: string): string {
         try {
-            return fs.realpathSync(p);
+            return fs.realpathSync.native(p);
         } catch {
             return path.resolve(p);
         }
@@ -56,7 +57,7 @@ export async function scanRepo(ctx: RouterContext, input?: unknown): Promise<Sca
     function candidateEqualsOrWithin(candidate: string, base: string): boolean {
         const c = path.resolve(candidate);
         const b = path.resolve(base);
-        if (c.toLowerCase() === b.toLowerCase()) return true;
+        if (path.relative(b, c) === "") return true;
         return isWithin(c, b);
     }
 

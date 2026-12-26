@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as fs from "fs";
+import * as path from "path";
 import { skjoldrFirewallStatus } from "../capabilities/skjoldrFirewallStatus";
 import { skjoldrFirewallApplyProfile } from "../capabilities/skjoldrFirewallApplyProfile";
 import { skjoldrFirewallApplyRulesetFile } from "../capabilities/skjoldrFirewallApplyRulesetFile";
@@ -184,5 +185,19 @@ test("skjoldrFirewallExportBaseline: the same hash in capitals or with a sha256:
     assert.equal(result.baselineSnapshotHash, sha256FileHex(result.baselineSnapshotPath));
   } finally {
     delete process.env.FAKE_SKJOLDR_HASH;
+  }
+});
+
+test("skjoldrFirewallExportBaseline: a relative path from Skjoldr comes back as a full path that restore can use", async () => {
+  const { repoRoot } = makeSkjoldrRepoRoot("mk2-skjoldr-export-relative-");
+  process.env.FAKE_SKJOLDR_RELATIVE = "1";
+  try {
+    const { exported, baselineSnapshotPath, baselineSnapshotHash } = (await skjoldrFirewallExportBaseline(ctx(repoRoot))) as any;
+    assert.equal(path.isAbsolute(exported.data.snapshot_path), false);
+    assert.equal(path.isAbsolute(baselineSnapshotPath), true);
+    const restored = (await skjoldrFirewallRestoreBaseline(ctx(repoRoot), { baselineSnapshotPath, baselineSnapshotHash })) as any;
+    assert.equal(restored.ok, true);
+  } finally {
+    delete process.env.FAKE_SKJOLDR_RELATIVE;
   }
 });

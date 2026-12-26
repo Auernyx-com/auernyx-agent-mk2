@@ -47,7 +47,7 @@ if (verb === "export") {
   const hash = forced === "CAPS" ? "sha256:" + real.toUpperCase() : forced || real;
   process.stdout.write(JSON.stringify({
     ok: true,
-    data: { verb, args: process.argv.slice(2), snapshot_path: snapshotPath, hash },
+    data: { verb, args: process.argv.slice(2), snapshot_path: process.env.FAKE_SKJOLDR_RELATIVE ? path.relative(process.cwd(), snapshotPath) : snapshotPath, hash },
   }));
   process.exit(0);
 }

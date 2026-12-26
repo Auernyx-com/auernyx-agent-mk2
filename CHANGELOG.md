@@ -1,5 +1,14 @@
 # Changelog
 
+## 2026-12-26 — Firewall files are read from the repo, and scan tells `app` from `App`
+
+- **`skjoldr apply-ruleset` and `skjoldr restore-baseline` with a relative path:** the file is read from the
+  repo, also when the path comes from `baselineSnapshotPath` in the config. Before, it was read from the folder
+  the daemon was started in, so it could be missing, or another file with the same name could be applied.
+  A restore still needs the matching hash. `skjoldr export-baseline` always gives the full path.
+- **`scan` of a folder whose name differs from an allowed one only in capital letters:** refused, unless it is
+  the same folder on that disk. Before, `scan ../App` was allowed with the repo in `app`.
+
 ## 2026-12-26 — The CLI only uses a daemon for the repo you are in
 
 - **CLI with a daemon for another repo:** nothing runs, read-only commands included. It says which repo the

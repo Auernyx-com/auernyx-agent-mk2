@@ -1,0 +1,9 @@
+{
+  "governance_record": "2026-12-26-branch-fix-paths-firewall-and-scan",
+  "authorization_logic": "Ghostwolf101 authorized via allowlist for branch fix/paths-firewall-and-scan: fix: firewall files are read from the repo, and scan tells app from App (record committed by the author in the PR's first push, tools/open-pr.sh)",
+  "signature": "Ghostwolf101-2026-12-26-fix/paths-firewall-and-scan",
+  "authorizedBy": "Ghostwolf101",
+  "authorizedAt": "2026-12-26",
+  "reason": "fix/paths-firewall-and-scan: fix: firewall files are read from the repo, and scan tells app from App",
+  "branch": "fix/paths-firewall-and-scan"
+}

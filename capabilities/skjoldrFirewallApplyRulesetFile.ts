@@ -1,6 +1,7 @@
 import type { RouterContext } from "../core/router";
 import { asRefusal, beforeAnyChange, preflight } from "../core/governanceRefusal";
 import * as fs from "fs";
+import * as path from "path";
 import { getSkjoldrFirewallStatus, runSkjoldrJsonCommand } from "../core/skjoldrFirewall";
 
 export interface SkjoldrApplyRulesetFileInput {
@@ -13,8 +14,10 @@ export async function skjoldrFirewallApplyRulesetFile(ctx: RouterContext, input?
     if (!status.available || !status.resolvedCommand) throw beforeAnyChange(new Error("Skjoldr command not configured/resolved."));
     if (!status.json) throw beforeAnyChange(asRefusal(new Error("Refusing to apply firewall changes without JSON mode.")));
 
-    const rulesetPath = String((input as any)?.rulesetPath ?? "").trim();
-    if (!rulesetPath) throw beforeAnyChange(new Error("Input.rulesetPath is required"));
+    const givenPath = String((input as any)?.rulesetPath ?? "").trim();
+    if (!givenPath) throw beforeAnyChange(new Error("Input.rulesetPath is required"));
+    // A relative path is read from the repo, not from where the process was started.
+    const rulesetPath = path.resolve(ctx.repoRoot, givenPath);
     if (!fs.existsSync(rulesetPath)) throw beforeAnyChange(new Error(`Ruleset file not found: ${rulesetPath}`));
 
     const common = ["--json", "--timeout", String(status.timeoutMs)];

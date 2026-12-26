@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
-import { spawn } from "child_process";
+import { execFileSync, spawn } from "child_process";
+import { sha256FileHex } from "../core/integrity";
 import { ensureGenesisRecord } from "../core/provenance";
+import { makeFakeSkjoldrCli } from "./helpers/fakeSkjoldrCli";
+import { seedPolicy } from "./helpers/kintsugiPolicy";
 import { makeGitRepoRoot, startTestDaemon } from "./helpers/testDaemon";
 
 const CLI = path.join(__dirname, "..", "clients", "cli", "auernyx.js");
@@ -113,3 +117,52 @@ for (const via of ["local", "daemon"]) {
     assert.equal(fs.existsSync(index(root)), false);
   });
 }
+
+test("CLI (daemon): firewall files with a relative path are read from the repo, not from where the daemon was started", async () => {
+  const root = fs.realpathSync(makeGitRepoRoot(["skjoldrFirewallApplyRulesetFile", "skjoldrFirewallRestoreBaseline"]));
+  const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), "mk2-daemon-start-"));
+  const inRepo = path.join(root, "rules.json");
+  fs.writeFileSync(inRepo, "repo");
+  fs.writeFileSync(path.join(elsewhere, "rules.json"), "elsewhere");
+  fs.writeFileSync(path.join(elsewhere, "only-here.json"), "elsewhere");
+  const hash = sha256FileHex(inRepo);
+  fs.writeFileSync(path.join(root, "config", "auernyx.config.json"), JSON.stringify({
+    governance: { approverIdentity: "Test Approver" },
+    addons: { skjoldrFirewall: { enabled: true, command: makeFakeSkjoldrCli(root), baselineSnapshotPath: "rules.json", baselineSnapshotHash: hash } },
+  }));
+  execFileSync("git", ["add", "-A"], { cwd: root });
+  execFileSync("git", ["commit", "-qm", "firewall"], { cwd: root });
+  seedPolicy(root, { riskTolerance: "CONTROLLED" }, { recorded: false }); // not sealed yet
+  ensureGenesisRecord(root, { writeEnabled: true });
+
+  const startedIn = process.cwd();
+  process.chdir(elsewhere); // the test daemon runs in this process
+  const daemon = await startTestDaemon(root, { writeEnabled: true });
+  const run = (...args: string[]) => cli(root, ["skjoldr", ...args, ...APPROVED, "--apply", "--confirm", "APPLY"], daemon.port);
+  // What the fake Skjoldr was given: one path per call.
+  const given = (out: string, flag: string) => [...out.matchAll(new RegExp(`"${flag}",\\s*("[^"]*")`, "g"))].map((m) => JSON.parse(m[1]));
+  try {
+    const applied = await run("apply-ruleset", "rules.json");
+    assert.equal(applied.code, 0, applied.err);
+    assert.deepEqual(given(applied.out, "--file"), [inRepo, inRepo]); // dry run, apply
+
+    for (const flags of [["--snapshot", "rules.json", "--hash", hash], []]) { // typed, from the config
+      const restored = await run("restore-baseline", ...flags);
+      assert.equal(restored.code, 0, restored.err);
+      assert.deepEqual(given(restored.out, "--snapshot"), [inRepo]);
+    }
+
+    for (const args of [
+      ["apply-ruleset", "only-here.json"],
+      ["restore-baseline", "--snapshot", "rules.json", "--hash", sha256FileHex(path.join(elsewhere, "rules.json"))],
+      ["restore-baseline", "--snapshot", "only-here.json", "--hash", sha256FileHex(path.join(elsewhere, "only-here.json"))],
+    ]) {
+      const r = await run(...args);
+      assert.equal(r.code, 3, args.join(" "));
+      assert.match(r.err, /Ruleset file not found|Baseline verification failed/);
+    }
+  } finally {
+    daemon.close();
+    process.chdir(startedIn);
+  }
+});

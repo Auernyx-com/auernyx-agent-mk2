@@ -64,6 +64,23 @@ test("scanRepo reads relative folders from the repo, not from where the process 
   }
 });
 
+test("scanRepo refuses another folder whose name differs from the repo's only in capital letters", async (t) => {
+  const parent = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "mk2-scanrepo-caps-")));
+  const repoRoot = path.join(parent, "app");
+  fs.mkdirSync(repoRoot);
+  const scan = (targetDir: string) => scanRepo(ctx(repoRoot), { targetDir });
+  if (fs.existsSync(path.join(parent, "App"))) {
+    // Capital letters don't matter on this disk: it's the same folder.
+    assert.equal((await scan("../App")).fileCount, 0);
+    return t.diagnostic("same folder on this disk; the refusal was not tested");
+  }
+  fs.mkdirSync(path.join(parent, "App", "docs"), { recursive: true });
+  for (const other of ["../App", path.join(parent, "App"), "../App/docs"]) {
+    await assert.rejects(() => scan(other), /^Error: scan_root_not_allowed$/, other);
+  }
+  assert.equal((await scan("../app")).fileCount, 0);
+});
+
 test("scanRepo allows a targetDir outside repoRoot when explicitly listed in scanAllowedRoots", async () => {
   const repoRoot = makeRepoRoot();
   const outside = fs.mkdtempSync(path.join(os.tmpdir(), "mk2-scanrepo-allowed-"));
