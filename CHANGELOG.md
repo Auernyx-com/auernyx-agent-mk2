@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-26 — Docs: give different repos different daemon secrets
+
+- **`docs/mk2-capabilities.md`:** says why two repos at the same path on two machines must not share a secret: a
+  command typed in one could run in the other. The secret the daemon makes by itself is fine. No code change.
+
 ## 2026-12-26 — The trap notices backslash codes in the path of an address
 
 - **Trap IDs:** noticed when a character in the path is written as `\x5f`, `\u005f` or `\u{5f}` too. Before, these
