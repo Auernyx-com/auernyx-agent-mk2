@@ -85,19 +85,21 @@ export async function approvalKeyAccept(ctx: RouterContext, input?: unknown): Pr
         ));
     }
 
+    // A flagged change always gets its review: the infraction is there before the key counts.
+    const logProblem = plan.flagged.length ? infractionLogProblem(ctx.repoRoot) : undefined;
+    if (logProblem) {
+        return refuse("INFRACTION_LOG_DAMAGED", `This change is flagged and must open an infraction, but: ${logProblem} Put the log back from a backup, or move it aside and keep it`, summary);
+    }
+
     const record = appendKeyRecord(ctx.repoRoot, plan, { ...ctx.signed, keyChange: ctx.signed.keyChange }, {
         why: plan.first ? "start" : why!,
         reason: String(ctx.approval?.reason ?? ""),
         approvedBy: provided,
-    });
+    }, (r) => { if (r.flagged.length) openInfraction(ctx.repoRoot, r); });
     const warnings = [
         ...(logKeyRecord(ctx, record) ? [] : ["The key is accepted, but the audit ledger entry about it was not saved."]),
         ...(plan.oldKeyApprovals && !plan.oldKeyApprovals.complete ? ["The audit ledger is damaged or was started again, so the list of what the old key approved may not be complete."] : []),
     ];
-    if (record.flagged.length) {
-        const problem = openInfraction(ctx.repoRoot, record);
-        if (problem) warnings.push(`This change is flagged, but the infraction was not saved: ${problem}`);
-    }
     return { ok: true, accepted: { seq: record.seq, record_hash: record.record_hash }, why: record.why, ...summary, ...(warnings.length ? { warnings } : {}) };
 }
 
@@ -108,31 +110,23 @@ function sealedApprover(repoRoot: string): { identity: string | null; source: st
     return { identity: loadConfig(repoRoot).governance.approverIdentity.trim() || null, source: "the sealed config" };
 }
 
-// Open until a human reviews it, so /health is not ok. Returns what went wrong.
-function openInfraction(repoRoot: string, record: KeyRecord): string | undefined {
-    try {
-        // A damaged log reads as empty, and a new line could end up glued to a broken one.
-        const damaged = infractionLogProblem(repoRoot);
-        if (damaged) return damaged;
-        appendInfraction(repoRoot, {
-            schema: "aesir.governance.infraction.v1",
-            infraction_id: `feneris-key-change-${record.seq}-${record.record_hash.slice(0, 12)}`,
-            scope: "trunk",
-            rule_id: "FENERIS.SIGNING.KEY_CHANGE",
-            severity: "warn",
-            status: "open",
-            detected_by: { actor_id: "feneris", method: "key_change" },
-            timestamps: { detected_at: record.created_at },
-            evidence: [{ ref: `signing:${String(record.seq).padStart(6, "0")}.json`, sha256: record.record_hash, kind: "key_record" }],
-            feneris_assessment: {
-                score: { scope: 5, severity: 7, sensitivity: 8, blast_radius: 5 },
-                origin_point: "check:key-change|component:approvalKeyAccept",
-                rationale: "The key that approves high-risk commands was changed in a way that needs a second look. Whoever holds the new key can approve everything here.",
-            },
-            notes: `Key ${record.key_change.key} was accepted (${record.why}: ${record.reason}). Flagged: ${record.flagged.join("; ")}.`,
-        }, { writeEnabled: true });
-        return undefined;
-    } catch (err) {
-        return err instanceof Error ? err.message : String(err);
-    }
+// Open until a human reviews it, so /health is not ok.
+function openInfraction(repoRoot: string, record: KeyRecord): void {
+    appendInfraction(repoRoot, {
+        schema: "aesir.governance.infraction.v1",
+        infraction_id: `feneris-key-change-${record.seq}-${record.record_hash.slice(0, 12)}`,
+        scope: "trunk",
+        rule_id: "FENERIS.SIGNING.KEY_CHANGE",
+        severity: "warn",
+        status: "open",
+        detected_by: { actor_id: "feneris", method: "key_change" },
+        timestamps: { detected_at: record.created_at },
+        evidence: [{ ref: `signing:${String(record.seq).padStart(6, "0")}.json`, sha256: record.record_hash, kind: "key_record" }],
+        feneris_assessment: {
+            score: { scope: 5, severity: 7, sensitivity: 8, blast_radius: 5 },
+            origin_point: "check:key-change|component:approvalKeyAccept",
+            rationale: "The key that approves high-risk commands was changed in a way that needs a second look. Whoever holds the new key can approve everything here.",
+        },
+        notes: `Key ${record.key_change.key} was accepted (${record.why}: ${record.reason}). Flagged: ${record.flagged.join("; ")}.`,
+    }, { writeEnabled: true });
 }

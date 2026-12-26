@@ -65,7 +65,8 @@ type Known = { seq: number; hash: string; key: string; validAfter: string };
 
 export interface KeyRecords {
     newest?: Known; // the key accepted last, also when its record itself is gone
-    known: Known[];
+    known: Known[]; // everything any source names
+    accepted: Known[]; // the part that enough sources agree on
     problem?: string; // records are lost, damaged or don't check out
 }
 
@@ -100,11 +101,11 @@ function isKnown(k: { [field in keyof Known]?: unknown } | undefined): k is Know
 }
 
 // What the two ledgers say was accepted.
-function readTwins(repoRoot: string): Known[] {
+function readTwins(repoRoot: string): [kintsugi: Known[], audit: Known[]] {
     const kintsugi = recordsWithCode(repoRoot, KINTSUGI_CODE).map(({ change_set: c }) =>
         ({ seq: c?.recordNumber?.to, hash: c?.record?.to, key: c?.key?.to, validAfter: c?.validAfter?.to }));
     const audit = ledgerEntries(repoRoot, LEDGER_EVENT).map((e) => e.data as Partial<Known> | undefined);
-    return [...kintsugi, ...audit].filter(isKnown);
+    return [kintsugi.filter(isKnown), audit.filter(isKnown)];
 }
 
 function ledgerEntries(repoRoot: string, event: string): Array<{ ts: string; data?: unknown }> {
@@ -128,9 +129,15 @@ function ledgerEntries(repoRoot: string, event: string): Array<{ ts: string; dat
 export function readKeyRecords(repoRoot: string): KeyRecords {
     const files = readFiles(repoRoot);
     const twins = readTwins(repoRoot);
-    const known = [...files.flatMap(({ seq, record: r }) => (r ? [{ seq, hash: r.record_hash, key: r.key_change.key, validAfter: r.key_change.validAfter }] : [])), ...twins]
-        .sort((a, b) => a.seq - b.seq);
-    return { known, newest: known[known.length - 1], problem: findProblem(files, twins) };
+    const recorded = files.flatMap(({ seq, record: r }) => (r ? [{ seq, hash: r.record_hash, key: r.key_change.key, validAfter: r.key_change.validAfter }] : []));
+    // One planted record or ledger line must not revoke the approver's good key. So two
+    // sources have to agree, unless the others are gone altogether.
+    const sources = [recorded, ...twins].filter((s) => s.length)
+        .map((s) => new Map(s.map((k) => [JSON.stringify([k.seq, k.hash, k.key, k.validAfter]), k])));
+    const all = new Map(sources.flatMap((s) => [...s]));
+    const inOrder = (entries: Array<[string, Known]>) => entries.map(([, k]) => k).sort((a, b) => a.seq - b.seq);
+    const accepted = inOrder([...all].filter(([id]) => sources.filter((s) => s.has(id)).length >= Math.min(2, sources.length)));
+    return { known: inOrder([...all]), accepted, newest: accepted[accepted.length - 1], problem: findProblem(files, twins.flat()) };
 }
 
 function findProblem(files: ReturnType<typeof readFiles>, twins: Known[]): string | undefined {
@@ -185,12 +192,12 @@ export type KeyAcceptPlan =
 // May this key be accepted, and what would it be flagged for?
 export function planKeyAccept(repoRoot: string, key: TrustedKey, why: KeyChangeReason | undefined, now: number): KeyAcceptPlan {
     const records = readKeyRecords(repoRoot);
-    const { newest, known, problem } = records;
+    const { newest, accepted, problem } = records;
     const same = newest?.key === key.fingerprint;
     if (same && newest.validAfter !== key.validAfter) {
         return { state: "refused", error: "KEY_DATE_CHANGED", detail: `This key was accepted with the date ${newest.validAfter}, not ${key.validAfter}. A new date needs a new key` };
     }
-    if (!same && known.some((k) => k.key === key.fingerprint)) {
+    if (!same && accepted.some((k) => k.key === key.fingerprint)) {
         return { state: "refused", error: "KEY_REVOKED", detail: "This key was replaced earlier and is never accepted again. Make a new key" };
     }
     if (same && !problem) return { state: "nothing" };
@@ -217,12 +224,14 @@ function approvalsBy(repoRoot: string, key: string): OldKeyApprovals {
     return { complete, approvals };
 }
 
-// The Kintsugi twin is saved first and goes again if the record can't be written.
+// The Kintsugi twin is saved first and goes again if the record can't be written, or if
+// beforeSave throws.
 export function appendKeyRecord(
     repoRoot: string,
     plan: Extract<KeyAcceptPlan, { state: "ready" }>,
     signed: SignedApproval & { keyChange: KeyChange },
-    approval: { why: KeyRecord["why"]; reason: string; approvedBy: string }
+    approval: { why: KeyRecord["why"]; reason: string; approvedBy: string },
+    beforeSave?: (record: KeyRecord) => void
 ): KeyRecord {
     const { known, newest, problem } = plan.records;
     const base: Omit<KeyRecord, "record_hash"> = {
@@ -269,6 +278,7 @@ export function appendKeyRecord(
         risk_level: risk,
         blast_radius: ["signed-approvals"],
     }, () => {
+        beforeSave?.(record);
         fs.mkdirSync(recordsDir(repoRoot), { recursive: true });
         const file = recordFile(repoRoot, record.seq);
         const fd = fs.openSync(file, "wx");

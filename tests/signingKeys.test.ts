@@ -2,8 +2,11 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import * as fs from "fs";
 import * as path from "path";
-import { getKintsugiPolicy, readFailures, verifyKintsugiIntegrity } from "../core/kintsugi/memory";
+import { appendRecord, getKintsugiPolicy, readFailures, verifyKintsugiIntegrity } from "../core/kintsugi/memory";
 import { readGovernanceLock, writeGovernanceLock } from "../core/governanceLock";
+import { infractionStorePath } from "../core/feneris";
+import { Ledger } from "../core/ledger";
+import { runLifecycle } from "../core/runLifecycle";
 import { verifyLedgerIntegrity } from "../core/integrity";
 import { getTrulyOpenInfractions } from "../core/monday";
 import { planForIntent } from "../core/planner";
@@ -130,7 +133,7 @@ test("the preview shows what would happen and accepts nothing", linux, async () 
   assert.equal(shown.replaces.validAfter, day(-3));
   assert.match(shown.flagged[0], /not 25 days old yet/);
   assert.equal(fs.readdirSync(dir(s)).length, 1);
-  assert.equal(readKeyRecords(s.root).known.length, 3, "one record and its twins");
+  assert.equal(readKeyRecords(s.root).known.length, 1);
   await assertClosed(s, /another key or date/);
 });
 
@@ -269,6 +272,64 @@ test("an earlier key is never accepted again, also when the records are lost", l
   fs.rmSync(dir(s), { recursive: true });
   assert.equal(out(await accept(s, s.keys.key, "other")).error, "KEY_REVOKED");
   assert.equal(status(s).state, "broken");
+});
+
+for (const where of ["a record file", "an audit ledger line", "a Kintsugi record"]) {
+  test(`${where} planted for another key is a problem, but does not revoke the good key`, linux, async () => {
+    const s = setUp();
+    const other = setUp();
+    acceptNow(other, newKey(other), "lost-key"); // another install's record 2, valid there
+    if (where === "a record file") fs.copyFileSync(file(other, 2), file(s, 2));
+    else if (where === "an audit ledger line") {
+      const { record_hash: hash, key_change: { key, validAfter } } = record(other, 2);
+      new Ledger(s.root).append("x", "signing.key.accepted", { seq: 2, hash, key, validAfter });
+    } else {
+      const twin = (await readFailures(other.root)).filter((k) => k.normalized_error_code === "SIGNING_KEY_CHANGE").pop()!;
+      appendRecord(s.root, twin);
+    }
+    await assertClosed(s, /key record 2|number 2/);
+    const answer = out(await accept(s, s.keys.key, "other"));
+    assert.equal(answer.ok, true, JSON.stringify(answer));
+    assert.ok(answer.recordsProblem);
+    assert.equal(status(s).state, "on", status(s).problem);
+  });
+}
+
+test("a signed command does not run when the audit ledger can't save the approval", linux, async () => {
+  const s = setUp();
+  const { plan, number } = numberFor(s, "propose fixes", ELEVATE);
+  const real = new Ledger(s.root);
+  const ledger = { append: (id: string, event: string, data?: unknown) => (event === "approval.signed" ? { persisted: false } : real.append(id, event, data)) };
+  const r = await runLifecycle({
+    router: s.router, ctx: { repoRoot: s.root, sessionId: "test", ledger }, intent: "propose fixes", input: ELEVATE,
+    stepApprovals: [signFor(s.root, plan, number, s.keys.key)],
+  });
+  assert.match(r.refusal!.reason, /audit_ledger_not_saved.*Nothing ran/);
+  assert.ok(r.receipt);
+  assert.equal(r.writesStarted, undefined);
+  assert.equal(getKintsugiPolicy(s.root).riskTolerance, "WITHIN_TOLERANCE");
+});
+
+test("a flagged change is not accepted when its infraction can't be saved", linux, async () => {
+  const s = setUp();
+  const key = newKey(s);
+  const log = infractionStorePath(s.root);
+  fs.mkdirSync(path.dirname(log), { recursive: true });
+  fs.writeFileSync(log, "{broken\n");
+  assert.equal(out(await accept(s, key, "other")).error, "INFRACTION_LOG_DAMAGED");
+  fs.rmSync(log);
+  if (process.getuid?.() !== 0) {
+    fs.chmodSync(path.dirname(log), 0o500);
+    try {
+      assert.equal((await accept(s, key, "other")).ok, false);
+    } finally {
+      fs.chmodSync(path.dirname(log), 0o700);
+    }
+  }
+  assert.equal(fs.readdirSync(dir(s)).length, 1);
+  assert.equal(readKeyRecords(s.root).problem, undefined, "the Kintsugi twin is gone again");
+  assert.equal(out(await accept(s, key, "other")).ok, true);
+  assert.deepEqual(open(s), [FLAG]);
 });
 
 test("the same key with another date is refused", linux, async () => {

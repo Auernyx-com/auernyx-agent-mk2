@@ -230,8 +230,11 @@ export function createRouter(policy: Policy, capabilities: Record<CapabilityName
 
             // On top of the identity, never instead of it. Re-seal is covered too.
             signed = signing.check({ repoRoot: ctx.repoRoot, capability, planId: ctx.execution.planId, stepId: ctx.execution.stepId }, input, approval);
-            // After a breach this shows what the old key approved.
-            if (signed) ctx.ledger?.append(ctx.sessionId, SIGNED_EVENT, { command: capability, plan: ctx.execution.planId, key: signed.key.fingerprint, reason: approval.reason });
+            // After a breach this shows what the old key approved, so nothing runs without it.
+            if (signed) {
+                const entry = ctx.ledger?.append(ctx.sessionId, SIGNED_EVENT, { command: capability, plan: ctx.execution.planId, key: signed.key.fingerprint, reason: approval.reason }) as { persisted?: boolean } | undefined;
+                if (entry?.persisted === false) throw asRefusal(new Error("audit_ledger_not_saved: the signed approval could not be written to the audit ledger. Nothing ran. Check disk space and permissions on logs/, then try again"));
+            }
         }
 
         const fn = capabilities[capability];

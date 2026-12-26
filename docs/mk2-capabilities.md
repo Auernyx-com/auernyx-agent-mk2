@@ -124,7 +124,7 @@ Important: `.auernyx/kintsugi/` is a protected path. Governed mutations must ref
 - Router: the 5th recovery capability. It runs under Judgment, the governance lock and Kintsugi `FAILED_CLOSED` and clears none of them. It skips the Tier 2 `CONTROLLED` gate.
 - Refused: a key that was replaced earlier (`KEY_REVOKED`), the same key with another date (`KEY_DATE_CHANGED`).
 - Writes (apply only): `.auernyx/provenance/signing/NNNNNN.json` (never rewritten, each chained to the one before), a Kintsugi record (`SIGNING_KEY_CHANGE`), an audit ledger entry (`signing.key.accepted`) and the receipt.
-- Flagged: `other`, `scheduled` before day 25 of the old key, and lost or damaged key records. Then the Kintsugi record is `ELEVATED` and an infraction `FENERIS.SIGNING.KEY_CHANGE` is open, so `/health` is not ok until `infraction review`.
+- Flagged: `other`, `scheduled` before day 25 of the old key, and lost or damaged key records. Then the Kintsugi record is `ELEVATED` and an infraction `FENERIS.SIGNING.KEY_CHANGE` is open, so `/health` is not ok until `infraction review`. If that infraction can't be saved, the key is not accepted (`INFRACTION_LOG_DAMAGED` when the log is damaged).
 - `breach`: the answer and the key record list what the old key approved on this install, from the audit ledger (`approval.signed`). `complete: false` means that ledger is damaged or was started again.
 
 ### 10) rollbackKnownGood
@@ -635,7 +635,8 @@ The typed name, APPLY, the lock and Judgment all still count.
 - `/etc/auernyx/approvers` holds exactly one public key and the day it starts: `approver namespaces="auernyx-approval",valid-after="20261226" ssh-ed25519 AAAA...`. It counts for every Mk2 on the PC. It must be a plain file owned by root that nobody else can change, in a folder that is too. If it is there but isn't like that, can't be read, is empty, has a second key, no date, a date that is wrong or in the future, or a line in another form, these commands are refused. No setting or environment variable moves it.
 - Each install accepts the key once, with `signing accept-key --apply`, and again after every change. Until then, and whenever the key or its date differs from the accepted one, these commands are refused.
 - Once a key was accepted, a missing key file doesn't turn signing off: these commands are refused.
-- An earlier key is revoked for good.
+- An earlier key is revoked for good. For that, two of the key records, the Kintsugi ledger and the audit ledger must agree, or whichever of them still name any key.
+- A signed approval that can't be written to the audit ledger is refused, and nothing runs.
 - Every accepted key has a record in `.auernyx/provenance/signing/`, and both ledgers know its hash. An edited or deleted record means these commands are refused. Put the files back, or accept the key again: that starts a new chain, names what was lost, and is flagged.
 - The private key is `~/.config/auernyx/approver_key`. The CLI shows what is being signed, then `ssh-keygen` asks for the passphrase in the terminal. There is no flag for the passphrase. The CLI refuses a key without a passphrase, because that one signs without asking anybody. A security key's file needs one too. The daemon can't tell: a signature looks the same either way.
 - What is signed: the repo, the command with its input (as the plan ID), the step, name, reason, flags, rollback points, time, and a one-time number. The number comes from the side that checks (`result.signing` in the `/plan` answer), works once, for 5 minutes, and not after a restart.
