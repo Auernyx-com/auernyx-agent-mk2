@@ -273,6 +273,14 @@ If the daemon works on another repo, or is too old to say which one, nothing run
 `--local` runs the command without the daemon. It compares folder paths, so a daemon on another machine or in
 a container only works from the CLI if the repo has the same path there.
 
+Give different repos different secrets, on every machine. The ones the daemons make by themselves already are.
+The path can't tell two repos apart that sit at the same path on two machines: if they share an `AUERNYX_SECRET`
+(or a `daemon.secret` in the config), a command typed in one, writes included, can run in the other. With
+different secrets the daemon refuses it. This counts for VS Code too. Only a CLI or VS Code that is meant to use
+a daemon on another machine needs that daemon's secret. A full copy of a repo folder takes
+`.auernyx/daemon.secret` along: stop the copy's daemon, delete that file in the copy, and start the daemon again
+to make a new one.
+
 ---
 
 ## Smoke Tests (Safe / Read-Only First)
