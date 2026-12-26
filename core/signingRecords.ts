@@ -211,14 +211,16 @@ const CLOCK_SLACK_MS = 5 * 60_000;
 export function clockProblem(repoRoot: string, now: number): string | undefined {
     const file = path.join(repoRoot, "logs", "ledger.ndjson");
     const lines = fs.existsSync(file) ? fs.readFileSync(file, "utf8").split("\n") : [];
-    const start = lines.map((l) => l.includes(`"${LEDGER_EVENT}"`)).lastIndexOf(true) + 1;
-    for (const line of lines.slice(start)) {
-        let ts: unknown;
+    const entries = lines.flatMap((line) => {
         try {
-            ts = JSON.parse(line).ts;
+            return [JSON.parse(line) as { ts?: unknown; event?: unknown }];
         } catch {
-            continue; // the ledger's own check reports it
+            return []; // the ledger's own check reports it
         }
+    });
+    // By its event: the same words in a typed command or a reason must not count.
+    const start = entries.map((e) => e?.event === LEDGER_EVENT).lastIndexOf(true) + 1;
+    for (const { ts } of entries.slice(start).filter(Boolean)) {
         if (Date.parse(String(ts)) > now + CLOCK_SLACK_MS) {
             return `this PC's clock says ${new Date(now).toISOString()}, but the audit ledger already has an entry from ${ts}. Set the clock right. If the clock was ahead before and is right now, accept a new key`;
         }

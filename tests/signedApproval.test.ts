@@ -455,10 +455,10 @@ test("CLI: with signing on, an older daemon that knows nothing about it gets no 
     assert.equal(tolerance(s.root), "WITHIN_TOLERANCE");
     fs.rmSync(s.keys.approversFile);
     signing.forPlan = () => ({ state: "off" }); // one from before the key records
-    assert.match((await cli(s, { port: daemon.port })).out, /Restart the daemon\. Nothing ran\./);
+    assert.match((await cli(s, { port: daemon.port })).out, /REFUSE_SYSTEM_LOCKED/);
     signing.forPlan = () => undefined;
     fs.rmSync(path.join(s.root, ".auernyx", "provenance", "signing"), { recursive: true });
-    assert.match((await cli(s, { port: daemon.port })).out, /Restart the daemon\. Nothing ran\./);
+    assert.match((await cli(s, { port: daemon.port })).out, /REFUSE_SYSTEM_LOCKED/);
     assert.equal(tolerance(s.root), "WITHIN_TOLERANCE");
   } finally {
     daemon.close();

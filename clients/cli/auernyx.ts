@@ -22,7 +22,7 @@ import { capabilityRequiresApproval, CapabilityName, getCapabilityMeta } from ".
 import { runLifecycle } from "../../core/runLifecycle";
 import { loadConfig } from "../../core/config";
 import { planForIntent } from "../../core/planner";
-import { needsSignature, SignedApprovals } from "../../core/signedApproval";
+import { needsSignature, runsWithOldKey, SignedApprovals } from "../../core/signedApproval";
 import { reportedFailure, stillLockedMessage } from "../../core/reportedFailure";
 import { isAuernyxRepo, notAuernyxRepo } from "../../core/sealState";
 import { DISPOSITION_DECISIONS } from "../../core/monday";
@@ -522,6 +522,9 @@ async function main() {
             };
         }
     }
+    // A daemon from before the key limit would run this. Without it, it is refused here, with a receipt.
+    if (keyLimit?.locked && daemonResp?.error === "step_approval_required" && daemonResp.capability
+        && !runsWithOldKey(daemonResp.capability as CapabilityName, daemonInput)) daemonResp = null;
     if (daemonResp !== null) {
         if (
             daemonResp !== null &&

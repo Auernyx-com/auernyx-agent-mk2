@@ -6,6 +6,7 @@ import { mondaySystemStatus } from "../capabilities/mondaySystemStatus";
 import { sha256Hex, stableStringify } from "../core/crypto";
 import { readGovernanceLock, writeGovernanceLock } from "../core/governanceLock";
 import { getKintsugiPolicy } from "../core/kintsugi/memory";
+import { Ledger } from "../core/ledger";
 import { planForIntent } from "../core/planner";
 import type { CapabilityName } from "../core/policy";
 import { runsWithOldKey } from "../core/signedApproval";
@@ -144,10 +145,28 @@ test("the clock: small differences don't count, and a new key is the way out aft
   assert.equal(limit(s), undefined);
   append(s, minutes(60));
   assert.match(limit(s)!.message, /clock/);
+  new Ledger(s.root).append("t", "lifecycle.refused", { intent: "signing.key.accepted" });
+  assert.match(limit(s)!.message, /clock/, "typing the name of the event is no way out");
   const key = s.keys.makeKey("next");
   s.keys.trust(key);
   acceptNow(s, key, "lost-key");
   assert.equal(limit(s), undefined);
+});
+
+test("CLI: an older daemon that doesn't know the limit gets no write", linux, async () => {
+  const s = setUpCli({ validAfter: day(-30) });
+  const signing = asDaemon(s.keys);
+  signing.keyLimit = () => undefined;
+  const daemon = await startTestDaemon(s.root, { writeEnabled: true, signing });
+  try {
+    const r = await cli(s, { port: daemon.port });
+    assert.equal(r.code, 3, r.out);
+    assert.match(r.out, /REFUSE_SYSTEM_LOCKED/);
+    assert.doesNotMatch(r.out, /You are signing/);
+    assert.equal(getKintsugiPolicy(s.root).riskTolerance, "WITHIN_TOLERANCE");
+  } finally {
+    daemon.close();
+  }
 });
 
 test("without a key file and without records signing is off, and nothing is locked", linux, () => {
