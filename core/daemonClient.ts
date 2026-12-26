@@ -304,7 +304,8 @@ export async function tryRunViaDaemon(
                 capability,
                 error: "step_approval_required",
                 // Include plan so callers can decide whether to auto-approve READ_ONLY flows.
-                result: { plan },
+                // signing: the one-time number, when the command needs a signature.
+                result: { plan, signing: planJson.result?.signing },
                 daemonRepoRoot
             };
         }

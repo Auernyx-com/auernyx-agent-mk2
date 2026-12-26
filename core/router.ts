@@ -9,6 +9,7 @@ import { asRefusal, RouterRefusalError } from "./governanceRefusal";
 import { judgmentInForce } from "./provenance";
 import { isRiskToleranceFailClosed, readKintsugiPolicy } from "./kintsugi/memory";
 import type { PlanStep } from "./planner";
+import { SignedApprovals } from "./signedApproval";
 
 export interface Intent {
     raw: string;
@@ -88,7 +89,7 @@ const COMMANDS: Array<[RegExp, CapabilityName]> = ([
     ["skadi|lead scan|lead gen", "skadiLeadScan"],
 ] as Array<[string, CapabilityName]>).map(([command, name]) => [new RegExp(`^(${command})(?=$|[ .,:;!?])`), name]);
 
-export function createRouter(policy: Policy, capabilities: Record<CapabilityName, CapabilityFn>): Router {
+export function createRouter(policy: Policy, capabilities: Record<CapabilityName, CapabilityFn>, signing = new SignedApprovals()): Router {
     async function runInternal(capability: CapabilityName, ctx: RouterContext, input?: unknown, approval?: Approval): Promise<unknown> {
         // Block any direct execution that isn't explicitly marked as plan-based.
         if (!ctx.execution) {
@@ -208,6 +209,9 @@ export function createRouter(policy: Policy, capabilities: Record<CapabilityName
                     throw new RouterRefusalError("no_authority", "REFUSE_NO_AUTHORITY", provided?.trim() ? "WRONG_IDENTITY" : undefined);
                 }
             }
+
+            // On top of the identity, never instead of it. Re-seal is covered too.
+            signing.check({ repoRoot: ctx.repoRoot, capability, planId: ctx.execution.planId, stepId: ctx.execution.stepId }, input, approval);
         }
 
         const fn = capabilities[capability];

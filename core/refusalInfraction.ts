@@ -8,13 +8,18 @@ import type { RefusalRule } from "./governanceRefusal";
 
 // The refusals that mean somebody tried something they may not do. An open
 // infraction turns /health to 503 until a human reviews it, so slips (no APPLY,
-// no identity, writes off) and states a Feneris scan already reports (lock,
+// no identity, no signature, writes off) and states a Feneris scan already reports (lock,
 // Judgment, FAILED_CLOSED) are not here. Those have their receipt and ledger entry.
 const RULES: Record<RefusalRule, { severity: "warn" | "error"; score: FenerisScore; rationale: string }> = {
     WRONG_IDENTITY: {
         severity: "warn",
         score: { scope: 3, severity: 5, sensitivity: 7, blast_radius: 2 },
         rationale: "A writing command was approved with an identity that is not the approver (for a re-seal: the one named in the seal). A typing mistake, or somebody without the authority to approve.",
+    },
+    WRONG_SIGNATURE: {
+        severity: "warn",
+        score: { scope: 3, severity: 7, sensitivity: 7, blast_radius: 2 },
+        rationale: "A high-risk command was approved with a signature that is not the approver's, or that was made for something else. A mix-up of keys, or somebody without the authority to approve.",
     },
     NOT_ALLOWLISTED: {
         severity: "warn",

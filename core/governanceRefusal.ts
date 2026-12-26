@@ -36,7 +36,7 @@ export class GovernanceRefusalError extends Error {
 }
 
 // What a refusal is recorded as in the Feneris infraction log (refusalInfraction.ts).
-export type RefusalRule = "WRONG_IDENTITY" | "NOT_ALLOWLISTED" | "PROTECTED_PATH" | "AUDIT_INVARIANT";
+export type RefusalRule = "WRONG_IDENTITY" | "WRONG_SIGNATURE" | "NOT_ALLOWLISTED" | "PROTECTED_PATH" | "AUDIT_INVARIANT";
 
 // A gate in the router, or the re-seal's own approver check, said no. It carries its own code, so nobody has to guess
 // it from the text. rule is set only when the refusal is also an infraction.

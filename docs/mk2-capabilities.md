@@ -113,7 +113,8 @@ Important: `.auernyx/kintsugi/` is a protected path. Governed mutations must ref
 - Seal damage (`genesis_deleted`, `genesis_parse_error`, `genesis_hash_mismatch`, `seal_chain_broken`): re-sealable with approval (Justin, 2026-11-27). The approver is checked against the last surviving sealed copy; if none survived it refuses (`NO_SEALED_COPY`). The new seal is an anchor: verification restarts there, and it pins `genesis.json` as it is (sha256) or as absent.
 - Router: the 4th recovery capability. It runs under Judgment, the governance lock and Kintsugi `FAILED_CLOSED`, and skips the Tier 2 `CONTROLLED` gate (like `governanceUnlock`, it would otherwise have no way to run). It never clears the lock or `FAILED_CLOSED`. The router doesn't check the config's `approverIdentity` for it; the capability checks the sealed one before writing anything.
 - Seals from before 2026-11-27 have no sealed copy, so they can't name an approver (`SEALED_APPROVER_UNKNOWN`): put the config back as sealed and run once with writes enabled (the copy is written then, proven by the governance hash), then change it again and re-seal.
-- Limit: seals and approvals are plain hashes and plain-text identities with no key. This gives a legitimate change a record; it does not stop someone with file access from forging one. Signed approvals are the real fix (to-do).
+- Limit: a seal is a plain hash with no key. It gives a legitimate change a record; it does not stop someone with file access from forging one. The approval of a re-seal is signed once signed approvals are on (see "Signed approvals").
+- With signed approvals on, the CLI can only preview a re-seal, and there is no ready-made client yet that signs one. Its approval has to be signed by hand for the daemon API.
 
 ### 10) rollbackKnownGood
 - Purpose: List or restore a Kintsugi Known Good Snapshot (policy rollback).
@@ -607,6 +608,27 @@ Current tiers (policy metadata, `core/policy.ts` — ground truth as of 2026-11-
 - Tier 2 (high-risk, approval required): `docker`, `rollbackKnownGood`, `governanceUnlock`, `provenanceReseal`, `skjoldrFirewallApplyProfile`, `skjoldrFirewallApplyRulesetFile`, `skjoldrFirewallExportBaseline`, `skjoldrFirewallRestoreBaseline`
 
 Note: tier is a risk class, not read/write status, so `fenerisPrep` and `baselinePost` sit at tier 1 although they are read-only. The clients approve read-only commands automatically, with one exception: VS Code still asks for `fenerisPrep`, because it can add to the infraction log. The CLI does not ask.
+
+### Signed approvals
+
+A typed name proves nothing: the approver's name is in the config. With signed approvals on, these commands also need a signature made with the approver's private key:
+
+- every Tier 2 write, except the preview of a re-seal
+- `proposeFixes` with `apply`, except `enter-failed-closed`, which only tightens
+
+The typed name, APPLY, the lock and Judgment all still count.
+
+**Not finished: don't turn it on yet.** It is off until `/etc/auernyx/approvers` exists. Until then everything works as before; the daemon at its start, and the CLI on such a command, warn that it is off. Deleting that file turns signing off again, and there is no way yet to change or revoke a key.
+
+- `/etc/auernyx/approvers` holds one public key per line: `approver namespaces="auernyx-approval" ssh-ed25519 AAAA...`. It counts for every Mk2 on the PC. It must be a plain file owned by root that nobody else can change, in a folder that is too. If it is there but isn't like that, can't be read, is empty, or has a line in another form, these commands are refused. No setting or environment variable moves it.
+- The private key is `~/.config/auernyx/approver_key`. The CLI shows what is being signed, then `ssh-keygen` asks for the passphrase in the terminal. There is no flag for the passphrase. Make the key with one: Mk2 does not check that, and a key without a passphrase signs without asking anybody.
+- What is signed: the repo, the command with its input (as the plan ID), the step, name, reason, flags, rollback points, time, and a one-time number. The number comes from the side that checks (`result.signing` in the `/plan` answer), works once, for 5 minutes, and not after a restart.
+- Refused as `REFUSE_NO_AUTHORITY` with a receipt, nothing changed. A wrong signature also opens an infraction (`FENERIS.REFUSAL.WRONG_SIGNATURE`); a missing, used or old one does not.
+- The receipt keeps the signature (`approvals.ndjson`) and the exact text it was made for (`signed-approval.<step>.txt`), so `ssh-keygen -Y verify` can check it again later.
+- VS Code and the `/ui` page can't sign: use the CLI. Linux only; anywhere else it stays off.
+- Restart a daemon that was started with an older version: it doesn't check signatures. With signing on, the CLI won't send these commands to one.
+
+It does not stop someone who can edit the Mk2 files or run their own copy, or someone with the admin password. A bad program running as you can copy the key file and record the passphrase. It covers a command's input, not the contents of a file that input names.
 
 ---
 

@@ -2,6 +2,7 @@ import { capabilityRequiresApproval, createPolicy, getCapabilityMeta, isKnownCap
 import { createState } from "./state";
 import { Ledger } from "./ledger";
 import { createRouter, Router } from "./router";
+import { SignedApprovals, SIGNING_OFF_WARNING } from "./signedApproval";
 import { loadConfig } from "./config";
 import { ApprovalRequiredError, isValidApproval } from "./approvals";
 
@@ -121,9 +122,10 @@ export interface AuernyxCore {
     router: Router;
     ledger: Ledger;
     sessionId: string;
+    signing: SignedApprovals;
 }
 
-export function createCore(repoRoot: string): AuernyxCore {
+export function createCore(repoRoot: string, signing = new SignedApprovals()): AuernyxCore {
     const state = createState();
     const policy = createPolicy(repoRoot);
     const cfg = loadConfig(repoRoot);
@@ -194,14 +196,15 @@ export function createCore(repoRoot: string): AuernyxCore {
         kennrDesignDiff,
         skadiLeadScan,
         fenerisSecurityStatus,
-    });
+    }, signing);
 
     ledger.append(state.sessionId, "core.start", { repoRoot, provenance: prov.ok ? "PASS" : "FAIL" });
 
     return {
         router,
         ledger,
-        sessionId: state.sessionId
+        sessionId: state.sessionId,
+        signing
     };
 }
 
@@ -1030,11 +1033,11 @@ export function assertSafeToBind(host: string, secretConfigured: boolean): void 
     );
 }
 
-export function startDaemon(repoRoot: string) {
+export function startDaemon(repoRoot: string, signing?: SignedApprovals) {
     if (!isAuernyxRepo(repoRoot)) throw new Error(`refusing to start. ${notAuernyxRepo(repoRoot)}`);
     const instance = acquireSingleInstanceLock(repoRoot);
     try {
-        return startLockedDaemon(repoRoot, instance);
+        return startLockedDaemon(repoRoot, instance, signing);
     } catch (e) {
         // A start that fails must not leave its lock for the next one to trip on.
         instance.release();
@@ -1055,7 +1058,7 @@ function numberSetting(name: string, fallback: number, min = 1, max?: number): n
 // Pages that can fail without a body being read; anything else is "other".
 const GET_ROUTES = ["/ui", "/health", "/obsidian-judgment", "/ledger", "/config", "/receipts"];
 
-function startLockedDaemon(repoRoot: string, instance: { release: () => void }) {
+function startLockedDaemon(repoRoot: string, instance: { release: () => void }, signing?: SignedApprovals) {
     const cfg = loadConfig(repoRoot);
     const host = process.env.AUERNYX_HOST?.trim() || cfg.daemon.host;
     const port = numberSetting("AUERNYX_PORT", cfg.daemon.port, 0, 65535);
@@ -1084,7 +1087,7 @@ function startLockedDaemon(repoRoot: string, instance: { release: () => void }) 
         return true;
     }
 
-    const core = createCore(repoRoot);
+    const core = createCore(repoRoot, signing);
     core.ledger.append(core.sessionId, "daemon.start", { host, port, repoRoot });
 
     // Refusals go to the ledger, at most one entry per reason per minute: a web
@@ -1577,6 +1580,8 @@ function startLockedDaemon(repoRoot: string, instance: { release: () => void }) 
                             receipt: lifecycle.receipt,
                             // So the client can tell which repo it would change.
                             repoRoot: path.resolve(repoRoot),
+                            // Only for a command that needs a signature: the one-time number to sign.
+                            signing: core.signing.forPlan(lifecycle.plan),
                         }
                     } satisfies DaemonRunResponse);
                 }
@@ -1675,6 +1680,11 @@ function startLockedDaemon(repoRoot: string, instance: { release: () => void }) 
         // The file, never the secret itself.
         // eslint-disable-next-line no-console
         if (secretSavedAt) console.log(`Secret for the /ui page is in ${secretSavedAt} (same one every start)`);
+        const keyFile = core.signing.keyFile();
+        // eslint-disable-next-line no-console
+        if (keyFile.state === "off") console.error(SIGNING_OFF_WARNING);
+        // eslint-disable-next-line no-console
+        if (keyFile.state === "broken") console.error(`WARNING: the trusted key file can't be used, so high-risk commands are refused: ${keyFile.problem}`);
     });
 
     const cleanup = () => {

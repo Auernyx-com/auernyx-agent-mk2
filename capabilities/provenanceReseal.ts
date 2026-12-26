@@ -31,8 +31,8 @@ import { describeChanges } from "../core/sealedCopy";
 //
 // Limit: the seal and these approvals are plain hashes and plain-text
 // identities with no key. This gives a legitimate change a record; it does not
-// stop someone with file access from forging one. Signed approvals are the
-// real fix (to-do).
+// stop someone with file access from forging one. Signed approvals
+// (core/signedApproval.ts) put a key on the approval; the seal still has none.
 
 type ProvenanceResealInput = { apply?: boolean; governanceHash?: string };
 
