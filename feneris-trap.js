@@ -77,13 +77,14 @@ function keepAlive(ctx, promise) {
   if (ctx?.waitUntil) ctx.waitUntil(promise);
 }
 
-// One day's hits since `since`. A day is listed oldest first, a page at a time;
-// reading stops once there are enough to escalate. `more` means it stopped early.
+// One day's hits since `since`. Names sort by time, so older hits are skipped, not
+// read. Reading stops once there are enough to escalate; `more` says it stopped early.
 async function countDay(env, prefix, since) {
+  const startAfter = `${prefix}rcpt_${since.toString(16).padStart(12, '0')}`;
   let count = 0;
   let cursor;
   do {
-    const page = await twice(() => env.AVRS_DATA.list({ prefix, cursor }));
+    const page = await twice(() => env.AVRS_DATA.list({ prefix, startAfter, cursor }));
     count += page.objects.filter(obj => timeOf(obj.key.slice(prefix.length)) >= since).length;
     cursor = page.truncated ? page.cursor : undefined;
   } while (cursor && count <= ESCALATION_THRESHOLD);
@@ -110,24 +111,29 @@ function logEvent(env, ctx, type, ip, tid, extra = {}) {
 // Nobody sends this many IDs by accident, so more than the limit counts as a find
 // too: otherwise made-up IDs could hide a real one.
 async function checkCanary(env, network, request, bodyText) {
-  const plainUrl = request.url.replace(/%([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
   const places = {
-    address: plainUrl,
+    address: request.url,
     headers: [...request.headers.values()].join('\n'),
     body: bodyText,
   };
   const found = new Map();
+  let tooManyIn = null;
   for (const [place, text] of Object.entries(places)) {
-    for (const [match] of text.matchAll(TRAP_ID)) {
+    const plain = text.replace(/%([0-9a-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
+    for (const [match] of plain.matchAll(TRAP_ID)) {
       const tid = match.toLowerCase();
       if (found.has(tid)) continue;
-      if (found.size >= MAX_IDS_CHECKED) return { tid: null, place, tooMany: true };
+      if (found.size >= MAX_IDS_CHECKED) {
+        tooManyIn ??= place;
+        break;
+      }
       found.set(tid, place);
     }
   }
   const hits = await Promise.all([...found].map(async ([tid, place]) =>
     (await twice(() => env.AVRS_DATA.head(hitKey(network, tid)))) ? { tid, place } : null));
-  return hits.find(Boolean) ?? null;
+  const hit = hits.find(Boolean) ?? null;
+  return tooManyIn ? { tid: null, place: tooManyIn, ...hit, tooMany: true } : hit;
 }
 
 /**

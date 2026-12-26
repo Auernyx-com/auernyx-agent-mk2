@@ -38,16 +38,17 @@ function bucket(fail = () => false, { oneWritePerSecond = false } = {}) {
       files.set(key, { value, etag: String(++version), uploaded: new Date() });
       return { key };
     },
-    async list({ prefix, cursor }) {
+    async list({ prefix, cursor, startAfter = "" }) {
+      lists++;
       await check("list", prefix);
-      const keys = [...files.keys()].filter(key => key.startsWith(prefix)).sort();
+      const keys = [...files.keys()].filter(key => key.startsWith(prefix) && key > startAfter).sort();
       const from = Number(cursor ?? 0);
       const truncated = from + 25 < keys.length;
       return { objects: keys.slice(from, from + 25).map(key => ({ key })), truncated, ...(truncated ? { cursor: String(from + 25) } : {}) };
     },
   };
 }
-let aiCalls = 0;
+let aiCalls = 0, lists = 0;
 const AI = { run: async () => { aiCalls++; await tick(); return { response: "an answer" }; } };
 const make = AVRS_DATA => ({ AI, AVRS_DATA, AVRS_API_KEY: "key" });
 async function call(env, url, { method = "GET", body, ip = "192.0.2.1", login = false, extra = {} } = {}) {
@@ -334,7 +335,7 @@ test("a day with too many trap hits to list at once stays closed", () => {
 test("a trap ID is noticed in the address, the headers and the body, and header values are not logged", () => {
   const results = run(`
     const results = [];
-    for (const place of ["address", "query", "encoded", "headers", "body"]) {
+    for (const place of ["address", "query", "encoded", "headers", "body", "encoded body"]) {
       const b = bucket();
       const id = (await call(make(b), "/nope")).body.receipt_id;
       const [url, options] = {
@@ -343,6 +344,7 @@ test("a trap ID is noticed in the address, the headers and the body, and header 
         encoded: ["/receipts/" + id.replace("_", "%5F"), {}],
         headers: ["/nope", { extra: { "X-Receipt": id, "X-Secret": "hunter2" } }],
         body: ["/nope", { method: "POST", body: { id } }],
+        "encoded body": ["/nope", { method: "POST", body: { id: id.replace("_", "%5F") } }],
       }[place];
       const status = (await call(make(b), url, options)).status;
       const text = [...b.files.values()].map(file => file.value).join("");
@@ -350,7 +352,7 @@ test("a trap ID is noticed in the address, the headers and the body, and header 
       results.push({ status, found: follow?.found_in, same: follow?.trap_id === id, leaked: text.includes("hunter2") });
     }
     print(results);`);
-  assert.deepEqual(results.map((r: any) => r.found), ["address", "address", "address", "headers", "body"]);
+  assert.deepEqual(results.map((r: any) => r.found), ["address", "address", "address", "headers", "body", "body"]);
   for (const r of results) {
     assert.equal(r.status, 403);
     assert.equal(r.same, true);
@@ -382,6 +384,17 @@ test("made-up trap IDs can't hide a real one", () => {
   assert.deepEqual(result, { status: 403, tooMany: true });
 });
 
+test("many real trap IDs sent back at once: the log still names one", () => {
+  const follow = run(`
+    const b = bucket();
+    const id = (await call(make(b), "/nope")).body.receipt_id;
+    const fakes = Array.from({ length: 20 }, () => "rcpt_" + crypto.randomUUID().replaceAll("-", ""));
+    await call(make(b), "/nope", { method: "POST", body: [id, ...fakes] });
+    const follow = [...b.files.values()].map(file => JSON.parse(file.value)).find(e => e.type === "HONEYPOT_FOLLOW");
+    print({ named: follow.trap_id === id, tooMany: follow.too_many_ids });`);
+  assert.deepEqual(follow, { named: true, tooMany: true });
+});
+
 test("the trap's work is kept alive when the visitor hangs up", () => {
   const result = run(`
     const b = bucket();
@@ -401,12 +414,14 @@ test("yesterday's old trap hits don't count, however many there are", () => {
     at("2027-01-04T00:30:00Z");
     await many(60, () => call(make(b), "/nope"));
     at("2027-01-05T23:00:00Z");
+    lists = 0;
     const quiet = (await call(make(b), "/nope")).status;
+    const listsUsed = lists;
     at("2027-01-04T23:30:00Z");
     await many(3, () => call(make(b), "/nope"));
     at("2027-01-05T23:10:00Z");
-    print({ quiet, busy: (await call(make(b), "/nope")).status });`);
-  assert.deepEqual(result, { quiet: 200, busy: 403 });
+    print({ quiet, listsUsed, busy: (await call(make(b), "/nope")).status });`);
+  assert.deepEqual(result, { quiet: 200, listsUsed: 2, busy: 403 });
 });
 
 test("a trap hit is kept and logged even when reading storage fails", () => {
