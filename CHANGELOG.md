@@ -1,5 +1,10 @@
 # Changelog
 
+## 2026-12-26 — The trap notices backslash codes in the path of an address
+
+- **Trap IDs:** noticed when a character in the path is written as `\x5f`, `\u005f` or `\u{5f}` too. Before, these
+  were noticed only in the query, the headers and the body, because the path gets `/` instead of `\`.
+
 ## 2026-12-26 — The trap notices IDs written with more kinds of codes
 
 - **Trap IDs:** noticed when characters are written as `%u005f`, `\x5f`, `\u{5f}`, `&#95;` or `&#x5f;` too, also

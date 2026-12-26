@@ -148,8 +148,8 @@ export async function readBody(request, maxBytes, maxMs) {
 }
 
 // One round of decoding %5f, %u005f, &#95;, &#x5f;, \u005f, \u{5f} and \x5f. &amp; is decoded
-// because it can start an HTML code. Not noticed: other ways to write a character, an HTML code
-// without its ";" before a digit, and a backslash in the path, which the URL parser makes a "/".
+// because it can start an HTML code. Not noticed: other ways to write a character, and an HTML
+// code without its ";" before a digit.
 // Of the backslashes only one before each "u" or "x" stays: the rest would split an ID, and
 // a long run of them is slow to search. A decoded "u" or "x" can belong to an inner code, so
 // it is marked with \0, which becomes a backslash unless a "%" or "&#" already starts that code.
@@ -185,8 +185,10 @@ function decode(text) {
 // too: otherwise made-up IDs could hide a real one. So does a body not read to the
 // end, and text still encoded after the last round.
 async function checkCanary(env, network, request, body) {
+  // The URL parser makes a "\" in the path a "/", so the path is also checked with each "/" as a "\".
+  const path = new URL(request.url).pathname.replaceAll('/', '\\');
   const places = {
-    address: request.url,
+    address: `${request.url}\n${path}`,
     headers: [...request.headers.values()].join('\n'),
     body: body.text,
   };

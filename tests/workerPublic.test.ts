@@ -619,6 +619,35 @@ test("a trap ID written with %u, \\x, \\u{} or HTML codes is noticed, and named 
   assert.deepEqual(answers, Array(codes.length).fill({ status: 403, named: true, still: false }));
 });
 
+test("a trap ID with backslash codes in the path of the address is noticed, and named in the log", () => {
+  const codes = ["\\x5f", "\\X5F", "\\u005f", "\\u{5f}", "\\\\x5f", "\\%785f", "\\x5cx5f"];
+  const answers = run(`
+    const spell = id => [...id].map(char => "\\\\x" + char.charCodeAt(0).toString(16)).join("");
+    const answers = [];
+    for (const write of [...${JSON.stringify(codes)}.map(code => id => id.replace("_", () => code)), spell]) {
+      const b = bucket();
+      const env = make(b);
+      const id = (await call(env, "/nope")).body.receipt_id;
+      const { status } = await call(env, "/a/" + write(id));
+      const event = [...b.files].filter(([key]) => key.startsWith("honeypot/events/"))
+        .map(([, file]) => JSON.parse(file.value)).find(e => e.type === "HONEYPOT_FOLLOW");
+      answers.push({ status, named: event?.trap_id === id, place: event?.found_in,
+        logged: event?.follow_address === new URL("https://worker.test/a/" + write(id)).href });
+    }
+    print(answers);`);
+  assert.deepEqual(answers, Array(codes.length + 1).fill({ status: 403, named: true, place: "address", logged: true }));
+});
+
+test("ordinary paths with /x and /u in them are not a find", () => {
+  const paths = ["/xmlrpc.php", "/users/xavier", "/x41/x42/x43", "/u0041/u/1234", "/xbox/x86/x64", "/a%/20b", "/u{12}/x",
+    "/x5fx5f/u005f/x5f", "/rcpt/x5f" + "0".repeat(32)];
+  const statuses = run(`
+    const statuses = [];
+    for (const path of ${JSON.stringify(paths)}) statuses.push((await call(make(bucket()), path)).status);
+    print(statuses);`);
+  assert.deepEqual(statuses, Array(paths.length).fill(200));
+});
+
 test("ordinary text with codes in it is not a find, and a code for no real character breaks nothing", () => {
   const texts = ["C:\\users\\xavier\\x86", "100%u &amp; more", "&lt;b&gt; it&#39;s &#128512;", "\\xff \\u{1f600}",
     "&#99999999999999999999;", "&#x" + "f".repeat(400) + ";", "\\u{ffffffffff}"];
