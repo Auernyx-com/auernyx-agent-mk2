@@ -1,5 +1,20 @@
 # Changelog
 
+## 2026-12-26 — Refusals say what they are
+
+- **Five new codes:** `REFUSE_SYSTEM_LOCKED` (governance lock or FAILED_CLOSED), `REFUSE_JUDGMENT_ACTIVE`,
+  `REFUSE_NO_AUTHORITY`, `REFUSE_NOT_ALLOWLISTED` and `REFUSE_BY_COMMAND` (the command itself refused;
+  the reason says why). No code was renamed, the reasons are the same, and what is refused hasn't changed.
+- **Receipts:** `protected_path_violation` is true only when a protected path was refused.
+- **Feneris:** a wrong identity, a command that is not on the allowlist, a protected path or a broken
+  audit record now opens an infraction, so `/health` answers 503 until it is reviewed. The same refusal
+  of the same command adds no second one while the first is open. With writes off, nothing is saved.
+  Re-seal and unlock report a wrong approver or a broken record in their own answer: no infraction.
+- **CLI:** `infraction review --id <ID> --decision <decision> --reason <text> --apply` records a decision.
+  Before, only the daemon API could. A decision that wasn't saved now answers `ok: false` (exit code 6).
+- **VS Code:** advice for the new codes, and the "Run Scan" button shows during Obsidian's Judgment.
+- **Kotlin verifier:** has the same five codes.
+
 ## 2026-12-26 — The trap notices IDs that are encoded more than once
 
 **Not live yet:** merging does not deploy the Worker.

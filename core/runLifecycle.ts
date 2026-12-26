@@ -13,11 +13,18 @@ import { sha256Hex, stableStringify } from "./crypto";
 import { computeReceiptHash, RECEIPT_HASH_VERSION } from "./receiptHash";
 import { gitStatusPorcelain, isDirtyPorcelain } from "./git";
 import { canonGitignoreStatus, computePlanHash, computePseudoDiff, loadVsCodePolicy } from "./vscodePolicy";
-import { GovernanceRefusalError, isBeforeAnyChange } from "./governanceRefusal";
+import { GovernanceRefusalError, isBeforeAnyChange, RouterRefusalError, type RefusalRule } from "./governanceRefusal";
+import { recordRefusalInfraction } from "./refusalInfraction";
 import { getApproverIdentity } from "./kintsugi/memory";
 
 type DecisionCode = "OK_PREVIEW_ONLY" | "OK_APPLIED";
+// Locked: the Kotlin verifier has the same list (DecisionCodes.kt).
 type RefusalCode =
+    | "REFUSE_SYSTEM_LOCKED"
+    | "REFUSE_JUDGMENT_ACTIVE"
+    | "REFUSE_NO_AUTHORITY"
+    | "REFUSE_NOT_ALLOWLISTED"
+    | "REFUSE_BY_COMMAND"
     | "REFUSE_WRITE_GATE_MISSING"
     | "REFUSE_PROTECTED_PATH"
     | "REFUSE_CANON_NOT_IGNORED"
@@ -36,7 +43,7 @@ export type RunLifecycleResult = {
     receipt?: { runId: string; dirPath: string };
     // Set when the receipt is missing or incomplete; ok is then always false.
     receiptFailure?: { file: string; code: string };
-    // Set when the audit ledger could not take the entry for this run.
+    // Set when the audit ledger or the infraction log could not take the entry for this run.
     ledgerProblem?: string;
     // Set when ok is false but these writing steps had started, so they may
     // have changed something. A gate refusal never sets it.
@@ -74,6 +81,8 @@ type RunProgress = {
     completedStepIds: string[];
     runningStepId?: string;
     writesStarted: string[];
+    // Set when the refusal also belongs in the Feneris infraction log.
+    infractionRule?: RefusalRule;
 };
 
 // Placeholder reason for a run stopped only because its receipt failed;
@@ -110,7 +119,23 @@ function recordInLedger(args: RunLifecycleArgs, event: string, data: unknown, re
     if (!problem) return result;
     // eslint-disable-next-line no-console
     console.error(`[ledger] ${event} NOT in the audit ledger (run ${result.receipt?.runId ?? "none"}): ${problem}`);
-    return { ...result, ledgerProblem: `This run is not in the audit ledger: ${problem}. Its receipt has the record.` };
+    return addLedgerProblem(result, `This run is not in the audit ledger: ${problem}. Its receipt has the record.`);
+}
+
+function addLedgerProblem(result: RunLifecycleResult, problem: string): RunLifecycleResult {
+    return { ...result, ledgerProblem: [result.ledgerProblem, problem].filter(Boolean).join(" ") };
+}
+
+// Runs last, when the receipt has its final content. The run stays refused
+// whether or not the infraction could be saved.
+function recordInfraction(args: RunLifecycleArgs, rule: RefusalRule | undefined, result: RunLifecycleResult): RunLifecycleResult {
+    const { refusal, receipt } = result;
+    if (!rule || result.ok || !refusal || !receipt) return result;
+    const problem = recordRefusalInfraction(args.ctx.repoRoot, { rule, capability: result.capability ?? "unknown", refusal, receipt });
+    if (!problem) return result;
+    // eslint-disable-next-line no-console
+    console.error(`[feneris] refusal NOT in the infraction log (run ${receipt.runId}): ${problem}`);
+    return addLedgerProblem(result, `This refusal is not in the Feneris infraction log: ${problem.replace(/\.$/, "")}. Its receipt has the record.`);
 }
 
 async function runWithReceipt(args: RunLifecycleArgs): Promise<RunLifecycleResult> {
@@ -136,7 +161,7 @@ async function runWithReceipt(args: RunLifecycleArgs): Promise<RunLifecycleResul
 
     // Every return path passes here: no run reports success on a broken receipt.
     const failure = receipt.failure();
-    if (!failure) return result;
+    if (!failure) return recordInfraction(args, progress.infractionRule, result);
 
     const parts = [`${progress.receiptOpened ? "receipt_incomplete" : "receipt_unavailable"}:${failure.file}:${failure.code}`];
     if (progress.completedStepIds.length) parts.push(`steps already run: ${progress.completedStepIds.join(",")}`);
@@ -151,11 +176,11 @@ async function runWithReceipt(args: RunLifecycleArgs): Promise<RunLifecycleResul
     };
     receipt.replaceRecord("final.json", { ok: false, status: "REFUSED", decision_code: refusal.code, stage: "receipt", ...(progress.writesStarted.length ? { writesStarted: progress.writesStarted } : {}), refusal });
     correctGovernanceRecord(receipt, refusal);
-    return reportReceiptFailure(args, failure, refusal, {
+    return recordInfraction(args, progress.infractionRule, reportReceiptFailure(args, failure, refusal, {
         ...result,
         ok: false,
         ...(progress.outputs.length ? { result: progress.outputs } : {}),
-    });
+    }));
 }
 
 // governance.json is written before the last receipt files, so it can already
@@ -209,11 +234,19 @@ async function executeRun(
     // - Step-scoped approvals: every executed step requires a StepApproval.
     // - Receipts are mandatory: success and refusal produce an end-to-end trail.
     //   No step starts, and no run reports success, once the receipt has failed.
-    const classifyToCanonicalRefusal = (err: unknown): { code: RefusalCode; message: string; protectedPathViolation: boolean } => {
-        // Protected path violations must be hard-coded to the canonical refusal code.
+    const classifyToCanonicalRefusal = (err: unknown): { code: RefusalCode; message: string; protectedPathViolation: boolean; rule?: RefusalRule } => {
+        if (err instanceof RouterRefusalError) {
+            return { code: err.code, message: err.message, protectedPathViolation: false, rule: err.rule };
+        }
+
         if (err instanceof GovernanceRefusalError) {
-            const msg = `${err.refusal.refusalReason}: ${err.refusal.notes ?? "protected path"}`;
-            return { code: "REFUSE_PROTECTED_PATH", message: msg, protectedPathViolation: true };
+            const { refusalReason, notes, whatWouldBeRequired } = err.refusal;
+            const message = `${refusalReason}: ${notes ?? whatWouldBeRequired}`;
+            // Protected path violations must be hard-coded to the canonical refusal code.
+            if (refusalReason === "LEDGER_PROTECTION") return { code: "REFUSE_PROTECTED_PATH", message, protectedPathViolation: true, rule: "PROTECTED_PATH" };
+            if (refusalReason === "AUDIT_INVARIANT_VIOLATION") return { code: "REFUSE_AUDIT_WEAKENING", message, protectedPathViolation: false, rule: "AUDIT_INVARIANT" };
+            if (refusalReason === "NO_AUTHORITY") return { code: "REFUSE_NO_AUTHORITY", message, protectedPathViolation: false };
+            return { code: "REFUSE_BY_COMMAND", message, protectedPathViolation: false };
         }
 
         if (err instanceof ApprovalRequiredError) {
@@ -1079,7 +1112,8 @@ async function executeRun(
             receipt: finalized
         };
     } catch (e) {
-        const refusal = classifyToCanonicalRefusal(e);
+        const { rule, ...refusal } = classifyToCanonicalRefusal(e);
+        progress.infractionRule = rule;
         if (isBeforeAnyChange(e)) {
             progress.writesStarted = progress.writesStarted.filter((id) => id !== progress.runningStepId);
             progress.runningStepId = undefined;

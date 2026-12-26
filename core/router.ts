@@ -1,10 +1,11 @@
 // Router module for Mk2
 // Executes approved steps only, never thinks
 
-import { capabilityRequiresApproval, CapabilityName, getCapabilityMeta, Policy } from "./policy";
+import { capabilityRequiresApproval, CapabilityName, getCapabilityMeta, loadAllowlist, Policy } from "./policy";
 import { Approval, ApprovalRequiredError, approvalIdentity, isValidApproval, isValidStepApproval, StepApproval } from "./approvals";
 import { loadConfig } from "./config";
 import { readGovernanceLock } from "./governanceLock";
+import { RouterRefusalError } from "./governanceRefusal";
 import { judgmentInForce } from "./provenance";
 import { isRiskToleranceFailClosed, readKintsugiPolicy } from "./kintsugi/memory";
 import type { PlanStep } from "./planner";
@@ -95,7 +96,11 @@ export function createRouter(policy: Policy, capabilities: Record<CapabilityName
         }
 
         if (!policy.isAllowed(capability)) {
-            throw new Error(`Policy blocked capability: ${capability}`);
+            // An empty, missing or damaged allowlist blocks everything, the review of
+            // infractions too. That is one fault, and a Feneris scan has a rule for it.
+            // Trying to review infractions never opens another one.
+            const listed = capability !== "mondayInfractionReview" && loadAllowlist(ctx.repoRoot).allowedCapabilities.length > 0;
+            throw new RouterRefusalError(`Policy blocked capability: ${capability}`, "REFUSE_NOT_ALLOWLISTED", listed ? "NOT_ALLOWLISTED" : undefined);
         }
 
         // Obsidian's Judgment: when active, refuse all privileged (non-readOnly) capabilities.
@@ -110,7 +115,7 @@ export function createRouter(policy: Policy, capabilities: Record<CapabilityName
         // The seal is checked again here, right before the write, instead of
         // trusting that an earlier check managed to leave its marker file.
         if (!getCapabilityMeta(capability).readOnly && capability !== "provenanceReseal" && judgmentInForce(ctx.repoRoot)) {
-            throw new Error("obsidian_judgment_active");
+            throw new RouterRefusalError("obsidian_judgment_active", "REFUSE_JUDGMENT_ACTIVE");
         }
 
         const cfg = loadConfig(ctx.repoRoot);
@@ -128,7 +133,7 @@ export function createRouter(policy: Policy, capabilities: Record<CapabilityName
         const lock = readGovernanceLock(ctx.repoRoot);
         if (lock.locked) {
             if (!allowedWhileClosed.includes(capability)) {
-                throw new Error(`governance_locked: ${lock.reason ?? "(unset)"}`);
+                throw new RouterRefusalError(`governance_locked: ${lock.reason ?? "(unset)"}`, "REFUSE_SYSTEM_LOCKED");
             }
         }
 
@@ -143,7 +148,7 @@ export function createRouter(policy: Policy, capabilities: Record<CapabilityName
         // checks), which drops only to WITHIN_TOLERANCE.
         const { policy: kintsugiPolicy, problem: policyProblem } = readKintsugiPolicy(ctx.repoRoot);
         if (isRiskToleranceFailClosed(kintsugiPolicy.riskTolerance) && !allowedWhileClosed.includes(capability)) {
-            throw new Error(`kintsugi_failed_closed: riskTolerance=${JSON.stringify(kintsugiPolicy.riskTolerance) ?? "missing"}${policyProblem ? `. ${policyProblem.detail}. The way out is governanceUnlock with typed APPLY` : ""}`);
+            throw new RouterRefusalError(`kintsugi_failed_closed: riskTolerance=${JSON.stringify(kintsugiPolicy.riskTolerance) ?? "missing"}${policyProblem ? `. ${policyProblem.detail}. The way out is governanceUnlock with typed APPLY` : ""}`, "REFUSE_SYSTEM_LOCKED");
         }
 
         // Risk tolerance gate: Tier 2 operations require the policy to be explicitly
@@ -195,11 +200,12 @@ export function createRouter(policy: Policy, capabilities: Record<CapabilityName
             if (!meta.readOnly && capability !== "provenanceReseal") {
                 const expected = cfg.governance.approverIdentity.trim();
                 if (expected.length === 0) {
-                    throw new Error("no_authority: approverIdentity not configured");
+                    throw new RouterRefusalError("no_authority: approverIdentity not configured", "REFUSE_NO_AUTHORITY");
                 }
                 const provided = approvalIdentity(approval);
                 if (!provided || provided.trim() !== expected) {
-                    throw new Error("no_authority");
+                    // A forgotten identity is a slip; a wrong one is an infraction.
+                    throw new RouterRefusalError("no_authority", "REFUSE_NO_AUTHORITY", provided?.trim() ? "WRONG_IDENTITY" : undefined);
                 }
             }
         }

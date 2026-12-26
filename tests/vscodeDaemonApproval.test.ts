@@ -141,6 +141,23 @@ for (const via of ["daemon", "local"] as const) {
     }
   });
 
+  test(`${via}: each refusal code gets its own advice, and Judgment offers a scan`, async () => {
+    const locked = makeRepo();
+    fs.mkdirSync(path.join(locked, "logs"), { recursive: true });
+    fs.writeFileSync(path.join(locked, "logs", "governance.lock.json"), JSON.stringify({ locked: true, reason: "test" }));
+    const judged = makeRepo();
+    fs.appendFileSync(path.join(judged, "config", "allowlist.json"), "\n");
+    execFileSync("git", ["commit", "-qam", "edit"], { cwd: judged });
+    for (const [root, scan, expected] of [
+      [locked, false, /REFUSE_SYSTEM_LOCKED[\s\S]*governance unlock/],
+      [judged, true, /REFUSE_JUDGMENT_ACTIVE[\s\S]*Monitor-only/],
+    ] as const) {
+      const r = await vscode(root, daemonFor(root), { user: { command: APPLY, inputs: TYPED } });
+      assert.match(r.dialogs[0], expected);
+      assert.equal(r.buttons[0].includes("Run Scan (Monitor)"), scan);
+    }
+  });
+
   test(`${via}: Feneris prep still asks, because it can write to the infraction log`, async () => {
     for (const [command, onApprove, count] of [["auernyx.fenerisPrep", () => undefined, 0], ["auernyx.fenerisPrepApply", undefined, 1]] as const) {
       const root = makeRepo();
