@@ -118,7 +118,7 @@ The CLI supports non-interactive approvals so automation doesn’t hang on promp
 Examples:
 
 - Baseline pre-check (mutating; requires explicit APPLY):
-	- `AUERNYX_WRITE_ENABLED=1 npm run cli -- baseline pre --reason "baseline pre-check" --apply`
+	- `AUERNYX_WRITE_ENABLED=1 npm run cli -- baseline pre --reason "baseline pre-check" --identity "<APPROVER>" --apply`
 - Read-only checks (no APPLY needed):
 	- `npm run cli -- scan . --reason "work check: scan"`
 	- `npm run cli -- memory --reason "work check: memory"`

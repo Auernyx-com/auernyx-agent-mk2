@@ -33,21 +33,19 @@ function planLooksReadOnly(plan: any): boolean {
     return steps.every((s: any) => String(s?.type ?? "").toUpperCase() === "READ_ONLY");
 }
 
-async function promptApproval(capability: string): Promise<string | null> {
-    const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-    const question = (q: string) => new Promise<string>((resolve) => rl.question(q, resolve));
-
-    try {
-        const answer = (await question(`Approval required for ${capability}. Type a reason (or leave blank to cancel): `)).trim();
-        return answer.length > 0 ? answer : null;
-    } finally {
-        rl.close();
-    }
+function promptApproval(capability: string): Promise<string | null> {
+    return promptText(`Approval required for ${capability}. Type a reason (or leave blank to cancel): `);
 }
 
 async function promptText(prompt: string): Promise<string | null> {
+    // An earlier question may have used up piped input; it never closes twice.
+    if (process.stdin.readableEnded) return null;
     const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
-    const question = (q: string) => new Promise<string>((resolve) => rl.question(q, resolve));
+    // Closed input is no answer. Without this, node would just stop with exit code 0.
+    const question = (q: string) => new Promise<string>((resolve) => {
+        rl.once("close", () => resolve(""));
+        rl.question(q, resolve);
+    });
 
     try {
         const answer = (await question(prompt)).trim();
@@ -328,29 +326,10 @@ function buildStructuredInput(words: string[], flags: Flags): { daemonInput: unk
     return { daemonInput, daemonIntent, controlled };
 }
 
-function buildNextCommandHint(args: {
-    raw: string;
-    effectiveControlled: boolean;
-    identityRequiredForControlled: boolean;
-    hasNoDaemon: boolean;
-    hasReason: boolean;
-    hasConfirmApply: boolean;
-    hasApplyFlag: boolean;
-    hasAllowDirtyFlag: boolean;
-    hasIdentity: boolean;
-}): string {
-    const base = `auernyx ${args.raw}`.trim();
-    const extra: string[] = [];
-
-    if (!args.hasNoDaemon) extra.push("--local");
-    if (args.effectiveControlled && !args.hasApplyFlag) extra.push("--apply");
-    if (args.effectiveControlled && args.hasAllowDirtyFlag) extra.push("--allow-dirty");
-
-    // For controlled operations, provide a non-interactive copy/paste path.
-    if (args.effectiveControlled && !args.hasReason) extra.push('--reason "<WHY>"');
-    if (args.effectiveControlled && args.identityRequiredForControlled && !args.hasIdentity) extra.push('--identity "<IDENTITY>"');
-
-    return extra.length ? `${base} ${extra.join(" ")}` : base;
+function exitNotApproved(command: string, missing: string, flag: string): never {
+    // eslint-disable-next-line no-console
+    console.error(`${command} needs ${missing}. Nothing ran. In a script, add: ${flag}`);
+    process.exit(4);
 }
 
 // After a receipt failure: show what the finished steps did, so nobody re-runs
@@ -422,12 +401,6 @@ async function main() {
     const cfg = loadConfig(repoRoot);
     const identityRequiredForControlled = cfg.governance.approverIdentity.trim().length > 0;
 
-    const hasReasonFlag = flags.has("--reason") || flags.has("--approve-reason");
-    const hasConfirmApplyFlag = approvalFlags.confirm === "APPLY";
-    const hasApplyFlag = approvalFlags.apply;
-    const hasAllowDirtyFlag = approvalFlags.allowDirty;
-    const hasIdentityFlag = flags.has("--identity");
-
     // Try daemon first (unless explicitly disabled).
     let daemonResp = noDaemon ? null : await tryRunViaDaemon({ repoRoot }, daemonIntent, daemonInput);
     if (daemonResp !== null) {
@@ -446,13 +419,13 @@ async function main() {
             const reasonInput = effectiveControlled
                 ? (approvalFlags.nonInteractive ? approvalFlags.reason! : await promptApproval(cap))
                 : (typeof approvalFlags.reason === "string" && approvalFlags.reason.trim().length > 0 ? approvalFlags.reason.trim() : "read-only auto-approved");
-            if (effectiveControlled && !reasonInput) process.exit(4);
+            if (effectiveControlled && !reasonInput) exitNotApproved(cap, "a reason", '--reason "<WHY>"');
             const reason = typeof reasonInput === "string" && reasonInput.trim().length > 0 ? reasonInput.trim() : "read-only auto-approved";
 
             const identity = effectiveControlled && identityRequiredForControlled
-                ? (approvalFlags.nonInteractive ? approvalFlags.identity : await promptText(`Approver identity required. Type identity (expected: ${cfg.governance.approverIdentity}): `))
+                ? (approvalFlags.identity || (approvalFlags.nonInteractive ? null : await promptText(`Approver identity required. Type identity (expected: ${cfg.governance.approverIdentity}): `)))
                 : null;
-            if (effectiveControlled && identityRequiredForControlled && (!identity || identity.trim().length === 0)) process.exit(4);
+            if (effectiveControlled && identityRequiredForControlled && (!identity || identity.trim().length === 0)) exitNotApproved(cap, "the approver's identity", '--identity "<APPROVER>"');
 
             if (effectiveControlled && approvalFlags.apply && needsTypedApply(daemonPlan?.riskClass, daemonInput)) {
                 await confirmTypedApply(cap, approvalFlags.confirm);
@@ -481,36 +454,6 @@ async function main() {
             }
         }
 
-        // If we ended up with write_disabled from a read-only daemon, reroute controlled ops locally.
-        // This is not a bypass: local execution still requires approvals + confirm APPLY.
-        if (daemonResp !== null && !daemonResp.ok && String(daemonResp.error ?? "").trim() === "write_disabled") {
-            const capName = (typeof daemonResp.capability === "string" ? daemonResp.capability : undefined) as CapabilityName | undefined;
-            const meta = capName ? getCapabilityMeta(capName) : undefined;
-            const effectiveControlled = controlled || (meta ? !meta.readOnly : false);
-
-            if (effectiveControlled) {
-                const next = buildNextCommandHint({
-                    raw,
-                    effectiveControlled,
-                    identityRequiredForControlled,
-                    hasNoDaemon: noDaemon,
-                    hasReason: hasReasonFlag,
-                    hasConfirmApply: hasConfirmApplyFlag,
-                    hasApplyFlag,
-                    hasAllowDirtyFlag,
-                    hasIdentity: hasIdentityFlag
-                });
-
-                // Informational only: we're about to recover by routing locally.
-                // Use stdout so scripts don't treat this as a failure.
-                // eslint-disable-next-line no-console
-                console.log("NOTICE: Controlled op hit read-only daemon; routing locally.");
-                // eslint-disable-next-line no-console
-                console.log("NEXT (copy/paste): " + next);
-                daemonResp = null;
-            }
-        }
-
         if (daemonResp !== null) {
             // eslint-disable-next-line no-console
             if (daemonResp.ledgerProblem) console.error(daemonResp.ledgerProblem);
@@ -521,6 +464,10 @@ async function main() {
                     // eslint-disable-next-line no-console
                     console.error(daemonResp.reason);
                     printStepOutputs(daemonResp.result);
+                }
+                if (daemonResp.reason === "write_disabled") {
+                    // eslint-disable-next-line no-console
+                    console.error("NEXT: The daemon was started without writes enabled. To allow writes, restart it with AUERNYX_WRITE_ENABLED=1.");
                 }
                 if (daemonResp.error === DAEMON_BUSY) {
                     // eslint-disable-next-line no-console
@@ -556,13 +503,13 @@ async function main() {
     const reasonInput = effectiveControlled
         ? (approvalFlags.nonInteractive ? approvalFlags.reason! : await promptApproval(capability))
         : (typeof approvalFlags.reason === "string" && approvalFlags.reason.trim().length > 0 ? approvalFlags.reason.trim() : "read-only auto-approved");
-    if (effectiveControlled && !reasonInput) process.exit(4);
+    if (effectiveControlled && !reasonInput) exitNotApproved(capability, "a reason", '--reason "<WHY>"');
     const reason = typeof reasonInput === "string" && reasonInput.trim().length > 0 ? reasonInput.trim() : "read-only auto-approved";
 
     const identity = effectiveControlled && identityRequiredForControlled
-        ? (approvalFlags.nonInteractive ? approvalFlags.identity : await promptText(`Approver identity required. Type identity (expected: ${cfg.governance.approverIdentity}): `))
+        ? (approvalFlags.identity || (approvalFlags.nonInteractive ? null : await promptText(`Approver identity required. Type identity (expected: ${cfg.governance.approverIdentity}): `)))
         : null;
-    if (effectiveControlled && identityRequiredForControlled && (!identity || identity.trim().length === 0)) process.exit(4);
+    if (effectiveControlled && identityRequiredForControlled && (!identity || identity.trim().length === 0)) exitNotApproved(capability, "the approver's identity", '--identity "<APPROVER>"');
 
     const plan = planForIntent(core.router, daemonIntent, localInput);
     if (effectiveControlled && approvalFlags.apply && needsTypedApply(plan.riskClass, localInput)) {
@@ -593,14 +540,18 @@ async function main() {
     });
 
     if (!lifecycle.ok) {
-        if (lifecycle.refusal?.code === "write_disabled" && effectiveControlled && !cfg.writeEnabled) {
-            // eslint-disable-next-line no-console
-            console.error("NEXT: Enable writes with AUERNYX_WRITE_ENABLED=1 or set writeEnabled:true in config/auernyx.config.json");
-        }
+        const reason = lifecycle.refusal?.reason;
         // eslint-disable-next-line no-console
-        console.error(lifecycle.refusal?.code ?? lifecycle.refusal?.reason ?? "refused");
+        console.error(lifecycle.refusal?.code ?? "refused");
         // The reason is already on stderr (runLifecycle prints receipt failures).
         if (lifecycle.receiptFailure) printStepOutputs(lifecycle.result);
+        // With writesStarted it is printed below.
+        // eslint-disable-next-line no-console
+        else if (reason && !lifecycle.writesStarted) console.error(reason);
+        if (reason === "write_disabled") {
+            // eslint-disable-next-line no-console
+            console.error("NEXT: Enable writes with AUERNYX_WRITE_ENABLED=1.");
+        }
         if (lifecycle.writesStarted) {
             // eslint-disable-next-line no-console
             console.error(`${lifecycle.refusal?.reason}\nThese steps may have changed something, and it was not undone: ${lifecycle.writesStarted.join(",")}. Check the receipt before running this again: ${lifecycle.receipt?.dirPath}`);

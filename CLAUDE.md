@@ -18,7 +18,7 @@ npm run cli -- <intent>  # run CLI directly, e.g. npm run cli -- scan .
 
 Mutating CLI operations require `AUERNYX_WRITE_ENABLED=1` and `--apply`:
 ```bash
-AUERNYX_WRITE_ENABLED=1 npm run cli -- baseline pre --reason "..." --apply
+AUERNYX_WRITE_ENABLED=1 npm run cli -- baseline pre --reason "..." --identity "<APPROVER>" --apply
 ```
 High-risk (tier 2) commands and `propose apply` also need `--confirm APPLY`, except `propose apply enter-failed-closed`.
 
