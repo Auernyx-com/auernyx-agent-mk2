@@ -550,7 +550,7 @@ async function main() {
         else if (reason && !lifecycle.writesStarted) console.error(reason);
         if (reason === "write_disabled") {
             // eslint-disable-next-line no-console
-            console.error("NEXT: Enable writes with AUERNYX_WRITE_ENABLED=1 or set writeEnabled:true in config/auernyx.config.json");
+            console.error("NEXT: Enable writes with AUERNYX_WRITE_ENABLED=1.");
         }
         if (lifecycle.writesStarted) {
             // eslint-disable-next-line no-console

@@ -102,7 +102,7 @@ test("without a daemon, writes off shows the reason and the hint", async () => {
   const root = makeRepo();
   const r = await cli(root, ["baseline", "pre", ...REASON, ...IDENTITY, "--apply"], { writes: "0" });
   assert.equal(r.code, 3);
-  assert.equal(r.err, "REFUSE_WRITE_GATE_MISSING\nwrite_disabled\nNEXT: Enable writes with AUERNYX_WRITE_ENABLED=1 or set writeEnabled:true in config/auernyx.config.json\n");
+  assert.equal(r.err, "REFUSE_WRITE_GATE_MISSING\nwrite_disabled\nNEXT: Enable writes with AUERNYX_WRITE_ENABLED=1.\n");
   nothingRan(root);
 });
 

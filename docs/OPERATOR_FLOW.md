@@ -78,7 +78,7 @@ Most common intents:
 | `obsidian_judgment` | Provenance failed; system is in “monitor-only” | Run `scan` / `memory`, then restore provenance (see below) |
 | `approval_required` / `step_approval_required` | Governance requires explicit human approval | Provide approval reason (and identity if configured) |
 | `confirm_required` | Mutating/controlled op requires explicit APPLY | Retry with confirm=APPLY |
-| `write_disabled` | Writes are disabled by config/env | Set `AUERNYX_WRITE_ENABLED=1` (or config writeEnabled) |
+| `write_disabled` | Writes are disabled by config/env | Set `AUERNYX_WRITE_ENABLED=1` (for a daemon, restart it with that set) |
 | `preflight_git_dirty` | Uncommitted changes in the repo | Commit or stash, then retry |
 | `preflight_git_unavailable` | Git can't answer, so nobody can see what is uncommitted. `--allow-dirty` doesn't help | Make sure git works and this folder is a git repo, then retry |
 | `governance_locked` | The lock is on, its file is damaged or missing, or the audit ledger is missing | Read the reason, fix the cause, then run `governance unlock` |

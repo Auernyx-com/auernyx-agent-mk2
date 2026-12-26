@@ -8,6 +8,7 @@
 - **Read-only daemon:** the CLI's switch to running locally is gone (it never fired). The refusal says how
   to allow writes.
 - **Without a daemon:** a refusal shows its reason under the code, and the hint for turned-off writes prints.
+  It no longer suggests a config edit, which breaks the seal on a sealed install.
 - **Docs:** the `baseline pre ... --apply` examples include `--identity`.
 
 ## 2026-12-26 — Refusals say what they are
