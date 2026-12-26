@@ -14,7 +14,7 @@ const RULES: Record<RefusalRule, { severity: "warn" | "error"; score: FenerisSco
     WRONG_IDENTITY: {
         severity: "warn",
         score: { scope: 3, severity: 5, sensitivity: 7, blast_radius: 2 },
-        rationale: "A writing command was approved with an identity that is not the configured approver. A typing mistake, or somebody without the authority to approve.",
+        rationale: "A writing command was approved with an identity that is not the approver (for a re-seal: the one named in the seal). A typing mistake, or somebody without the authority to approve.",
     },
     NOT_ALLOWLISTED: {
         severity: "warn",

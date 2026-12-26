@@ -96,6 +96,7 @@ Important: `.auernyx/kintsugi/` is a protected path. Governed mutations must ref
   - Kintsugi evidence records from the re-run self-test checks (tripwire MRR, Ghost MFR)
   - When leaving `FAILED_CLOSED`: `.auernyx/kintsugi/policy/history/*.policy.json` + `.auernyx/kintsugi/policy/active.policy.json` (human-approved policy change, POLICY_CHANGE record)
 - Notes:
+  - A broken audit ledger is a refusal (`REFUSE_AUDIT_WEAKENING`) and opens an infraction. The lock stays on until the ledger is repaired.
   - Clears the lock only when (1) the main audit ledger (`logs/ledger.ndjson`) verifies from genesis and (2) the self-test's own checks pass again: Kintsugi ledger integrity, the protected-path tripwire, and no critical Ghost deviation (shared code: `core/selfTestChecks.ts`). If any still fails it stays locked, keeps the original lock reason, and returns `PRECONDITIONS_NOT_MET` with `failedChecks`. A lock never clears while its cause is still there.
   - Kintsugi `FAILED_CLOSED` (or any unknown `riskTolerance`, which counts as `FAILED_CLOSED`): needs typed APPLY (`approval.confirm=APPLY`) on top of the router's approval + approver identity, checked before anything else (`HIL_REQUIRED` otherwise, nothing written, a lock held at the same time stays held), then the same audit-ledger and self-test checks. Drops only to `WITHIN_TOLERANCE`, never `CONTROLLED`. If the lock is held too, one call clears both.
 
@@ -106,8 +107,8 @@ Important: `.auernyx/kintsugi/` is a protected path. Governed mutations must ref
 - Apply: `{ "apply": true, "governanceHash": "<confirm.governanceHash from the preview>" }`. Refused, with nothing written, unless:
   - the hash still matches the config (`PREVIEW_STALE` if the config changed after the preview; `CONFIRM_HASH_REQUIRED` if no hash was sent),
   - typed APPLY (`HIL_REQUIRED`),
-  - the approval's identity is the approver named in the **seal**, not in the edited config (`SEALED_APPROVER_MISMATCH`). Nobody can write their own name into the config and approve themselves; a handover is the current approver approving a config that names the new one,
-  - the audit ledger verifies from genesis and every self-test check passes (same bar as `governanceUnlock`). One exception: lost or damaged Kintsugi records don't stop the re-seal of a damaged seal, but it turns the governance lock on, and only `governanceUnlock` can accept the loss.
+  - the approval's identity is the approver named in the **seal**, not in the edited config (`SEALED_APPROVER_MISMATCH`). Nobody can write their own name into the config and approve themselves; a handover is the current approver approving a config that names the new one. This is a refusal (`REFUSE_NO_AUTHORITY`); a wrong identity also opens an infraction, a missing one doesn't,
+  - the audit ledger verifies from genesis and every self-test check passes (same bar as `governanceUnlock`). A broken audit ledger is a refusal (`REFUSE_AUDIT_WEAKENING`) and opens an infraction. One exception: lost or damaged Kintsugi records don't stop the re-seal of a damaged seal, but it turns the governance lock on, and only `governanceUnlock` can accept the loss.
 - Writes (apply only): `.auernyx/provenance/seals/NNNNNN.json` (append-only, chained by `previous_record_hash`; `genesis.json` is never rewritten), a sealed copy in `.auernyx/provenance/sealed/`, a Kintsugi record (`PROVENANCE_RESEAL`), the receipt and a provenance audit line. The seal record's `restoration_proof` and `hitl_approval` use the field layout of the canon judgment schema.
 - Seal damage (`genesis_deleted`, `genesis_parse_error`, `genesis_hash_mismatch`, `seal_chain_broken`): re-sealable with approval (Justin, 2026-11-27). The approver is checked against the last surviving sealed copy; if none survived it refuses (`NO_SEALED_COPY`). The new seal is an anchor: verification restarts there, and it pins `genesis.json` as it is (sha256) or as absent.
 - Router: the 4th recovery capability. It runs under Judgment, the governance lock and Kintsugi `FAILED_CLOSED`, and skips the Tier 2 `CONTROLLED` gate (like `governanceUnlock`, it would otherwise have no way to run). It never clears the lock or `FAILED_CLOSED`. The router doesn't check the config's `approverIdentity` for it; the capability checks the sealed one before writing anything.
@@ -477,7 +478,8 @@ Notes:
 - A `503` with this body means the daemon is running but needs attention, not that it is missing.
 - A damaged infraction log puts `branch` and `leaf` `OUT_OF_TOLERANCE`.
 - Any open infraction does too. A refusal opens one for a wrong identity, a command that is not on the allowlist, a protected path or a broken audit record. To clear it: `auernyx infraction review --apply` lists what is open, then add `--id <ID> --decision <confirmed|closed|false_positive|waived>` and a `--reason`. This needs `mondayInfractionReview` in `config/allowlist.json`.
-- Not covered: `provenanceReseal` and `governanceUnlock` answer a wrong approver or a broken record with `ok: false` instead of a refusal, so those open no infraction. An empty or damaged allowlist opens none per command either; a Feneris scan reports it.
+- `infraction review` is refused while the governance lock or Obsidian's Judgment is on. An open infraction never stops `governanceUnlock` or `provenanceReseal`, so do that first, then the review.
+- Not covered: failed self-test checks and lost or damaged Kintsugi records in `governanceUnlock` or `provenanceReseal` are answered with `ok: false`, so they open no infraction. An empty or damaged allowlist opens none per command either; a Feneris scan reports it.
 
 ### GET /health/detail
 

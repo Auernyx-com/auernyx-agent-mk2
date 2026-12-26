@@ -83,6 +83,8 @@ Most common intents:
 | `preflight_git_unavailable` | Git can't answer, so nobody can see what is uncommitted. `--allow-dirty` doesn't help | Make sure git works and this folder is a git repo, then retry |
 | `governance_locked` | The lock is on, its file is damaged or missing, or the audit ledger is missing | Read the reason, fix the cause, then run `governance unlock` |
 | `KINTSUGI_RECORDS_LOST` (from `governance unlock`) | Kintsugi records are missing or damaged | Put them back from a backup. Without one: check the list, then `governance unlock --accept-loss <hash>` with typed APPLY |
+| `SEALED_APPROVER_MISMATCH` (from `provenanceReseal`) | The identity is not the approver named in the seal; nothing was written | Use the identity the preview's `approverSource` points to. A wrong one opened an infraction: after the re-seal, run `infraction review` |
+| `AUDIT_INVARIANT_VIOLATION` (from `governance unlock` or `provenanceReseal`) | The audit ledger `logs/ledger.ndjson` is damaged; nothing was unlocked or sealed | Put the ledger back from a backup and retry, then run `infraction review` |
 | `kintsugi_failed_closed` | Risk tolerance is `FAILED_CLOSED`, or the policy file is damaged, missing or was edited by hand | Run `memory` to see which, then `governance unlock` with typed APPLY |
 | `needs_details` | VS Code can't pass on the details this command takes; nothing ran | `rollback`, `propose`, `skjoldr`: use the CLI. Others: send `input` through the daemon API |
 | `not_connected` | VS Code: `docker` has no module yet, and `skadi` doesn't send the token its worker requires; nothing ran | None: Auernyx has to be changed first |

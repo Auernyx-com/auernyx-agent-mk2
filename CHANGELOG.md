@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-26 — A refused re-seal or unlock counts as a refusal
+
+- **`provenanceReseal` with the wrong approver, and `provenanceReseal` or `governanceUnlock` with a broken audit
+  ledger:** now a refusal that opens a Feneris infraction, like a wrong approver on any other command. Before, the
+  run counted as OK with `ok: false` in its answer. A forgotten identity is refused without an infraction.
+- **CLI:** these exit `3` (refused) instead of `6`, with the reason on stderr. **Daemon:** `error` is
+  `REFUSE_NO_AUTHORITY` or `REFUSE_AUDIT_WEAKENING`; the old error name starts the reason.
+- **A missing audit ledger that can't be started again** (full disk, or another process holds it): refused as
+  `audit_ledger_not_saved`, without an infraction. Try again.
+- **Way out:** an open infraction stops neither command. Unlock or re-seal first, then `infraction review`.
+
 ## 2026-12-26 — The firewall file that is checked is the one that is used
 
 - **`skjoldr restore-baseline` and `skjoldr apply-ruleset`:** Skjoldr gets a temporary copy of the file, made
