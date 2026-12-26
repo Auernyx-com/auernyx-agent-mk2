@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-25 — The trap saves the hit first and limits how much it reads
+
+**Not live yet:** merging does not deploy the Worker.
+
+- **Order:** the trap saves the hit before it reads the request body.
+- **Limits:** it reads at most 64 KB, for at most 2 seconds. A body over either limit gets the
+  "you're marked" answer, and the event log says `too large` or `too slow`.
+
 ## 2026-12-25 — The public Worker's limits count connections, and the trap keeps every hit
 
 **Not live yet:** merging does not deploy the Worker.

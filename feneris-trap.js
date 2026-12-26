@@ -10,18 +10,23 @@
  * can't be recorded is answered with a 503. All of it is handed to
  * ctx.waitUntil(), so it finishes even when the visitor hangs up early.
  *
+ * The body is read after the hit is saved, up to a size and a time limit. One that
+ * goes over either counts as a find, because an ID could be in the unread part.
+ *
  * Ordinary misses (favicon, robots.txt and the like) get a plain 404 and are
  * never counted. The hit count covers the last 24 hours.
  *
  * Silent phase (hits 1–2): fake 200, canary ID in body.
  * Tier 1 (hit 3):          mask drops — Knight's Tale / Daniel 5:27.
- * Tier 2 (hit 4+, canary): door closes — "you're marked."
+ * Tier 2 (hit 4+, canary, unread body): door closes — "you're marked."
  */
 
 const ESCALATION_THRESHOLD = 3;
 const COUNT_WINDOW_MS = 24 * 60 * 60 * 1000;
 const TRAP_ID = /rcpt_[0-9a-f]{32}/gi;
 const MAX_IDS_CHECKED = 20; // each one costs a storage read
+const MAX_BODY_BYTES = 64 * 1024;
+const MAX_BODY_MS = 2000;
 // What browsers and search engines ask for on their own.
 const ORDINARY_MISS = /^\/(favicon\.(ico|png|svg)|robots\.txt|sitemap\.xml|apple-touch-icon[\w-]*\.png)$/;
 const ESCALATION_MESSAGE_FIRST =
@@ -107,14 +112,47 @@ function logEvent(env, ctx, type, ip, tid, extra = {}) {
   ).catch(err => console.error('feneris-trap: event write failed', err)));
 }
 
+// Reads the body itself, not a clone: a clone's other half would pile up in memory.
+// `unread` says why reading stopped early. A body that breaks off keeps what arrived.
+async function readBody(request) {
+  if (!request.body) return { text: '', unread: null };
+  const reader = request.body.getReader();
+  const decoder = new TextDecoder();
+  let timer;
+  const timeUp = new Promise(done => { timer = setTimeout(done, MAX_BODY_MS, 'time up'); });
+  let text = '';
+  let size = 0;
+  let unread = null;
+  try {
+    while (!unread) {
+      const part = await Promise.race([reader.read(), timeUp]);
+      if (part === 'time up') {
+        unread = 'too slow';
+      } else if (part.done) {
+        break;
+      } else {
+        text += decoder.decode(part.value.subarray(0, MAX_BODY_BYTES - size), { stream: true });
+        size += part.value.byteLength;
+        if (size > MAX_BODY_BYTES) unread = 'too large';
+      }
+    }
+  } catch (err) {
+    console.error('feneris-trap: body broke off', err);
+  } finally {
+    clearTimeout(timer);
+  }
+  if (unread) reader.cancel().catch(() => {}); // not awaited: it may never finish
+  return { text, unread };
+}
+
 // Looks for an ID this network was given, in the address, the headers and the body.
 // Nobody sends this many IDs by accident, so more than the limit counts as a find
-// too: otherwise made-up IDs could hide a real one.
-async function checkCanary(env, network, request, bodyText) {
+// too: otherwise made-up IDs could hide a real one. So does a body not read to the end.
+async function checkCanary(env, network, request, body) {
   const places = {
     address: request.url,
     headers: [...request.headers.values()].join('\n'),
-    body: bodyText,
+    body: body.text,
   };
   const found = new Map();
   let tooManyIn = null;
@@ -133,7 +171,8 @@ async function checkCanary(env, network, request, bodyText) {
   const hits = await Promise.all([...found].map(async ([tid, place]) =>
     (await twice(() => env.AVRS_DATA.head(hitKey(network, tid)))) ? { tid, place } : null));
   const hit = hits.find(Boolean) ?? null;
-  return tooManyIn ? { tid: null, place: tooManyIn, ...hit, tooMany: true } : hit;
+  if (!tooManyIn && !body.unread) return hit;
+  return { tid: null, place: tooManyIn ?? 'body', ...hit, tooMany: Boolean(tooManyIn) };
 }
 
 /**
@@ -156,11 +195,10 @@ export async function fenerisTrap(request, env, fakeResponse, ctx) {
 async function recordAndAnswer(request, env, fakeResponse, ctx) {
   const ip       = sourceIp(request);
   const network  = networkOf(ip);
-  const bodyText = await request.clone().text().catch(() => '');
   const now      = Date.now();
   const tid      = trapId(now);
 
-  let canary, hits;
+  let body, canary, hits;
   let saved = false;
   try {
     if (!env.AVRS_DATA) throw new Error('the AVRS_DATA binding is missing');
@@ -168,7 +206,10 @@ async function recordAndAnswer(request, env, fakeResponse, ctx) {
     await twice(() => env.AVRS_DATA.put(hitKey(network, tid), JSON.stringify({ ip })));
     saved = true;
     [canary, hits] = await Promise.all([
-      checkCanary(env, network, request, bodyText),
+      readBody(request).then(read => {
+        body = read;
+        return checkCanary(env, network, request, body);
+      }),
       countHits(env, network, now),
     ]);
   } catch (err) {
@@ -190,7 +231,8 @@ async function recordAndAnswer(request, env, fakeResponse, ctx) {
       found_in: canary.place,
       ...(canary.tooMany ? { too_many_ids: true } : {}),
       ...(canary.place === 'address' ? { follow_address: request.url.slice(0, 512) } : {}),
-      follow_payload: bodyText.slice(0, 512),
+      ...(body.unread ? { body_unread: body.unread } : {}),
+      follow_payload: body.text.slice(0, 512),
       ...hitInfo,
     });
   }
