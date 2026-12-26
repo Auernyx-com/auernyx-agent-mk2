@@ -114,6 +114,20 @@ test("without a daemon, another refusal shows its reason and no hint about write
   nothingRan(root);
 });
 
+for (const via of ["local", "daemon"]) {
+  test(`CLI (${via}): a typo is no such command, not a refusal`, async () => {
+    const root = makeRepo();
+    const daemon = via === "daemon" ? await startTestDaemon(root, { writeEnabled: true }) : null;
+    try {
+      assert.deepEqual(await cli(root, ["bogus"], { port: daemon?.port }), {
+        code: 2, out: "", err: "Unroutable intent: bogus\nStart with the command itself, for example: auernyx governance self-test\n",
+      });
+    } finally {
+      daemon?.close();
+    }
+  });
+}
+
 test("every documented baseline pre --apply command passes a reason and an identity", () => {
   for (const file of ["README.md", "CLAUDE.md", "docs/AGENT_INDEPENDENCE.md", ".github/copilot-instructions.md"]) {
     const text = fs.readFileSync(path.join(REPO, file), "utf8").replace(/\\\r?\n/g, " ");

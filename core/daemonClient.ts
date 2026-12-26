@@ -26,6 +26,8 @@ export interface DaemonRunResponse {
 
 // Connected, but no answer to a request that runs nothing. Nothing ran.
 export const DAEMON_BUSY = "daemon_busy";
+// The daemon's own router found no command in the words (core/runLifecycle.ts).
+export const DAEMON_UNROUTABLE = "unroutable_intent:unroutable_intent";
 // A step was sent and its result never came back. It may have run.
 export const OUTCOME_UNKNOWN = "outcome_unknown";
 // The plan or repo is no longer the one the person approved. Nothing ran.
