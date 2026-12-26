@@ -25,6 +25,7 @@ import { planForIntent } from "../../core/planner";
 import { reportedFailure, stillLockedMessage } from "../../core/reportedFailure";
 import { isAuernyxRepo, notAuernyxRepo } from "../../core/sealState";
 import { DISPOSITION_DECISIONS } from "../../core/monday";
+import * as fs from "fs";
 import * as path from "path";
 import * as readline from "readline";
 
@@ -168,6 +169,18 @@ function parseApprovalFlags(flags: Flags): {
     };
 }
 
+// The same path with the links in its folders followed, also when it doesn't exist (yet).
+// A link in the last place stays: that is the file the person named.
+function realFolder(p: string): string {
+    const parent = path.dirname(p);
+    if (parent === p) return p;
+    try {
+        return path.join(fs.realpathSync(parent), path.basename(p));
+    } catch {
+        return path.join(realFolder(parent), path.basename(p));
+    }
+}
+
 function buildStructuredInput(words: string[], flags: Flags): { daemonInput: unknown; daemonIntent: string; controlled: boolean } {
     if (words.length === 0) usageAndExit();
 
@@ -194,7 +207,7 @@ function buildStructuredInput(words: string[], flags: Flags): { daemonInput: unk
         }
         // One file, one entry, however its path was typed. Outside the repo it starts with "..", or is a
         // full path on another Windows drive.
-        const fromRepo = path.relative(process.cwd(), path.resolve(paths[0].trim()));
+        const fromRepo = path.relative(realFolder(process.cwd()), realFolder(path.resolve(paths[0].trim())));
         daemonInput = { docPath: path.isAbsolute(fromRepo) ? ".." : fromRepo };
         // Only the fixed words are routed: a file named apply.md must not pick the write command.
         controlled = sub === "apply";

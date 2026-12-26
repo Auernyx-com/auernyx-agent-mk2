@@ -83,6 +83,14 @@ for (const via of ["local", "daemon"]) {
       assert.equal(r.code, 0, r.err);
       assert.equal(fs.readFileSync(index(root), "utf8"), before, typed);
     }
+    // The repo reached through a link, for a file that exists and one in a folder that doesn't yet.
+    const link = `${root}-link`;
+    fs.symlinkSync(root, link);
+    for (const typed of ["docs/a.md", "new/b.md"]) {
+      const r = await run("search", "doc", "preview", path.join(link, typed));
+      assert.equal(r.code, 0, r.err);
+      assert.ok(r.out.includes(`"targetDocPath": "${typed}"`), r.out);
+    }
     for (const outside of ["../a.md", path.join(path.dirname(root), "a.md"), "."]) {
       const r = await run("search", "doc", "apply", outside, ...APPROVED, "--apply", "--allow-dirty");
       assert.equal(r.code, 3, outside);
