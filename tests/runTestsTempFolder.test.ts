@@ -55,12 +55,23 @@ test("a failing run still fails, and still leaves nothing behind", () => {
   assert.deepEqual(r.leftovers, []);
 });
 
+test("no test looks at this PC's own key file, and neither does a program it starts", () => {
+  const core = JSON.stringify(path.resolve(__dirname, "..", "core", "signedApproval.js"));
+  const looksAt = `new (require(${core}).SignedApprovals)().approversFile`;
+  const r = runWith(`
+  const child = require("child_process").execFileSync(process.execPath, ["-p", ${JSON.stringify(looksAt)}], { encoding: "utf8" }).trim();
+  for (const file of [${looksAt}, child]) if (!file.startsWith(os.tmpdir())) throw new Error(file);`);
+  assert.equal(r.status, 0);
+});
+
 // A copy of the runner in its own small repo, so its default file list is ours.
 test("a checkout folder with [ ] in its name works, and flags keep the default files", () => {
-  const repo = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "mk2-runner-test-")), "mk2[1]");
+  const repo = path.join(fs.mkdtempSync(path.join(os.tmpdir(), "mk2-runner-test-")), "mk2 [1]");
   fs.mkdirSync(path.join(repo, "tools"), { recursive: true });
   fs.mkdirSync(path.join(repo, "dist", "tests"), { recursive: true });
-  fs.copyFileSync(runner, path.join(repo, "tools", "run-tests.mjs"));
+  for (const file of ["run-tests.mjs", "no-approvers-file.cjs"]) {
+    fs.copyFileSync(path.join(path.dirname(runner), file), path.join(repo, "tools", file));
+  }
   fs.writeFileSync(
     path.join(repo, "dist", "tests", "sample.test.js"),
     `const t = require("node:test"); t("wanted", () => {}); t("other", () => { throw new Error("must be filtered out"); });`

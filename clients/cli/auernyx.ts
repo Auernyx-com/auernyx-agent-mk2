@@ -78,6 +78,8 @@ function usageAndExit(): never {
             "  auernyx propose apply <SUGGESTION_ID>",
             "  auernyx governance self-test",
             "  auernyx governance unlock [--accept-loss <hash>]",
+            "  auernyx provenance reseal --apply                 Shows what changed since the seal; seals nothing",
+            "  auernyx provenance reseal --hash <HASH> --apply   Seals it, with the hash that was shown",
             "  auernyx infraction review [--id <ID> --decision <confirmed|closed|false_positive|waived>]",
             "  auernyx analyze dependency --package <NAME> --from <VERSION> --to <VERSION>",
             "  auernyx skjoldr status",
@@ -291,6 +293,15 @@ function buildStructuredInput(words: string[], flags: Flags): { daemonInput: unk
         return { daemonInput, daemonIntent, controlled };
     }
 
+    // The same words the router takes for a re-seal.
+    if (/^((provenance )?re ?seal|provenancereseal)\b/.test(daemonIntent.toLowerCase().replace(/[-_\s]+/g, " "))) {
+        const governanceHash = flags.get("--hash")?.trim();
+        // Without the hash it stays a preview, so nobody seals what they have not seen.
+        if (governanceHash !== undefined) daemonInput = { apply: true, governanceHash };
+        controlled = true;
+        return { daemonInput, daemonIntent, controlled };
+    }
+
     if (primary === "infraction") {
         const id = flags.get("--id")?.trim();
         const decision = flags.get("--decision")?.trim();
@@ -397,6 +408,17 @@ function needsTypedApply(riskClass: unknown, capability: CapabilityName | undefi
     return capability !== undefined && needsSignature(capability, input);
 }
 
+// The name for the approval, or null when none is needed. A re-seal is approved by the
+// person named in the seal, and the config, which may be what changed, can't say who that is.
+async function askIdentity(capability: string, input: unknown, configured: string, given: { identity?: string; nonInteractive: boolean }): Promise<string | null> {
+    const reseal = capability === "provenanceReseal";
+    if (!configured && !(reseal && needsSignature(capability, input))) return null; // the preview needs no name
+    const who = reseal ? "the approver named in the seal" : `expected: ${configured}`;
+    const identity = given.identity || (given.nonInteractive ? null : await promptText(`Approver identity required. Type identity (${who}): `));
+    if (!identity?.trim()) exitNotApproved(capability, "the approver's identity", '--identity "<APPROVER>"');
+    return identity;
+}
+
 function exitNotSigned(problem: string): never {
     // eslint-disable-next-line no-console
     console.error(`${problem} Nothing ran.`);
@@ -449,7 +471,7 @@ async function main() {
     const { daemonIntent, daemonInput, controlled } = buildStructuredInput(words, flags);
 
     const cfg = loadConfig(repoRoot);
-    const identityRequiredForControlled = cfg.governance.approverIdentity.trim().length > 0;
+    const configuredApprover = cfg.governance.approverIdentity.trim();
 
     // Try daemon first (unless explicitly disabled).
     let daemonResp = noDaemon ? null : await tryRunViaDaemon({ repoRoot }, daemonIntent, daemonInput);
@@ -492,10 +514,7 @@ async function main() {
             if (effectiveControlled && !reasonInput) exitNotApproved(cap, "a reason", '--reason "<WHY>"');
             const reason = typeof reasonInput === "string" && reasonInput.trim().length > 0 ? reasonInput.trim() : "read-only auto-approved";
 
-            const identity = effectiveControlled && identityRequiredForControlled
-                ? (approvalFlags.identity || (approvalFlags.nonInteractive ? null : await promptText(`Approver identity required. Type identity (expected: ${cfg.governance.approverIdentity}): `)))
-                : null;
-            if (effectiveControlled && identityRequiredForControlled && (!identity || identity.trim().length === 0)) exitNotApproved(cap, "the approver's identity", '--identity "<APPROVER>"');
+            const identity = effectiveControlled ? await askIdentity(cap, daemonInput, configuredApprover, approvalFlags) : null;
 
             if (effectiveControlled && approvalFlags.apply && needsTypedApply(daemonPlan?.riskClass, capName, daemonInput)) {
                 await confirmTypedApply(cap, approvalFlags.confirm);
@@ -580,10 +599,7 @@ async function main() {
     if (effectiveControlled && !reasonInput) exitNotApproved(capability, "a reason", '--reason "<WHY>"');
     const reason = typeof reasonInput === "string" && reasonInput.trim().length > 0 ? reasonInput.trim() : "read-only auto-approved";
 
-    const identity = effectiveControlled && identityRequiredForControlled
-        ? (approvalFlags.identity || (approvalFlags.nonInteractive ? null : await promptText(`Approver identity required. Type identity (expected: ${cfg.governance.approverIdentity}): `)))
-        : null;
-    if (effectiveControlled && identityRequiredForControlled && (!identity || identity.trim().length === 0)) exitNotApproved(capability, "the approver's identity", '--identity "<APPROVER>"');
+    const identity = effectiveControlled ? await askIdentity(capability, localInput, configuredApprover, approvalFlags) : null;
 
     const plan = planForIntent(core.router, daemonIntent, localInput);
     if (effectiveControlled && approvalFlags.apply && needsTypedApply(plan.riskClass, capability, localInput)) {

@@ -95,7 +95,7 @@ export async function provenanceReseal(ctx: RouterContext, input?: unknown): Pro
             confirm: { governanceHash: plan.governanceHash },
             whatWouldBeRequired:
                 "Nothing was written. If every change above is intended, run provenanceReseal again with " +
-                "{ apply: true, governanceHash: <confirm.governanceHash> } and typed APPLY, approved by the approver named in the seal" +
+                `{ apply: true, governanceHash: <confirm.governanceHash> } and typed APPLY (CLI: provenance reseal --hash ${plan.governanceHash} --apply), approved by the approver named in the seal` +
                 (plan.approver.source ? ` (${plan.approver.source})` : "") +
                 ". If not, put the files back exactly as sealed; Judgment clears on the next run.",
         };
