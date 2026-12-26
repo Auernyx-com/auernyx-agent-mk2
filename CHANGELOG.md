@@ -1,5 +1,13 @@
 # Changelog
 
+## 2026-12-26 — The browser page and the self-test say what happened
+
+- **Browser page (`/ui`):** it says that it only previews changes, and shows "Preview only: ... did not run"
+  above the result. Before, a preview looked like a run. The Confirm box is gone: it did nothing.
+- **Self-test:** the answer has a `message` that says whether the repo is now locked, was already locked, or
+  is still locked after a pass. The CLI and VS Code show it. Before, a pass on a locked repo said nothing
+  about the lock. Exit codes and the lock itself are the same.
+
 ## 2026-12-26 — The CLI says why it stopped
 
 - **No reason or identity:** the CLI says which one is missing and which flag to add. Still exit code 4.

@@ -7,7 +7,7 @@ import { Approval, createHumanApproval } from "../../core/approvals";
 import { loadConfig } from "../../core/config";
 import { Plan, planForIntent } from "../../core/planner";
 import { CapabilityName, getCapabilityMeta } from "../../core/policy";
-import { reportedFailure } from "../../core/reportedFailure";
+import { reportedFailure, stillLockedMessage } from "../../core/reportedFailure";
 import { runLifecycle } from "../../core/runLifecycle";
 import { isJudgmentActive } from "../../core/provenance";
 import { isAuernyxRepo, notAuernyxRepo } from "../../core/sealState";
@@ -459,7 +459,7 @@ export async function activate(context: vscode.ExtensionContext) {
             const sayRan = (name: string, plan: Plan | undefined, outputs: unknown) => {
                 const previewOnly = plan !== undefined && !apply && !isReadOnlyPlan(plan);
                 const review = infractionReviewLines(outputs);
-                const message = previewOnly ? `Preview only, nothing changed (${name}).` : review?.[0] ?? `Ran ${name}.`;
+                const message = previewOnly ? `Preview only, nothing changed (${name}).` : review?.[0] ?? [`Ran ${name}.`, stillLockedMessage(outputs)].filter(Boolean).join(" ");
                 rails.appendLine(message);
                 for (const line of review?.slice(1) ?? []) rails.appendLine(line);
                 vscode.window.showInformationMessage(`Auernyx: ${message}`);

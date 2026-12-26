@@ -143,3 +143,11 @@ test("a passing self-test with no lock in place stays unlocked and needs no unlo
   assert.equal(result.unlockRequired, undefined);
   assert.equal(readGovernanceLock(repoRoot).locked, false);
 });
+
+test("a lock file whose reason is not text doesn't crash a passing self-test", async () => {
+  const repoRoot = makeRepoRoot();
+  writeGovernanceLock(repoRoot, { locked: true, reason: 123 } as any);
+  const result = (await governanceSelfTest(makeCtx(repoRoot))) as any;
+  assert.equal(result.message, "The self-test passed, but the repo is still locked: 123. To clear it, run governance unlock with the CLI.");
+  assert.equal(readGovernanceLock(repoRoot).locked, true);
+});

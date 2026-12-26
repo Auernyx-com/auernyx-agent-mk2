@@ -101,6 +101,7 @@ If VS Code is unavailable, start the daemon and open the built-in UI in a browse
 Notes:
 
 - The daemon always needs a secret. Paste it into the UI “Secret” field once; the browser remembers it. It is the one you set (`AUERNYX_SECRET` or `config/auernyx.config.json`), or else the one the daemon saved in `.auernyx/daemon.secret`, which stays the same at every start.
+- The page only previews changes. Read-only commands, such as scan, do run. To make a change, use the CLI with `--apply`.
 - The agent is **read-only by default**. Enable disk writes only when you’re intentionally working on the repo:
 	- `AUERNYX_WRITE_ENABLED=1`
 

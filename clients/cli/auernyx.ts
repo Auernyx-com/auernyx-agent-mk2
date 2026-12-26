@@ -22,7 +22,7 @@ import { capabilityRequiresApproval, CapabilityName, getCapabilityMeta } from ".
 import { runLifecycle } from "../../core/runLifecycle";
 import { loadConfig } from "../../core/config";
 import { planForIntent } from "../../core/planner";
-import { reportedFailure } from "../../core/reportedFailure";
+import { reportedFailure, stillLockedMessage } from "../../core/reportedFailure";
 import { isAuernyxRepo, notAuernyxRepo } from "../../core/sealState";
 import { DISPOSITION_DECISIONS } from "../../core/monday";
 import * as readline from "readline";
@@ -342,6 +342,9 @@ function printStepOutputs(outputs: unknown): void {
 
 // The command ran, but its own answer is a failure. Scripts must see that too.
 function exitIfReportedFailure(result: unknown): void {
+    const stillLocked = stillLockedMessage(result);
+    // eslint-disable-next-line no-console
+    if (stillLocked) console.error(stillLocked);
     const failure = reportedFailure(result);
     if (!failure) return;
     // eslint-disable-next-line no-console
