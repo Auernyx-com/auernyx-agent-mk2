@@ -233,7 +233,8 @@ export default {
     // chain_integrity/layers figures it has no data for — the frontend
     // already renders those as "—" when absent, so omitting is honest,
     // not broken. Fail-closed per the same law AVRS itself describes: a
-    // missing required secret is reported as FAILED_CLOSED, not hidden.
+    // missing required binding is reported as FAILED_CLOSED with a 503, so
+    // a check that only reads the HTTP code sees the failure too.
     if (request.method === 'GET' && url.pathname === '/api/status') {
       const misconfigured = !env.AI || !env.AVRS_DATA;
       let interactionsToday = null;
@@ -248,7 +249,7 @@ export default {
         system_state: misconfigured ? 'FAILED_CLOSED' : 'WITHIN_TOLERANCE',
         interactions_today: interactionsToday,
         updated_at: new Date().toISOString(),
-      });
+      }, misconfigured ? 503 : 200);
     }
 
     // GET /api/decisions?limit=N — public. Real Q&A interaction history
