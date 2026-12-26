@@ -1,12 +1,12 @@
 import * as path from "path";
 import type { RouterContext } from "../core/router";
 import { asRefusal, beforeAnyChange, preflight } from "../core/governanceRefusal";
-import { getSkjoldrFirewallStatus, runSkjoldrJsonCommand, verifyBaselineSnapshot } from "../core/skjoldrFirewall";
+import { checkSkjoldrCalls, getSkjoldrFirewallStatus, runSkjoldrJsonCommand, skjoldrUnavailable, verifyBaselineSnapshot } from "../core/skjoldrFirewall";
 
 export async function skjoldrFirewallRestoreBaseline(ctx: RouterContext, input?: unknown): Promise<unknown> {
     const status = getSkjoldrFirewallStatus(ctx.repoRoot, { allowAutoDetect: false });
     if (!status.enabled) throw beforeAnyChange(new Error("Skjoldr Firewall add-on is disabled."));
-    if (!status.available || !status.resolvedCommand) throw beforeAnyChange(new Error("Skjoldr command not configured/resolved."));
+    if (!status.available || !status.resolvedCommand) throw beforeAnyChange(skjoldrUnavailable(status));
     if (!status.json) throw beforeAnyChange(asRefusal(new Error("Refusing to restore baseline without JSON mode.")));
 
     const givenPath = String((input as any)?.baselineSnapshotPath ?? status.baselineSnapshotPath ?? "").trim();
@@ -21,19 +21,17 @@ export async function skjoldrFirewallRestoreBaseline(ctx: RouterContext, input?:
     if (!verified.ok) throw beforeAnyChange(asRefusal(new Error(`Baseline verification failed: ${verified.error}`)));
 
     const common = ["--json", "--timeout", String(status.timeoutMs)];
+    const restoreArgs = ["restore", "--snapshot", baselineSnapshotPath, ...common];
 
     const command = status.resolvedCommand;
     // Without a backup of the current rules there is no way back, so stop here.
     const pre = await preflight(async () => {
+        checkSkjoldrCalls(command, [restoreArgs]);
         const exported = await runSkjoldrJsonCommand(command, ["export", ...common], status.timeoutMs);
         if (!exported.ok) throw new Error("Skjoldr export returned ok=false; nothing was restored");
         return exported;
     });
-    const restored = await runSkjoldrJsonCommand(
-        status.resolvedCommand,
-        ["restore", "--snapshot", baselineSnapshotPath, ...common],
-        status.timeoutMs
-    );
+    const restored = await runSkjoldrJsonCommand(status.resolvedCommand, restoreArgs, status.timeoutMs);
     const postStatus = await runSkjoldrJsonCommand(status.resolvedCommand, ["status", ...common], status.timeoutMs);
 
     if (!restored.ok || !postStatus.ok) throw new Error("Skjoldr restore flow returned ok=false");

@@ -132,10 +132,14 @@ Important: `.auernyx/kintsugi/` is a protected path. Governed mutations must ref
 - `skjoldrFirewallRestoreBaseline` — restore baseline. A relative `baselineSnapshotPath`, typed or in the config, is read from the repo root; the hash must match.
 - `skjoldrFirewallAdviseInboundRuleSets` — analyze inbound rules and provide recommendations (read-only)
 
+Where the Skjoldr program is found (`addons.skjoldrFirewall` in the config):
+- `path`, a `command` with a slash, and a bare `.py` or `.ps1` name: a relative one is read from the repo root.
+- Any other bare `command` name, such as `skjoldr`: looked up on PATH.
+
 How the configured Skjoldr command is launched (`buildSkjoldrSpawnSpec` in `core/skjoldrFirewall.ts`, since 2026-11-27):
 - `.py` → `python3` (`python` on Windows). Auto-detect finds `SkjoldrCLI.py`, the Linux CLI, first off Windows.
 - `.ps1` → `powershell.exe` on Windows, `pwsh` elsewhere.
-- `.cmd` / `.bat` → `cmd.exe /d /s /c`, Windows only. Any argument containing a character cmd.exe would interpret (`" & | < > ^ % !` or a newline) is refused.
+- `.cmd` / `.bat` → `cmd.exe /d /s /c`, Windows only. Any argument containing a character cmd.exe would interpret (`" & | < > ^ % !` or a newline) is refused, before Skjoldr runs at all. That includes the name of the repo folder when a file or the program is in it; the message says which name to change.
 - Anything else runs directly.
 - The status check reports `available: false`, with a note, when the file type can't run on this platform or the interpreter it needs isn't on PATH.
 - `analyzeDependency` — dependency risk analysis scaffold (read-only)

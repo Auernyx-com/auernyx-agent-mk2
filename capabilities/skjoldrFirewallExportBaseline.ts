@@ -3,7 +3,7 @@ import { asRefusal, beforeAnyChange } from "../core/governanceRefusal";
 import * as fs from "fs";
 import * as path from "path";
 import { sha256FileHex } from "../core/integrity";
-import { getSkjoldrFirewallStatus, runSkjoldrJsonCommand } from "../core/skjoldrFirewall";
+import { getSkjoldrFirewallStatus, runSkjoldrJsonCommand, skjoldrUnavailable } from "../core/skjoldrFirewall";
 
 function extractSnapshotPath(env: any): string | undefined {
     const candidates = [env?.snapshot_path, env?.snapshotPath, env?.path, env?.file, env?.snapshot];
@@ -38,7 +38,7 @@ function extractHash(env: any): string | undefined {
 export async function skjoldrFirewallExportBaseline(ctx: RouterContext, _input?: unknown): Promise<unknown> {
     const status = getSkjoldrFirewallStatus(ctx.repoRoot, { allowAutoDetect: false });
     if (!status.enabled) throw beforeAnyChange(new Error("Skjoldr Firewall add-on is disabled."));
-    if (!status.available || !status.resolvedCommand) throw beforeAnyChange(new Error("Skjoldr command not configured/resolved."));
+    if (!status.available || !status.resolvedCommand) throw beforeAnyChange(skjoldrUnavailable(status));
     if (!status.json) throw beforeAnyChange(asRefusal(new Error("Refusing to export baseline without JSON mode.")));
 
     const common = ["--json", "--timeout", String(status.timeoutMs)];

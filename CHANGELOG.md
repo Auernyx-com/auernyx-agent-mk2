@@ -1,5 +1,16 @@
 # Changelog
 
+## 2026-12-26 — The Skjoldr program is found from the repo, and a refused name stops before anything runs
+
+- **A relative `command` or `path` in `addons.skjoldrFirewall`:** read from the repo, a bare `.py` or `.ps1`
+  name too. Before, it was read from the folder the daemon was started in, so Skjoldr could be missing, or
+  another program with the same name could run. Other bare names, such as `skjoldr`, still come from PATH.
+- **Windows, `.cmd` or `.bat` Skjoldr, and a name with a character `cmd.exe` would interpret (such as `&`):**
+  apply and restore refuse before anything runs. Before, the export ran first. The message says whether it is
+  the folder, file or profile name. A relative program in a repo folder with such a name is now refused too,
+  because it gets its full path: rename the folder.
+- **"Skjoldr command not configured/resolved":** also says why.
+
 ## 2026-12-26 — Firewall files are read from the repo, and scan tells `app` from `App`
 
 - **`skjoldr apply-ruleset` and `skjoldr restore-baseline` with a relative path:** the file is read from the

@@ -118,7 +118,7 @@ for (const via of ["local", "daemon"]) {
   });
 }
 
-test("CLI (daemon): firewall files with a relative path are read from the repo, not from where the daemon was started", async () => {
+test("CLI (daemon): firewall files and the Skjoldr program with a relative path come from the repo, not from where the daemon was started", async () => {
   const root = fs.realpathSync(makeGitRepoRoot(["skjoldrFirewallApplyRulesetFile", "skjoldrFirewallRestoreBaseline"]));
   const elsewhere = fs.mkdtempSync(path.join(os.tmpdir(), "mk2-daemon-start-"));
   const inRepo = path.join(root, "rules.json");
@@ -126,9 +126,11 @@ test("CLI (daemon): firewall files with a relative path are read from the repo, 
   fs.writeFileSync(path.join(elsewhere, "rules.json"), "elsewhere");
   fs.writeFileSync(path.join(elsewhere, "only-here.json"), "elsewhere");
   const hash = sha256FileHex(inRepo);
+  const program = `./${path.basename(makeFakeSkjoldrCli(root))}`;
+  fs.writeFileSync(path.join(elsewhere, program), "#!/bin/sh\necho wrong Skjoldr >&2\nexit 1\n", { mode: 0o755 });
   fs.writeFileSync(path.join(root, "config", "auernyx.config.json"), JSON.stringify({
     governance: { approverIdentity: "Test Approver" },
-    addons: { skjoldrFirewall: { enabled: true, command: makeFakeSkjoldrCli(root), baselineSnapshotPath: "rules.json", baselineSnapshotHash: hash } },
+    addons: { skjoldrFirewall: { enabled: true, command: program, baselineSnapshotPath: "rules.json", baselineSnapshotHash: hash } },
   }));
   execFileSync("git", ["add", "-A"], { cwd: root });
   execFileSync("git", ["commit", "-qm", "firewall"], { cwd: root });
