@@ -8,6 +8,9 @@
 - **CLI, `search doc preview <FILE>` and `search doc apply <FILE>`:** the path is sent. Before, it was dropped,
   so both always failed with `invalid_doc_path`. Apply still needs a reason, an identity and `--apply`.
   Without exactly one path, the CLI says so and exits with 1.
+  `docs/a.md`, `./docs/a.md` and the full path are the same entry; a path outside the repo is refused.
+- **`search doc` without a title, daemon API too:** keeps the title already in the index. Before, it removed
+  it. To remove a title, send an empty one (`"title": ""`).
 - **CLI, `search doc apply.md`:** a file name no longer picks the write command.
 
 ## 2026-12-26 — A crash is not a refusal, and a preview shows the preview

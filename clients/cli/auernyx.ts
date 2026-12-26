@@ -25,6 +25,7 @@ import { planForIntent } from "../../core/planner";
 import { reportedFailure, stillLockedMessage } from "../../core/reportedFailure";
 import { isAuernyxRepo, notAuernyxRepo } from "../../core/sealState";
 import { DISPOSITION_DECISIONS } from "../../core/monday";
+import * as path from "path";
 import * as readline from "readline";
 
 function planLooksReadOnly(plan: any): boolean {
@@ -191,7 +192,10 @@ function buildStructuredInput(words: string[], flags: Flags): { daemonInput: unk
             console.error("search doc needs one file path. Put quotes around a path with spaces. Nothing ran.");
             process.exit(1);
         }
-        daemonInput = { docPath: paths[0] };
+        // One file, one entry, however its path was typed. Outside the repo it starts with "..", or is a
+        // full path on another Windows drive.
+        const fromRepo = path.relative(process.cwd(), path.resolve(paths[0].trim()));
+        daemonInput = { docPath: path.isAbsolute(fromRepo) ? ".." : fromRepo };
         // Only the fixed words are routed: a file named apply.md must not pick the write command.
         controlled = sub === "apply";
         daemonIntent = controlled ? "search doc apply" : "search doc preview";

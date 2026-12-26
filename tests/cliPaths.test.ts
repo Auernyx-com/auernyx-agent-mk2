@@ -74,6 +74,23 @@ for (const via of ["local", "daemon"]) {
     assert.equal(fs.readFileSync(index(root), "utf8"), "# Search Index\n\n- docs/my file.md\n");
   });
 
+  withRepo("search doc apply writes one entry per file, and keeps its title", async (root, run) => {
+    fs.mkdirSync(path.join(root, "docs"));
+    const before = "# Search Index\n\n- docs/a.md | Doc A\n";
+    fs.writeFileSync(index(root), before);
+    for (const typed of ["docs/a.md", "./docs/a.md", path.join(root, "docs", "a.md")]) {
+      const r = await run("search", "doc", "apply", typed, ...APPROVED, "--apply", "--allow-dirty");
+      assert.equal(r.code, 0, r.err);
+      assert.equal(fs.readFileSync(index(root), "utf8"), before, typed);
+    }
+    for (const outside of ["../a.md", path.join(path.dirname(root), "a.md"), "."]) {
+      const r = await run("search", "doc", "apply", outside, ...APPROVED, "--apply", "--allow-dirty");
+      assert.equal(r.code, 3, outside);
+      assert.match(r.err, /invalid_doc_path/);
+    }
+    assert.equal(fs.readFileSync(index(root), "utf8"), before);
+  });
+
   withRepo("a file named apply.md does not pick the write command", async (root, run) => {
     const r = await run("search", "doc", "apply.md", ...APPROVED, "--apply");
     assert.equal(r.code, 0, r.err);
