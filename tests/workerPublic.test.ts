@@ -570,7 +570,7 @@ test("JSON that is not an object gets a 400", () => {
 test("a trap ID written with JSON or % codes is still noticed", () => {
   const statuses = run(`
     const statuses = [];
-    for (const code of ["\\\\u005f", "\\\\u005F", "%5f", "%5cu005f"]) {
+    for (const code of ["\\\\u005f", "\\\\u005F", "\\\\U005f", "%5f", "%5cu005f"]) {
       const env = make(bucket());
       const id = (await call(env, "/nope")).body.receipt_id;
       const body = '{"id":"' + id.replace("_", code) + '"}';
@@ -578,7 +578,7 @@ test("a trap ID written with JSON or % codes is still noticed", () => {
       statuses.push((await worker.fetch(request, env, { waitUntil() {} })).status);
     }
     print(statuses);`);
-  assert.deepEqual(statuses, [403, 403, 403, 403]);
+  assert.deepEqual(statuses, [403, 403, 403, 403, 403]);
 });
 
 // Sends an ID back with its "_" written as each code, and reports the answer and the event.
@@ -606,8 +606,8 @@ const nested = times => "%" + "25".repeat(times - 1) + "5f";
 test("a trap ID encoded more than once is still noticed, and named in the log", () => {
   const answers = run(`${SEND_CODES}
     print(await sendCodes(["%255f", "\\\\u00255f", "\\\\\\\\u005f", "\\\\\\\\\\\\\\\\u005f", nested(5),
-      "\\\\\\\\\\\\u0075005f", "%5c\\\\u0075005f", "\\\\u005cu0075005f", "\\\\u005c\\\\\\\\u005f"]));`);
-  assert.deepEqual(answers, Array(9).fill({ status: 403, named: true, still: false }));
+      "\\\\\\\\\\\\u0075005f", "%5c\\\\u0075005f", "\\\\u005cu0075005f", "\\\\\\\\\\\\u0055005f", "\\\\u005c\\\\\\\\u005f"]));`);
+  assert.deepEqual(answers, Array(10).fill({ status: 403, named: true, still: false }));
 });
 
 test("text still encoded after the last round counts as a find", () => {

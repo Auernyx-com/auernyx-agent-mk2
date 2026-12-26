@@ -151,10 +151,10 @@ export async function readBody(request, maxBytes, maxMs) {
 // each "u" stays: the rest would split an ID, and a long run of them is slow to search.
 // A decoded "u" gets one too, because it can belong to an inner code.
 function decodeOnce(text) {
-  const toChar = (_, hex) => String.fromCharCode(parseInt(hex, 16)).replace('u', '\\u');
+  const toChar = (_, hex) => String.fromCharCode(parseInt(hex, 16)).replace(/u/i, '\\$&');
   return text
     .replace(/%([0-9a-f]{2})/gi, toChar)
-    .replace(/\\+(?!u)/g, '')
+    .replace(/\\+(?!u)/gi, '')
     .replace(/\\u([0-9a-f]{4})/gi, toChar);
 }
 
