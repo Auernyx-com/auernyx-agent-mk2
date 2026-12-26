@@ -13,6 +13,9 @@ export interface Approval {
     // Explicit override: allow controlled ops on dirty working tree.
     allowDirty?: boolean;
     confirm?: "APPLY";
+    // Only for a command that needs a signature (core/signedApproval.ts): the
+    // one-time number from the side that checks, and the signature itself.
+    signature?: { number: string; value: string };
 }
 
 export interface StepApproval extends Approval {

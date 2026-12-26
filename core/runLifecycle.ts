@@ -15,6 +15,7 @@ import { gitStatusPorcelain, isDirtyPorcelain } from "./git";
 import { canonGitignoreStatus, computePlanHash, computePseudoDiff, loadVsCodePolicy } from "./vscodePolicy";
 import { GovernanceRefusalError, isBeforeAnyChange, isMarkedRefusal, RouterRefusalError, type RefusalRule } from "./governanceRefusal";
 import { recordRefusalInfraction } from "./refusalInfraction";
+import { approvalText } from "./signedApproval";
 import { getApproverIdentity } from "./kintsugi/memory";
 
 type DecisionCode = "OK_PREVIEW_ONLY" | "OK_APPLIED";
@@ -1037,6 +1038,11 @@ async function executeRun(
 
             const approvalHash = sha256Hex(stableStringify(approval));
             receipt.appendNdjson("approvals.ndjson", { ...approval, approvalHash });
+            // What the signature has to match, so it can be checked again later.
+            if (approval.signature) {
+                receipt.writeText(`signed-approval.${step.id}.txt`, approvalText(
+                    { repoRoot: args.ctx.repoRoot, capability: step.tool.name, planId: plan.planId, stepId: step.id }, approval, approval.signature.number));
+            }
             receipt.appendNdjson("toolcalls.ndjson", { ts: new Date().toISOString(), stepId: step.id, tool: step.tool, input: step.input });
             receipt.appendEvent("step.start", { id: step.id, tool: step.tool });
 

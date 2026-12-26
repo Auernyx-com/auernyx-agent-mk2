@@ -22,12 +22,14 @@ import { capabilityRequiresApproval, CapabilityName, getCapabilityMeta } from ".
 import { runLifecycle } from "../../core/runLifecycle";
 import { loadConfig } from "../../core/config";
 import { planForIntent } from "../../core/planner";
+import { needsSignature } from "../../core/signedApproval";
 import { reportedFailure, stillLockedMessage } from "../../core/reportedFailure";
 import { isAuernyxRepo, notAuernyxRepo } from "../../core/sealState";
 import { DISPOSITION_DECISIONS } from "../../core/monday";
 import * as fs from "fs";
 import * as path from "path";
 import * as readline from "readline";
+import { signApproval } from "./signApproval";
 
 function planLooksReadOnly(plan: any): boolean {
     const steps = plan?.steps;
@@ -389,11 +391,16 @@ function exitIfReportedFailure(result: unknown): void {
 
 // --apply is enough for ordinary writes. A high-risk one, or a policy change,
 // needs the word typed: here, or as --confirm APPLY in a script.
-// enter-failed-closed only tightens, so it never has to wait for a word.
-function needsTypedApply(riskClass: unknown, input: unknown): boolean {
+// Whatever needs a signature needs the word too.
+function needsTypedApply(riskClass: unknown, capability: CapabilityName | undefined, input: unknown): boolean {
     if (riskClass !== "LOW" && riskClass !== "MEDIUM") return true;
-    const proposal = input as { apply?: unknown; suggestionId?: unknown } | undefined;
-    return proposal?.apply === true && proposal.suggestionId !== "enter-failed-closed";
+    return capability !== undefined && needsSignature(capability, input);
+}
+
+function exitNotSigned(problem: string): never {
+    // eslint-disable-next-line no-console
+    console.error(`${problem} Nothing ran.`);
+    process.exit(4);
 }
 
 async function confirmTypedApply(command: string, confirmFlag: "APPLY" | undefined): Promise<void> {
@@ -490,7 +497,7 @@ async function main() {
                 : null;
             if (effectiveControlled && identityRequiredForControlled && (!identity || identity.trim().length === 0)) exitNotApproved(cap, "the approver's identity", '--identity "<APPROVER>"');
 
-            if (effectiveControlled && approvalFlags.apply && needsTypedApply(daemonPlan?.riskClass, daemonInput)) {
+            if (effectiveControlled && approvalFlags.apply && needsTypedApply(daemonPlan?.riskClass, capName, daemonInput)) {
                 await confirmTypedApply(cap, approvalFlags.confirm);
             }
 
@@ -498,7 +505,7 @@ async function main() {
                 ? (daemonPlan.rollbackPoints as any[]).map((rp: any) => String(rp?.id ?? "")).filter(Boolean)
                 : [];
 
-            const approval = {
+            let approval = {
                 ...createHumanApproval(reason, {
                     identity: identity ?? undefined,
                     apply: effectiveControlled && approvalFlags.apply ? true : undefined,
@@ -507,6 +514,13 @@ async function main() {
                 }),
                 ...(daemonRollbackPointIds.length > 0 ? { acknowledgedRollbackPointIds: daemonRollbackPointIds } : {}),
             };
+
+            if (approval.apply && approved.daemonRepoRoot) {
+                const signing = (daemonResp.result as any)?.signing;
+                const signed = signApproval(approval, { signing, plan: daemonPlan, repoRoot: approved.daemonRepoRoot, intent: daemonIntent, input: daemonInput });
+                if ("problem" in signed) exitNotSigned(signed.problem);
+                approval = signed.approval;
+            }
 
             const retry = await tryRunViaDaemon({ repoRoot, onSlowStep, approved }, daemonIntent, daemonInput, approval);
             if (retry === null) {
@@ -572,7 +586,7 @@ async function main() {
     if (effectiveControlled && identityRequiredForControlled && (!identity || identity.trim().length === 0)) exitNotApproved(capability, "the approver's identity", '--identity "<APPROVER>"');
 
     const plan = planForIntent(core.router, daemonIntent, localInput);
-    if (effectiveControlled && approvalFlags.apply && needsTypedApply(plan.riskClass, localInput)) {
+    if (effectiveControlled && approvalFlags.apply && needsTypedApply(plan.riskClass, capability, localInput)) {
         await confirmTypedApply(capability, approvalFlags.confirm);
     }
 
@@ -590,6 +604,12 @@ async function main() {
             ? { acknowledgedRollbackPointIds: [s.rollbackPointId] }
             : {}),
     }));
+    // A plan that needs a signature has one step.
+    if (approval.apply) {
+        const signed = signApproval(stepApprovals[0], { signing: core.signing.forPlan(plan), plan, repoRoot: path.resolve(repoRoot), intent: daemonIntent, input: localInput });
+        if ("problem" in signed) exitNotSigned(signed.problem);
+        stepApprovals[0] = signed.approval;
+    }
 
     const lifecycle = await runLifecycle({
         router: core.router,

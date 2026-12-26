@@ -9,6 +9,7 @@ import * as http from "http";
 import { execFileSync } from "child_process";
 import { startDaemon } from "../../core/server";
 import { findDaemonSecret } from "../../core/daemonSecret";
+import type { SignedApprovals } from "../../core/signedApproval";
 
 // Daemons started without a secret save their own. httpRequest sends it, the
 // way the CLI does, unless a test sets the header itself or asks for noSecret.
@@ -50,6 +51,7 @@ export interface TestDaemonOptions {
   rateWindowMs?: number;
   rateMax?: number;
   writeEnabled?: boolean; // seal genesis on this boot when true
+  signing?: SignedApprovals; // default: the real key file in /etc
 }
 
 export interface TestDaemon {
@@ -91,7 +93,7 @@ export async function startTestDaemon(repoRoot: string, opts: TestDaemonOptions 
   else delete process.env.AUERNYX_RATE_MAX;
   process.env.AUERNYX_WRITE_ENABLED = opts.writeEnabled ? "1" : "0";
 
-  const server = startDaemon(repoRoot);
+  const server = startDaemon(repoRoot, opts.signing);
 
   const restore = (k: (typeof ENV_KEYS)[number]) => {
     if (saved[k] === undefined) delete process.env[k];

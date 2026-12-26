@@ -1,5 +1,19 @@
 # Changelog
 
+## 2026-12-26 — High-risk commands can need a signed approval (off for now)
+
+- **Signed approvals:** once `/etc/auernyx/approvers` exists, every Tier 2 write and every policy change needs a
+  signature made with the approver's private key, on top of the typed name and APPLY. The CLI shows what is signed
+  and `ssh-keygen` asks for the passphrase. A signature works once, for 5 minutes, for that exact command.
+- **Off until that file exists:** nothing changes except a warning, when the daemon starts and when the CLI runs such
+  a command. Don't turn it on yet: changing or revoking a key comes later. See "Signed approvals" in
+  `docs/mk2-capabilities.md` for the limits.
+- **A key file that can't be trusted** (a link, not root's, writable by others, unreadable, empty, damaged): those commands are
+  refused, never treated as off.
+- **Receipts:** a signed run keeps the signature and the exact text it was made for. A wrong signature opens an
+  infraction (`FENERIS.REFUSAL.WRONG_SIGNATURE`).
+- **VS Code** can't sign yet and says to use the terminal.
+
 ## 2026-12-26 — Docs: give different repos different daemon secrets
 
 - **`docs/mk2-capabilities.md`:** says why two repos at the same path on two machines must not share a secret: a
