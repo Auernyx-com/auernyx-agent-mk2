@@ -1,0 +1,9 @@
+{
+  "governance_record": "2026-12-26-branch-fix-firewall-file-checked-copy",
+  "authorization_logic": "Ghostwolf101 authorized via allowlist for branch fix/firewall-file-checked-copy: fix: the firewall file that is checked is the one that is used (record committed by the author in the PR's first push, tools/open-pr.sh)",
+  "signature": "Ghostwolf101-2026-12-26-fix/firewall-file-checked-copy",
+  "authorizedBy": "Ghostwolf101",
+  "authorizedAt": "2026-12-26",
+  "reason": "fix/firewall-file-checked-copy: fix: the firewall file that is checked is the one that is used",
+  "branch": "fix/firewall-file-checked-copy"
+}

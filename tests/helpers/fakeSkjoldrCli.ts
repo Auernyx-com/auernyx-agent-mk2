@@ -17,6 +17,8 @@ import * as path from "path";
 // a single fake CLI cover both success and failure paths. `export`
 // additionally writes a real snapshot file and reports its path/hash, since
 // skjoldrFirewallExportBaseline requires that file to actually exist on disk.
+// A call with --file or --snapshot reports what it read there as data.read.
+// FAKE_SKJOLDR_CHANGE_FILE names a file that every call overwrites when it is done.
 export function makeFakeSkjoldrCli(baseDir: string): string {
   const scriptPath = path.join(baseDir, "fake-skjoldr-cli.js");
   const body = `#!/usr/bin/env node
@@ -28,6 +30,10 @@ const crypto = require("crypto");
 const verb = process.argv[2];
 const failVerb = process.env.FAKE_SKJOLDR_FAIL_VERB;
 if (process.env.FAKE_SKJOLDR_LOG) fs.appendFileSync(process.env.FAKE_SKJOLDR_LOG, verb + "\\n");
+
+const at = process.argv.findIndex((a) => a === "--file" || a === "--snapshot");
+const read = at === -1 ? undefined : fs.readFileSync(process.argv[at + 1], "utf8");
+if (process.env.FAKE_SKJOLDR_CHANGE_FILE) fs.writeFileSync(process.env.FAKE_SKJOLDR_CHANGE_FILE, "changed during " + verb);
 
 if (verb && verb === failVerb) {
   process.stdout.write(JSON.stringify({
@@ -52,7 +58,7 @@ if (verb === "export") {
   process.exit(0);
 }
 
-process.stdout.write(JSON.stringify({ ok: true, data: { verb, args: process.argv.slice(2) } }));
+process.stdout.write(JSON.stringify({ ok: true, data: { verb, args: process.argv.slice(2), read } }));
 process.exit(0);
 `;
   fs.writeFileSync(scriptPath, body, { mode: 0o755 });

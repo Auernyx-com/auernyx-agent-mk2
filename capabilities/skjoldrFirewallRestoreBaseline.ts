@@ -1,7 +1,7 @@
 import * as path from "path";
 import type { RouterContext } from "../core/router";
 import { asRefusal, beforeAnyChange, preflight } from "../core/governanceRefusal";
-import { checkSkjoldrCalls, getSkjoldrFirewallStatus, runSkjoldrJsonCommand, skjoldrUnavailable, verifyBaselineSnapshot } from "../core/skjoldrFirewall";
+import { checkSkjoldrCalls, getSkjoldrFirewallStatus, runSkjoldrJsonCommand, skjoldrUnavailable, verifyBaselineSnapshot, withPrivateCopy } from "../core/skjoldrFirewall";
 
 export async function skjoldrFirewallRestoreBaseline(ctx: RouterContext, input?: unknown): Promise<unknown> {
     const status = getSkjoldrFirewallStatus(ctx.repoRoot, { allowAutoDetect: false });
@@ -17,24 +17,32 @@ export async function skjoldrFirewallRestoreBaseline(ctx: RouterContext, input?:
 
     // A relative path, typed or from the config, is read from the repo, not from where the process was started.
     const baselineSnapshotPath = path.resolve(ctx.repoRoot, givenPath);
-    const verified = verifyBaselineSnapshot(baselineSnapshotPath, baselineSnapshotHash);
-    if (!verified.ok) throw beforeAnyChange(asRefusal(new Error(`Baseline verification failed: ${verified.error}`)));
-
-    const common = ["--json", "--timeout", String(status.timeoutMs)];
-    const restoreArgs = ["restore", "--snapshot", baselineSnapshotPath, ...common];
+    const verify = (file: string) => {
+        const verified = verifyBaselineSnapshot(file, baselineSnapshotHash);
+        if (!verified.ok) throw beforeAnyChange(asRefusal(new Error(`Baseline verification failed: ${verified.error}`)));
+    };
+    verify(baselineSnapshotPath); // a missing, unreadable or wrong file is refused by its own name
 
     const command = status.resolvedCommand;
-    // Without a backup of the current rules there is no way back, so stop here.
-    const pre = await preflight(async () => {
-        checkSkjoldrCalls(command, [restoreArgs]);
-        const exported = await runSkjoldrJsonCommand(command, ["export", ...common], status.timeoutMs);
-        if (!exported.ok) throw new Error("Skjoldr export returned ok=false; nothing was restored");
-        return exported;
+    // What is checked is what is restored, also if the file changes in the meantime.
+    return await withPrivateCopy(baselineSnapshotPath, async (copyPath) => {
+        verify(copyPath);
+
+        const common = ["--json", "--timeout", String(status.timeoutMs)];
+        const restoreArgs = ["restore", "--snapshot", copyPath, ...common];
+
+        // Without a backup of the current rules there is no way back, so stop here.
+        const pre = await preflight(async () => {
+            checkSkjoldrCalls(command, [restoreArgs]);
+            const exported = await runSkjoldrJsonCommand(command, ["export", ...common], status.timeoutMs);
+            if (!exported.ok) throw new Error("Skjoldr export returned ok=false; nothing was restored");
+            return exported;
+        });
+        const restored = await runSkjoldrJsonCommand(command, restoreArgs, status.timeoutMs);
+        const postStatus = await runSkjoldrJsonCommand(command, ["status", ...common], status.timeoutMs);
+
+        if (!restored.ok || !postStatus.ok) throw new Error("Skjoldr restore flow returned ok=false");
+
+        return { ok: true, baselineSnapshotPath, baselineSnapshotHash, pre, restored, postStatus };
     });
-    const restored = await runSkjoldrJsonCommand(status.resolvedCommand, restoreArgs, status.timeoutMs);
-    const postStatus = await runSkjoldrJsonCommand(status.resolvedCommand, ["status", ...common], status.timeoutMs);
-
-    if (!restored.ok || !postStatus.ok) throw new Error("Skjoldr restore flow returned ok=false");
-
-    return { ok: true, baselineSnapshotPath, baselineSnapshotHash, pre, restored, postStatus };
 }

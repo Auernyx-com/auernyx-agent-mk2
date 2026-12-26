@@ -1,10 +1,12 @@
 import * as fs from "fs";
+import * as os from "os";
 import * as path from "path";
 import { randomUUID } from "crypto";
 import { spawn, spawnSync, type ChildProcess } from "child_process";
 import { trustedCwd } from "./git";
 import { sha256FileHex } from "./integrity";
 import { loadConfig } from "./config";
+import { beforeAnyChange } from "./governanceRefusal";
 
 export type SkjoldrFirewallStatus = {
     enabled: boolean;
@@ -408,6 +410,49 @@ export async function runSkjoldrJsonCommand(
         throw new Error(`Skjoldr exited non-zero (code=${String(result.exitCode)}): ${msg || "(no output)"}`);
     }
     return parseSkjoldrJson(result.stdout);
+}
+
+// Runs `use` with a copy of a firewall file in a new temp folder that other accounts can't open
+// (on Windows: that has the temp folder's own permissions). Skjoldr opens the path it gets again on
+// every call, so with the original a change after our check would reach the firewall.
+export async function withPrivateCopy<T extends object>(
+    filePath: string,
+    use: (copyPath: string, copyHash: string) => Promise<T>
+): Promise<T & { copyNotRemoved?: string }> {
+    let dir: string | undefined;
+    // Says what is left behind, or undefined. Never throws: that would hide how the firewall call ended.
+    const remove = (): string | undefined => {
+        if (!dir) return undefined;
+        try {
+            fs.rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+            return undefined;
+        } catch (e) {
+            return `The temporary copy in ${dir} could not be removed: ${e instanceof Error ? e.message : String(e)}`;
+        }
+    };
+
+    let result: T;
+    try {
+        let copyPath: string;
+        let copyHash: string;
+        try {
+            const content = fs.readFileSync(filePath);
+            dir = fs.mkdtempSync(path.join(path.resolve(os.tmpdir()), "auernyx-skjoldr-"));
+            copyPath = path.join(dir, path.basename(filePath));
+            fs.writeFileSync(copyPath, content, { mode: 0o600, flag: "wx" });
+            copyHash = sha256FileHex(copyPath);
+        } catch (e) {
+            throw beforeAnyChange(e instanceof Error ? e : new Error(String(e)));
+        }
+        result = await use(copyPath, copyHash);
+    } catch (e) {
+        const left = remove();
+        // The same error object, so its refusal marks stay.
+        if (left && e instanceof Error) e.message += `. ${left}`;
+        throw e;
+    }
+    const left = remove();
+    return left ? { ...result, copyNotRemoved: left } : result;
 }
 
 export function verifyBaselineSnapshot(filePath: string, pinnedHash: string): { ok: true; actualHash: string } | { ok: false; error: string; actualHash?: string } {
