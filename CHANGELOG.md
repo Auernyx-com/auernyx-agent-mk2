@@ -1,5 +1,18 @@
 # Changelog
 
+## 2026-12-26 — /health no longer starts ssh-keygen on every request
+
+- While signed approvals are on, every `/health` and `/health/detail` request started ssh-keygen to check the newest
+  key record, and the daemon waited for it. `/health` needs no login. Now the last good answer is remembered, in memory
+  only, for exactly that key, text and signature, and only while the ssh-keygen file itself is unchanged.
+- The key file, the records, both ledgers, the dates and the clock are still read on every request, a
+  wrong or missing answer is never remembered, and the signature on a command is always checked.
+- One difference: if ssh-keygen stops working while its file is unchanged (a full temp folder, for example), writes that
+  need no signature go on until the daemon restarts. Commands that need a signature are still refused.
+- Not changed: while the signature on the newest record is wrong or can't be checked, each request still starts ssh-keygen.
+- If ssh-keygen fails to run (any exit code but 255), a signature now counts as "could not be checked", not as wrong. The
+  command is still refused, but no infraction is opened against the approver.
+
 ## 2026-12-26 — A signing key lasts 30 days
 
 - **Reminder from day 25** of the approver's key: on every CLI command, when the daemon starts, and in `monday status`.

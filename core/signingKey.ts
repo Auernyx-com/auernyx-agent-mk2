@@ -115,7 +115,8 @@ export function verifySignature(key: string, text: string, signature: string): "
         );
         if (r.status === 0) return "good";
         // It gives 255 for a changed text, another key, another purpose and a broken signature alike.
-        return r.status === null ? "unchecked" : "wrong";
+        // Any other code is no verdict: 127, for example, when a library can't be loaded.
+        return r.status === 255 ? "wrong" : "unchecked";
     } catch {
         return "unchecked";
     } finally {
