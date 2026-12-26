@@ -147,15 +147,27 @@ export async function readBody(request, maxBytes, maxMs) {
   return { text, unread };
 }
 
-// One round of decoding %5f and, from JSON, \u005f. Of the backslashes only one before
-// each "u" stays: the rest would split an ID, and a long run of them is slow to search.
-// A decoded "u" gets one too, because it can belong to an inner code.
+// One round of decoding %5f, %u005f, &#95;, &#x5f;, \u005f, \u{5f} and \x5f. &amp; is decoded
+// because it can start an HTML code. Not noticed: other ways to write a character, an HTML code
+// without its ";" before a digit, and a backslash in the path, which the URL parser makes a "/".
+// Of the backslashes only one before each "u" or "x" stays: the rest would split an ID, and
+// a long run of them is slow to search. A decoded "u" or "x" can belong to an inner code, so
+// it is marked with \0, which becomes a backslash unless a "%" or "&#" already starts that code.
 function decodeOnce(text) {
-  const toChar = (_, hex) => String.fromCharCode(parseInt(hex, 16)).replace(/u/i, '\\$&');
+  const toChar = code => String.fromCharCode(code).replace(/[ux]/i, '\0$&'); // never throws, however big the number
+  const fromHex = (_, hex) => toChar(parseInt(hex, 16));
   return text
-    .replace(/%([0-9a-f]{2})/gi, toChar)
-    .replace(/\\+(?!u)/gi, '')
-    .replace(/\\u([0-9a-f]{4})/gi, toChar);
+    .replace(/%([0-9a-f]{2})/gi, fromHex)
+    .replace(/%u([0-9a-f]{4})/gi, fromHex)
+    .replace(/&amp;/gi, '&')
+    .replace(/&#x([0-9a-f]+);?/gi, fromHex)
+    .replace(/&#([0-9]+);?/g, (_, digits) => toChar(Number(digits)))
+    .replace(/\\+(?![ux])/gi, '')
+    .replace(/\\u\{([0-9a-f]+)\}/gi, fromHex)
+    .replace(/\\u([0-9a-f]{4})/gi, fromHex)
+    .replace(/\\x([0-9a-f]{2})/gi, fromHex)
+    .replace(/(%|&#)\0/g, '$1')
+    .replace(/\0/g, '\\');
 }
 
 // An ID can come back encoded more than once (%255f), so this repeats until nothing changes.

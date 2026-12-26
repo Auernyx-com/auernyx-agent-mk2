@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-26 — The trap notices IDs written with more kinds of codes
+
+- **Trap IDs:** noticed when characters are written as `%u005f`, `\x5f`, `\u{5f}`, `&#95;` or `&#x5f;` too, also
+  when the `&` is written as `&amp;`. Before, only `%5f` and `\u005f` were decoded. Still up to five rounds.
+  Not noticed: a code that starts with a backslash in the path of the address, because the path gets `/` instead.
+
 ## 2026-12-26 — A refused re-seal or unlock counts as a refusal
 
 - **`provenanceReseal` with the wrong approver, and `provenanceReseal` or `governanceUnlock` with a broken audit
