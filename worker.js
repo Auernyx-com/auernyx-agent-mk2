@@ -1,4 +1,4 @@
-import { fenerisTrap } from './feneris-trap.js';
+import { fenerisTrap, networkOf, twice } from './feneris-trap.js';
 
 const CORS = {
   'Access-Control-Allow-Origin': '*',
@@ -82,15 +82,6 @@ function sourceIp(request) {
 const STORAGE_DOWN = 'Record storage is unavailable, so AVRS cannot answer right now. Try again later.';
 const NOT_RECORDED = 'The answer was withheld because it could not be recorded. Try again later.';
 
-// One retry, so a brief storage hiccup is not reported as a failure.
-async function twice(action) {
-  try {
-    return await action();
-  } catch {
-    return action();
-  }
-}
-
 const PUBLIC_LOG_SUFFIX = '.public.json';
 
 // Every log gets its own name, so two in the same millisecond can't overwrite
@@ -133,7 +124,7 @@ async function newestLogs(env, keys, limit) {
 // usage, not literally free, so this cap still matters. The count is saved
 // before the AI runs, and only if nobody else changed it since it was read, so
 // requests that arrive together are each counted. Fails closed: a request that
-// can't be counted is refused.
+// can't be counted is refused. IPv6 is counted by its /64 (networkOf).
 const RATE_LIMIT_MAX = 5;
 const RATE_LIMIT_WINDOW_MS = 10 * 60 * 1000;
 const RATE_LIMIT_TRIES = 5;
@@ -154,7 +145,7 @@ function parseCount(text) {
 
 // Returns null when the request may go on, otherwise the refusal to send.
 async function checkRateLimit(env, ip) {
-  const key = `ratelimit/ask/${ip}.json`;
+  const key = `ratelimit/ask/${networkOf(ip)}.json`;
   let storageFailed = false;
 
   for (let attempt = 0; attempt < RATE_LIMIT_TRIES; attempt++) {
@@ -278,7 +269,13 @@ export default {
     // GET /history — the newest 50 of today's R2 logs, newest first
     if (request.method === 'GET' && url.pathname === '/history') {
       if (!authenticate(request, env)) return json({ error: 'Unauthorized' }, 401);
-      return json(await newestLogs(env, await todaysLogKeys(env), 50));
+      if (!env.AVRS_DATA) return json({ error: STORAGE_DOWN }, 503);
+      try {
+        return json(await newestLogs(env, await todaysLogKeys(env), 50));
+      } catch (err) {
+        console.error('history: storage read failed', err);
+        return json({ error: STORAGE_DOWN }, 503);
+      }
     }
 
     // /kennr/* → proxy to Kennr service binding

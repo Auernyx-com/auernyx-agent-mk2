@@ -26,6 +26,7 @@ function bucket(fail = () => false, { oneWritePerSecond = false } = {}) {
       const file = files.get(key);
       return file ? { etag: file.etag, uploaded: file.uploaded, text: async () => file.value } : null;
     },
+    async head(key) { await check("head", key); return files.has(key) ? { key } : null; },
     async put(key, value, { onlyIf } = {}) {
       await check("put", key);
       const old = files.get(key);
@@ -49,9 +50,9 @@ function bucket(fail = () => false, { oneWritePerSecond = false } = {}) {
 let aiCalls = 0;
 const AI = { run: async () => { aiCalls++; await tick(); return { response: "an answer" }; } };
 const make = AVRS_DATA => ({ AI, AVRS_DATA, AVRS_API_KEY: "key" });
-async function call(env, url, { method = "GET", body, ip = "192.0.2.1", login = false } = {}) {
+async function call(env, url, { method = "GET", body, ip = "192.0.2.1", login = false, extra = {} } = {}) {
   const jobs = [];
-  const headers = { "CF-Connecting-IP": ip, ...(login ? { Authorization: "Bearer key" } : {}) };
+  const headers = { "CF-Connecting-IP": ip, ...(login ? { Authorization: "Bearer key" } : {}), ...extra };
   const request = new Request("https://worker.test" + url, { method, headers, body: body && JSON.stringify(body) });
   const res = await worker.fetch(request, env, { waitUntil: job => jobs.push(job) });
   await Promise.all(jobs);
@@ -263,7 +264,7 @@ test("ordinary misses get a plain 404 and are never counted", () => {
   assert.ok(result.posted);
 });
 
-test("the trap still closes on the third hit, and its count starts over after 24 quiet hours", () => {
+test("the trap still closes on the third hit, and counts the last 24 hours", () => {
   const codes = run(`
     const env = make(bucket());
     const codes = [];
@@ -274,4 +275,97 @@ test("the trap still closes on the third hit, and its count starts over after 24
     Date.now = () => real() + 48 * 60 * 60 * 1000; await hit();
     print(codes);`);
   assert.deepEqual(codes, [200, 200, 403, 403, 403, 200]);
+});
+
+test("one IPv6 connection shares one Ask limit, and its neighbours have their own", () => {
+  const result = run(`
+    const env = make(bucket());
+    const status = async ip => (await ask(env, ip)).status;
+    const same = [];
+    for (const ip of ["2001:db8:1:2::1", "2001:db8:1:2::2", "2001:DB8:1:2:a:b:c:d", "2001:0db8:0001:0002::9", "2001:db8:1:2:ffff::", "2001:db8:1:2::3"]) same.push(await status(ip));
+    const short = [];
+    for (let i = 1; i <= 6; i++) short.push(await status("2001:db8::" + i));
+    print({ same, short, neighbour: await status("2001:db8:1:3::1"), mapped: [await status("::ffff:192.0.2.1"), await status("::ffff:192.0.2.2")] });`);
+  assert.deepEqual(result.same, [200, 200, 200, 200, 200, 429]);
+  assert.deepEqual(result.short, [200, 200, 200, 200, 200, 429]);
+  assert.equal(result.neighbour, 200);
+  assert.deepEqual(result.mapped, [200, 200]);
+});
+
+test("the trap counts one IPv6 connection as one visitor, and logs the exact address", () => {
+  const result = run(`
+    const b = bucket();
+    const codes = [];
+    for (let i = 1; i <= 3; i++) codes.push((await call(make(b), "/nope", { ip: "2001:db8:1:2::" + i })).status);
+    const ips = [...b.files].filter(([key]) => key.startsWith("honeypot/events/")).map(([, file]) => JSON.parse(file.value).ip);
+    print({ codes, ips: ips.sort() });`);
+  assert.deepEqual(result.codes, [200, 200, 403]);
+  assert.deepEqual(result.ips, ["2001:db8:1:2::1", "2001:db8:1:2::2", "2001:db8:1:2::3"]);
+});
+
+test("trap hits that arrive together are each counted, and every ID is remembered", () => {
+  const result = run(`
+    const b = bucket();
+    const answers = await many(20, () => call(make(b), "/nope"));
+    const hits = [...b.files.keys()].filter(key => key.startsWith("honeypot/hits/"));
+    const next = (await call(make(b), "/nope")).status;
+    const real = Date.now;
+    Date.now = () => real() + 48 * 60 * 60 * 1000;
+    const seen = [];
+    for (const key of hits) seen.push((await call(make(b), "/nope", { method: "POST", body: { id: key.split("/").pop() } })).status);
+    print({ answered: answers.length, hits: hits.length, next, seen });`);
+  assert.equal(result.hits, 20);
+  assert.equal(result.next, 403);
+  assert.ok(result.seen.every((code: number) => code === 403), String(result.seen));
+});
+
+test("a day with too many trap hits to list at once stays closed", () => {
+  const result = run(`
+    const b = bucket();
+    await many(30, () => call(make(b), "/nope"));
+    const before = new Set(b.files.keys());
+    const status = (await call(make(b), "/nope")).status;
+    const event = [...b.files].find(([key]) => !before.has(key) && key.startsWith("honeypot/events/"))[1];
+    print({ status, event: JSON.parse(event.value) });`);
+  assert.equal(result.status, 403);
+  assert.equal(result.event.hit_number_is_minimum, true);
+});
+
+test("a trap ID is noticed in the address, the headers and the body, and header values are not logged", () => {
+  const results = run(`
+    const results = [];
+    for (const place of ["address", "query", "headers", "body"]) {
+      const b = bucket();
+      const id = (await call(make(b), "/nope")).body.receipt_id;
+      const [url, options] = {
+        address: ["/receipts/" + id, {}],
+        query: ["/nope?id=" + id.toUpperCase(), {}],
+        headers: ["/nope", { extra: { "X-Receipt": id, "X-Secret": "hunter2" } }],
+        body: ["/nope", { method: "POST", body: { id } }],
+      }[place];
+      const status = (await call(make(b), url, options)).status;
+      const text = [...b.files.values()].map(file => file.value).join("");
+      const follow = [...b.files.values()].map(file => JSON.parse(file.value)).find(e => e.type === "HONEYPOT_FOLLOW");
+      results.push({ status, found: follow?.found_in, same: follow?.trap_id === id, leaked: text.includes("hunter2") });
+    }
+    print(results);`);
+  assert.deepEqual(results.map((r: any) => r.found), ["address", "address", "headers", "body"]);
+  for (const r of results) {
+    assert.equal(r.status, 403);
+    assert.equal(r.same, true);
+    assert.equal(r.leaked, false);
+  }
+});
+
+test("/history and the trap answer 503 when storage is missing or fails", () => {
+  const answers = run(`
+    const answers = [];
+    for (const b of [undefined, bucket(() => true)]) {
+      answers.push(await call(make(b), "/history", { login: true }), await call(make(b), "/nope"));
+    }
+    print(answers);`);
+  for (const answer of answers) {
+    assert.equal(answer.status, 503);
+    assert.ok(answer.body.error);
+  }
 });
