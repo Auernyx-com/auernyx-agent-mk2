@@ -606,8 +606,8 @@ const nested = times => "%" + "25".repeat(times - 1) + "5f";
 test("a trap ID encoded more than once is still noticed, and named in the log", () => {
   const answers = run(`${SEND_CODES}
     print(await sendCodes(["%255f", "\\\\u00255f", "\\\\\\\\u005f", "\\\\\\\\\\\\\\\\u005f", nested(5),
-      "\\\\\\\\\\\\u0075005f", "%5c\\\\u0075005f", "\\\\u005cu0075005f"]));`);
-  assert.deepEqual(answers, Array(8).fill({ status: 403, named: true, still: false }));
+      "\\\\\\\\\\\\u0075005f", "%5c\\\\u0075005f", "\\\\u005cu0075005f", "\\\\u005c\\\\\\\\u005f"]));`);
+  assert.deepEqual(answers, Array(9).fill({ status: 403, named: true, still: false }));
 });
 
 test("text still encoded after the last round counts as a find", () => {

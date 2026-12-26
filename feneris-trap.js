@@ -28,10 +28,6 @@ const TRAP_ID = /rcpt_[0-9a-f]{32}/gi;
 const MAX_IDS_CHECKED = 20; // each one costs a storage read
 const MAX_BODY_BYTES = 64 * 1024;
 const MAX_BODY_MS = 2000;
-// An ID can come back with characters written as %5f or, in JSON, as \u005f, and
-// encoded again on top of that (%255f). The lookbehind keeps a long run of
-// backslashes from being scanned again from each one, which takes seconds.
-const CODES = [/%([0-9a-f]{2})/gi, /(?<!\\)\\+u([0-9a-f]{4})/gi];
 const DECODE_ROUNDS = 5;
 // What browsers and search engines ask for on their own.
 const ORDINARY_MISS = /^\/(favicon\.(ico|png|svg)|robots\.txt|sitemap\.xml|apple-touch-icon[\w-]*\.png)$/;
@@ -151,17 +147,25 @@ export async function readBody(request, maxBytes, maxMs) {
   return { text, unread };
 }
 
+// One round of decoding %5f and, from JSON, \u005f. Of the backslashes only one before
+// each "u" stays: the rest would split an ID, and a long run of them is slow to search.
+// A decoded "u" gets one too, because it can belong to an inner code.
+function decodeOnce(text) {
+  const toChar = (_, hex) => String.fromCharCode(parseInt(hex, 16)).replace('u', '\\u');
+  return text
+    .replace(/%([0-9a-f]{2})/gi, toChar)
+    .replace(/\\+(?!u)/g, '')
+    .replace(/\\u([0-9a-f]{4})/gi, toChar);
+}
+
+// An ID can come back encoded more than once (%255f), so this repeats until nothing changes.
 function decode(text) {
   for (let round = 0; round < DECODE_ROUNDS; round++) {
-    const next = CODES.reduce((decoded, code) => decoded.replace(code, (match, hex) => {
-      const char = String.fromCharCode(parseInt(hex, 16));
-      // This "u" can belong to an inner code, which needs a backslash for the next round.
-      return char === 'u' && match[0] === '\\' ? '\\u' : char;
-    }), text);
+    const next = decodeOnce(text);
     if (next === text) return { plain: text, stillEncoded: false };
     text = next;
   }
-  return { plain: text, stillEncoded: CODES.some(code => text.search(code) !== -1) };
+  return { plain: text, stillEncoded: decodeOnce(text) !== text };
 }
 
 // Looks for an ID this network was given, in the address, the headers and the body.
