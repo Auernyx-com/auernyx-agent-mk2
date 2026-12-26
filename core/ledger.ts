@@ -53,6 +53,10 @@ export class Ledger {
         this.firstHash = this.readFirst()?.hash;
     }
 
+    get newestHash(): string | undefined {
+        return this.lastHash;
+    }
+
     private readTail(): { hash: string; start: number } | undefined {
         if (!fs.existsSync(this.ledgerPath)) return undefined;
         const raw = fs.readFileSync(this.ledgerPath);
@@ -169,6 +173,10 @@ export class Ledger {
         );
         return { ...computeEntry(event, data, this.lastHash), persisted: false };
     }
+}
+
+export function newestLedgerHash(repoRoot: string): string | undefined {
+    return new Ledger(repoRoot, { writeEnabled: false }).newestHash;
 }
 
 // Sealing calls this, so that a missing ledger on a sealed install is a lost one.

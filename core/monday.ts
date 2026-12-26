@@ -303,7 +303,7 @@ export function formatGovernanceLockForHuman(lock: GovernanceLock, repoRoot: str
 
     lines.push(
         ``,
-        `Permitted while locked: memoryCheck  governanceSelfTest  governanceUnlock  provenanceReseal`,
+        `Permitted while locked: memoryCheck  governanceSelfTest  governanceUnlock  provenanceReseal  approvalKeyAccept`,
         `To clear: run governanceUnlock with a valid approval.`
     );
 

@@ -7,20 +7,21 @@ import * as path from "path";
 
 // What sealing leaves behind besides genesis.json. A folder that can't be read
 // counts as sealed.
-export function sealTraces(repoRoot: string): { genesisLogged: boolean; auditLedger?: string; sealRecords?: string; sealedCopies?: string } {
+export function sealTraces(repoRoot: string): { genesisLogged: boolean; auditLedger?: string; sealRecords?: string; sealedCopies?: string; keyRecords?: string } {
     const dir = path.join(repoRoot, ".auernyx", "provenance");
     return {
         genesisLogged: genesisWasLogged(path.join(dir, "audit.ndjson")),
         auditLedger: auditLedgerTrace(path.join(repoRoot, "logs", "ledger.ndjson")),
         sealRecords: numberedFiles(path.join(dir, "seals"), "seal_records"),
         sealedCopies: numberedFiles(path.join(dir, "sealed"), "sealed_copies"),
+        keyRecords: numberedFiles(path.join(dir, "signing"), "key_records"),
     };
 }
 
 export function hasBeenSealed(repoRoot: string): boolean {
     if (mayExist(path.join(repoRoot, ".auernyx", "provenance", "genesis.json"))) return true;
     const traces = sealTraces(repoRoot);
-    return traces.genesisLogged || [traces.auditLedger, traces.sealRecords, traces.sealedCopies].some((t) => t !== undefined);
+    return traces.genesisLogged || [traces.auditLedger, traces.sealRecords, traces.sealedCopies, traces.keyRecords].some((t) => t !== undefined);
 }
 
 // Is this folder ours to write in? A sealed install that lost its config still

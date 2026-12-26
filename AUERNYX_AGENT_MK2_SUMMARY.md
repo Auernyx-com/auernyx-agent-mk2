@@ -59,7 +59,7 @@ Intent
 
 - **Policy** (`core/policy.ts`) — defines all capabilities with `readOnly` and `tier` (0=read-only, 1=controlled write, 2=high-risk)
 - **Allowlist** (`config/allowlist.json`) — deny by default; only listed capabilities run
-- **Governance lock** (`core/governanceLock.ts`) — locks system on integrity failure; only four capabilities run while locked
+- **Governance lock** (`core/governanceLock.ts`) — locks system on integrity failure; only five capabilities run while locked
 - **Provenance** (`core/provenance.ts`) — verifies genesis.json hash on every run; failure activates Obsidian's Judgment
 - **Guarded filesystem** (`core/guardedFs.ts`) — all capability writes go through path protection
 - **Kintsugi ledger** (`core/kintsugi/`) — hash-chained audit record; failures are visible, repairs are permanent

@@ -3,29 +3,19 @@ import test from "node:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { execFileSync, spawn, spawnSync } from "child_process";
-import { governanceUnlock } from "../capabilities/governanceUnlock";
-import { proposeFixes } from "../capabilities/proposeFixes";
-import { provenanceReseal } from "../capabilities/provenanceReseal";
+import { execFileSync, spawnSync } from "child_process";
 import { getKintsugiPolicy } from "../core/kintsugi/memory";
-import { Ledger } from "../core/ledger";
 import { getTrulyOpenInfractions } from "../core/monday";
 import { planForIntent, type Plan } from "../core/planner";
-import { createPolicy, getCapabilityMeta, isKnownCapability } from "../core/policy";
-import { ensureGenesisRecord, verifyProvenance } from "../core/provenance";
-import { createRouter } from "../core/router";
-import { runLifecycle } from "../core/runLifecycle";
+import { getCapabilityMeta, isKnownCapability } from "../core/policy";
+import { verifyProvenance } from "../core/provenance";
 import { APPROVERS_FILE, approvalText, needsSignature, SIGNATURE_NAMESPACE, SignedApprovals, stepToSign } from "../core/signedApproval";
 import { runVsCode } from "./helpers/fakeVsCode";
-import { makeSigning, openSecurityKeyFile, sign, sshPart, UID } from "./helpers/signing";
-import { httpPostJson, makeGitRepoRoot, startTestDaemon, type TestDaemon } from "./helpers/testDaemon";
-
-process.env.AUERNYX_WRITE_ENABLED = "1";
+import { APPROVER, approvalFor, asDaemon, cli, ELEVATE, numberFor, PASSPHRASE, run, setUp, setUpCli, signFor, stop, type Setup, type Signing } from "./helpers/signedRun";
+import { keyLine, makeSigning, openSecurityKeyFile, sshPart, UID } from "./helpers/signing";
+import { httpPostJson, startTestDaemon } from "./helpers/testDaemon";
 
 const linux = { skip: process.platform !== "linux" };
-const APPROVER = "Test Approver";
-const CAPS = { governanceUnlock, proposeFixes, provenanceReseal };
-const ELEVATE = { apply: true, suggestionId: "enable-riskTolerance-controlled" };
 const SLIP = /^this command needs a signed approval: /;
 const WRONG = ["FENERIS.REFUSAL.WRONG_SIGNATURE"];
 
@@ -33,39 +23,6 @@ const editConfig = (root: string) => {
   const file = path.join(root, "config", "auernyx.config.json");
   fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file, "utf8")), daemon: { port: 45000 } }));
 };
-
-type Signing = ReturnType<typeof makeSigning>;
-
-function setUp(options: { now?: () => number } = {}) {
-  const keys = makeSigning();
-  const root = makeGitRepoRoot(Object.keys(CAPS));
-  ensureGenesisRecord(root, { writeEnabled: true });
-  const signing = new SignedApprovals({ approversFile: keys.approversFile, trustedUid: UID, ...options });
-  return { keys, root, signing, router: createRouter(createPolicy(root), CAPS as any, signing) };
-}
-type Setup = ReturnType<typeof setUp>;
-
-const approvalFor = (reason = "test") => ({
-  approvedBy: "human" as const, at: new Date().toISOString(), reason, identity: APPROVER,
-  apply: true, confirm: "APPLY" as const, stepId: "step-1", acknowledgedRollbackPointIds: ["rb-1"],
-});
-
-function signFor(root: string, plan: Plan, number: string, key: string, approval: any = approvalFor(), namespace?: string) {
-  const step = stepToSign(plan)!;
-  const text = approvalText({ repoRoot: root, capability: step.tool.name, planId: plan.planId, stepId: step.id }, approval, number);
-  return { ...approval, signature: { number, value: sign(text, key, namespace) } };
-}
-
-function numberFor(s: Setup, intent: string, input: unknown): { plan: Plan; number: string } {
-  const plan = planForIntent(s.router, intent, input);
-  const answer = s.signing.forPlan(plan);
-  assert.equal(answer?.state, "on");
-  return { plan, number: (answer as { number: string }).number };
-}
-
-const run = (s: Setup, intent: string, input: unknown, approval: any) => runLifecycle({
-  router: s.router, ctx: { repoRoot: s.root, sessionId: "test", ledger: new Ledger(s.root) }, intent, input, stepApprovals: [approval],
-});
 
 const tolerance = (root: string) => getKintsugiPolicy(root).riskTolerance;
 const open = (root: string) => getTrulyOpenInfractions(root).map((i) => i.rule_id);
@@ -147,7 +104,7 @@ test("a signature works once", linux, async () => {
 
 for (const [name, wait, ok] of [["just under 5 minutes", 299_999, true], ["5 minutes", 300_000, false], ["a clock set back", -1, false]] as const) {
   test(`a signature after ${name} is ${ok ? "good" : "refused"}`, linux, async () => {
-    let now = 1_000_000;
+    let now = Date.now();
     const s = setUp({ now: () => now });
     const { plan, number } = numberFor(s, "propose fixes", ELEVATE);
     now += wait;
@@ -168,7 +125,7 @@ test("a number given for one plan does not work for another", linux, async () =>
 
 test("every tier 2 write and every policy change is covered, nothing else", () => {
   const all = Object.values<string>(JSON.parse(fs.readFileSync(path.join(__dirname, "..", "..", "config", "allowlist.json"), "utf8")).allowedCapabilities)
-    .concat("docker", "rollbackKnownGood", "governanceUnlock", "provenanceReseal", "proposeFixes").filter(isKnownCapability);
+    .concat("docker", "rollbackKnownGood", "governanceUnlock", "provenanceReseal", "approvalKeyAccept", "proposeFixes").filter(isKnownCapability);
   for (const c of all) {
     const meta = getCapabilityMeta(c);
     if (c !== "proposeFixes") assert.equal(needsSignature(c, { apply: true }), meta.tier === 2 && !meta.readOnly, c);
@@ -179,6 +136,7 @@ test("every tier 2 write and every policy change is covered, nothing else", () =
   for (const apply of [true, "yes", 1, "false", {}, []]) {
     assert.equal(needsSignature("proposeFixes", { ...ELEVATE, apply }), true, JSON.stringify(apply));
     assert.equal(needsSignature("provenanceReseal", { apply }), true, JSON.stringify(apply));
+    assert.equal(needsSignature("approvalKeyAccept", { apply }), true, JSON.stringify(apply));
     assert.equal(needsSignature("proposeFixes", { apply, suggestionId: "enter-failed-closed" }), false);
     // proposeFixes reads these as enter-failed-closed or as nothing at all: ask anyway.
     for (const suggestionId of [undefined, ["enter-failed-closed"], " enter-failed-closed"]) {
@@ -188,6 +146,7 @@ test("every tier 2 write and every policy change is covered, nothing else", () =
   for (const input of [undefined, null, {}, { apply: false }, { apply: 0 }, { apply: "" }]) {
     assert.equal(needsSignature("proposeFixes", input), false);
     assert.equal(needsSignature("provenanceReseal", input), false);
+    assert.equal(needsSignature("approvalKeyAccept", input), false);
   }
 });
 
@@ -232,6 +191,10 @@ for (const [name, spoil, why] of [
   ["empty", (k: Signing) => fs.writeFileSync(k.approversFile, "# nothing yet\n"), /has no key in it/],
   ["with a bare public key", (k: Signing) => fs.copyFileSync(`${k.key}.pub`, k.approversFile), /has a line that is not/],
   ["with a key that is cut off", (k: Signing) => fs.writeFileSync(k.approversFile, fs.readFileSync(k.approversFile, "utf8").trim().slice(0, -8)), /has a line that is not/],
+  ["with two keys", (k: Signing) => fs.appendFileSync(k.approversFile, keyLine(fs.readFileSync(`${k.makeKey("second")}.pub`, "utf8"))), /more than one key/],
+  ["without a date", (k: Signing) => fs.writeFileSync(k.approversFile, fs.readFileSync(k.approversFile, "utf8").replace(/,valid-after="\d+"/, "")), /has a line that is not/],
+  ["with a date that does not exist", (k: Signing) => k.trust(k.key, "20260230"), /a date that does not exist: 20260230/],
+  ["with a date in the future", (k: Signing) => k.trust(k.key, "29990101"), /starts in the future/],
   ["with one good and one bad line", (k: Signing) => fs.appendFileSync(k.approversFile, "junk\n"), /has a line that is not/],
   ["in a closed folder", (k: Signing) => fs.chmodSync(path.dirname(k.approversFile), 0o000), /can't be checked/],
 ] as const) {
@@ -242,7 +205,7 @@ for (const [name, spoil, why] of [
     const signed = signFor(s.root, plan, number, s.keys.key);
     spoil(s.keys);
     try {
-      assert.equal(s.signing.forPlan(plan)?.state, "broken");
+      assert.equal(s.signing.forPlan(plan, s.root)?.state, "broken");
       assertRefused(s, await run(s, "propose fixes", ELEVATE, signed), [], why);
     } finally {
       const dir = path.dirname(s.keys.approversFile);
@@ -259,16 +222,17 @@ test("a key file that belongs to another account than root is refused", linux, a
 
 test("the key file is always the one in /etc, whatever the environment says", () => {
   assert.equal(APPROVERS_FILE, "/etc/auernyx/approvers");
-  const source = fs.readFileSync(path.join(__dirname, "..", "..", "core", "signedApproval.ts"), "utf8");
-  assert.doesNotMatch(source, /process\.env|loadConfig/);
+  for (const name of ["signedApproval.ts", "signingKey.ts", "signingRecords.ts"]) {
+    assert.doesNotMatch(fs.readFileSync(path.join(__dirname, "..", "..", "core", name), "utf8"), /process\.env|loadConfig/);
+  }
 });
 
 // 5: no key file yet.
 
 test("no key file: an unsigned approval works as before", linux, async () => {
-  const s = setUp();
+  const s = setUp({ accept: false });
   fs.rmSync(s.keys.approversFile);
-  assert.deepEqual(s.signing.forPlan(planForIntent(s.router, "propose fixes", ELEVATE)), { state: "off" });
+  assert.deepEqual(s.signing.forPlan(planForIntent(s.router, "propose fixes", ELEVATE), s.root), { state: "off" });
   assert.equal((await run(s, "propose fixes", ELEVATE, approvalFor())).ok, true);
   assert.equal(tolerance(s.root), "CONTROLLED");
 });
@@ -306,20 +270,6 @@ for (const [name, close, code] of [
 
 // 7: through the daemon and the CLI.
 
-// A daemon keeps its lock until its process ends, so a restart inside a test has to
-// drop it. Other test files run in other processes, with their own locks.
-function stop(daemon: TestDaemon) {
-  daemon.close();
-  for (const name of fs.readdirSync(os.tmpdir()).filter((n) => n.startsWith("auernyx-mk2-daemon-"))) {
-    const lock = path.join(os.tmpdir(), name);
-    let holder = "";
-    try { holder = fs.readFileSync(lock, "utf8"); } catch { /* another test's lock, gone meanwhile */ }
-    if (holder.startsWith(`${process.pid} `)) fs.rmSync(lock);
-  }
-}
-
-const asDaemon = (k: Signing) => new SignedApprovals({ approversFile: k.approversFile, trustedUid: UID });
-
 test("daemon: /plan gives the number, /run and /step refuse without a good signature, a restart forgets the number", linux, async () => {
   const s = setUp();
   const post = (port: number, route: string, more: object) => httpPostJson(port, route, { intent: "propose fixes", input: ELEVATE, ...more });
@@ -356,7 +306,7 @@ test("daemon: /plan gives the number, /run and /step refuse without a good signa
 });
 
 test("daemon: says at the start that signing is off, or that the key file can't be trusted", linux, async () => {
-  const s = setUp();
+  const s = setUp({ accept: false });
   const said: string[] = [];
   const real = console.error;
   console.error = (line: string) => said.push(String(line));
@@ -373,61 +323,6 @@ test("daemon: says at the start that signing is off, or that the key file can't 
   assert.match(warnings[0], /high-risk commands are refused.*other accounts/);
   assert.match(warnings[1], /signed approvals are off/);
 });
-
-const PASSPHRASE = "throw away";
-const DIST = path.join(__dirname, "..");
-// Runs a command in a terminal of its own and types the passphrase when asked.
-const IN_TERMINAL = `
-import os, pty, sys
-pid, fd = pty.fork()
-if pid == 0: os.execvp(sys.argv[2], sys.argv[2:])
-seen, typed = b"", False
-while True:
-    try: chunk = os.read(fd, 4096)
-    except OSError: break
-    if not chunk: break
-    seen += chunk
-    if not typed and b"Enter passphrase" in seen:
-        typed = True
-        os.write(fd, sys.argv[1].encode() + b"\\n")
-sys.stdout.buffer.write(seen)
-sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
-`;
-
-// The CLI has no way to name another key file, so a test loads one in before it starts.
-function cli(s: Setup, options: { port?: number; passphrase?: string; terminal?: boolean; words?: string[]; identity?: string } = {}) {
-  const preload = path.join(s.keys.dir, "preload.js");
-  fs.writeFileSync(preload, `
-    const m = require(${JSON.stringify(path.join(DIST, "core", "signedApproval.js"))});
-    const Real = m.SignedApprovals;
-    m.SignedApprovals = class extends Real { constructor() { super({ approversFile: ${JSON.stringify(s.keys.approversFile)}, trustedUid: ${UID} }); } };
-  `);
-  const args = [process.execPath, "-r", preload, path.join(DIST, "clients", "cli", "auernyx.js"),
-    ...(options.words ?? ["propose", "apply", ELEVATE.suggestionId]), "--reason", "test \u202e reason", ...(options.identity === "" ? [] : ["--identity", options.identity ?? APPROVER]), "--apply", "--confirm", "APPLY",
-    ...(options.port ? [] : ["--local"])];
-  // DISPLAY: on a desktop ssh-keygen would rather open a window than ask in the terminal.
-  const env: NodeJS.ProcessEnv = { ...process.env, DISPLAY: ":99", HOME: s.keys.dir, AUERNYX_WRITE_ENABLED: "1" };
-  if (options.port) Object.assign(env, { AUERNYX_HOST: "127.0.0.1", AUERNYX_PORT: String(options.port) });
-  const [command, ...rest] = options.terminal === false ? args : ["python3", "-c", IN_TERMINAL, options.passphrase ?? PASSPHRASE, ...args];
-  return new Promise<{ code: number | null; out: string }>((resolve, reject) => {
-    // detached: without IN_TERMINAL there is no terminal at all, also when the tests run in one
-    const child = spawn(command, rest, { cwd: s.root, env, timeout: 30_000, detached: true, stdio: ["ignore", "pipe", "pipe"] });
-    let out = "";
-    child.stdout!.on("data", (c) => (out += c));
-    child.stderr!.on("data", (c) => (out += c));
-    child.on("error", reject);
-    child.on("close", (code) => resolve({ code, out }));
-  });
-}
-
-function setUpCli(): Setup {
-  const s = setUp();
-  const key = path.join(s.keys.dir, ".config", "auernyx", "approver_key");
-  fs.mkdirSync(path.dirname(key), { recursive: true });
-  s.keys.makeKey(path.join(".config", "auernyx", "approver_key"), PASSPHRASE);
-  s.keys.trust(key);
-  return s;
-}
 
 for (const via of ["local", "daemon"]) {
   test(`CLI (${via}): shows what is signed, asks for the passphrase, and runs`, linux, async () => {
@@ -530,7 +425,7 @@ test("CLI: without a terminal, or without a key, it says so and nothing runs", l
 });
 
 test("CLI: with no key file it warns and runs as before, without a terminal", linux, async () => {
-  const s = setUpCli();
+  const s = setUpCli({ accept: false });
   fs.rmSync(s.keys.approversFile);
   const r = await cli(s, { terminal: false });
   assert.equal(r.code, 0, r.out);
@@ -543,7 +438,7 @@ test("CLI: with a key file that can't be trusted, the refusal leaves a receipt",
   fs.chmodSync(s.keys.approversFile, 0o666);
   const r = await cli(s, { terminal: false });
   assert.equal(r.code, 3, r.out);
-  assert.match(r.out, /REFUSE_NO_AUTHORITY\nthis command needs a signed approval: the trusted key file can't be used/);
+  assert.match(r.out, /REFUSE_NO_AUTHORITY\nthis command needs a signed approval: the trusted key can't be used/);
   assert.equal(fs.readdirSync(path.join(s.root, ".auernyx", "receipts")).length, 1);
 });
 
@@ -551,7 +446,7 @@ test("CLI: with signing on, an older daemon that knows nothing about it gets no 
   const s = setUpCli();
   const signing = asDaemon(s.keys);
   signing.forPlan = () => undefined; // its /plan answer says nothing about signing
-  signing.check = () => {};
+  signing.check = () => undefined;
   const daemon = await startTestDaemon(s.root, { writeEnabled: true, signing });
   try {
     const r = await cli(s, { port: daemon.port });
@@ -559,18 +454,38 @@ test("CLI: with signing on, an older daemon that knows nothing about it gets no 
     assert.match(r.out, /Restart the daemon\. Nothing ran\./);
     assert.equal(tolerance(s.root), "WITHIN_TOLERANCE");
     fs.rmSync(s.keys.approversFile);
+    signing.forPlan = () => ({ state: "off" }); // one from before the key records
+    assert.match((await cli(s, { port: daemon.port })).out, /Restart the daemon\. Nothing ran\./);
+    signing.forPlan = () => undefined;
+    fs.rmSync(path.join(s.root, ".auernyx", "provenance", "signing"), { recursive: true });
+    assert.match((await cli(s, { port: daemon.port })).out, /Restart the daemon\. Nothing ran\./);
+    assert.equal(tolerance(s.root), "WITHIN_TOLERANCE");
+  } finally {
+    daemon.close();
+  }
+  const never = setUpCli({ accept: false });
+  fs.rmSync(never.keys.approversFile);
+  await withOldDaemon(never);
+});
+
+async function withOldDaemon(s: Setup) {
+  const signing = asDaemon(s.keys);
+  signing.forPlan = () => undefined;
+  signing.check = () => undefined;
+  const daemon = await startTestDaemon(s.root, { writeEnabled: true, signing });
+  try {
     assert.equal((await cli(s, { port: daemon.port })).code, 0);
     assert.equal(tolerance(s.root), "CONTROLLED");
   } finally {
     daemon.close();
   }
-});
+}
 
 test("other key types count as a key line, security keys too", linux, () => {
   const s = makeSigning();
   const type = "sk-ssh-ed25519@openssh.com";
   const key = Buffer.concat([sshPart(type), sshPart(Buffer.alloc(32, 7)), sshPart("ssh:")]).toString("base64");
-  fs.appendFileSync(s.approversFile, `approver namespaces="${SIGNATURE_NAMESPACE}" ${type} ${key} my security key\n`);
+  fs.writeFileSync(s.approversFile, keyLine(`${type} ${key} my security key`));
   assert.equal(asDaemon(s).keyFile().state, "on");
 });
 

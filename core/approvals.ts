@@ -1,4 +1,5 @@
 import type { CapabilityName } from "./policy";
+import type { KeyChange } from "./signingRecords";
 
 export interface Approval {
     approvedBy: "human";
@@ -14,8 +15,9 @@ export interface Approval {
     allowDirty?: boolean;
     confirm?: "APPLY";
     // Only for a command that needs a signature (core/signedApproval.ts): the
-    // one-time number from the side that checks, and the signature itself.
-    signature?: { number: string; value: string };
+    // one-time number from the side that checks, and the signature itself. keyChange:
+    // only when a new key is accepted, as that side gave it.
+    signature?: { number: string; value: string; keyChange?: KeyChange };
 }
 
 export interface StepApproval extends Approval {

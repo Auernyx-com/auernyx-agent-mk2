@@ -10,6 +10,7 @@ import { judgmentInForce } from "./provenance";
 import { isRiskToleranceFailClosed, readKintsugiPolicy } from "./kintsugi/memory";
 import type { PlanStep } from "./planner";
 import { SignedApprovals } from "./signedApproval";
+import { SIGNED_EVENT, type SignedApproval } from "./signingRecords";
 
 export interface Intent {
     raw: string;
@@ -32,6 +33,10 @@ export interface RouterContext {
         planId: string;
         stepId: string;
     };
+
+    // Attached by the router: who checks signatures, and the one it just found good.
+    signing?: SignedApprovals;
+    signed?: SignedApproval;
 
     // Called once every gate has passed, just before a writing capability runs.
     onWriteStart?: () => void;
@@ -64,6 +69,7 @@ const COMMANDS: Array<[RegExp, CapabilityName]> = ([
     ["governance (self test|selftest)", "governanceSelfTest"],
     ["governance unlock", "governanceUnlock"],
     ["(provenance )?re ?seal", "provenanceReseal"],
+    ["signing accept key", "approvalKeyAccept"],
     ["rollback|known good|kgs", "rollbackKnownGood"],
 
     ["(skjoldr|firewall) status", "skjoldrFirewallStatus"],
@@ -89,6 +95,10 @@ const COMMANDS: Array<[RegExp, CapabilityName]> = ([
     ["skadi|lead scan|lead gen", "skadiLeadScan"],
 ] as Array<[string, CapabilityName]>).map(([command, name]) => [new RegExp(`^(${command})(?=$|[ .,:;!?])`), name]);
 
+// Recovery commands that also run under Judgment. They check the approver themselves,
+// against the seal: under Judgment the config is exactly what may have been edited.
+const APPROVED_BY_SEAL: CapabilityName[] = ["provenanceReseal", "approvalKeyAccept"];
+
 export function createRouter(policy: Policy, capabilities: Record<CapabilityName, CapabilityFn>, signing = new SignedApprovals()): Router {
     async function runInternal(capability: CapabilityName, ctx: RouterContext, input?: unknown, approval?: Approval): Promise<unknown> {
         // Block any direct execution that isn't explicitly marked as plan-based.
@@ -113,9 +123,13 @@ export function createRouter(policy: Policy, capabilities: Record<CapabilityName
         // record, a sealed copy and its Kintsugi record, and only with typed
         // APPLY, the approver named in the seal, and every self-test check.
         //
+        // approvalKeyAccept joined it 2026-12-26 (Justin): a stolen or lost key can't
+        // wait for the seal, and without an accepted key the re-seal itself is
+        // refused. It writes only a key record, its twins and an infraction.
+        //
         // The seal is checked again here, right before the write, instead of
         // trusting that an earlier check managed to leave its marker file.
-        if (!getCapabilityMeta(capability).readOnly && capability !== "provenanceReseal" && judgmentInForce(ctx.repoRoot)) {
+        if (!getCapabilityMeta(capability).readOnly && !APPROVED_BY_SEAL.includes(capability) && judgmentInForce(ctx.repoRoot)) {
             throw new RouterRefusalError("obsidian_judgment_active", "REFUSE_JUDGMENT_ACTIVE");
         }
 
@@ -130,7 +144,7 @@ export function createRouter(policy: Policy, capabilities: Record<CapabilityName
         // writes, so Judgment refuses it, and with Judgment and the lock both on
         // there would otherwise be no recorded way out at all. Re-seal never
         // clears the lock or FAILED_CLOSED; only governanceUnlock does.
-        const allowedWhileClosed: CapabilityName[] = ["memoryCheck", "governanceSelfTest", "governanceUnlock", "provenanceReseal"];
+        const allowedWhileClosed: CapabilityName[] = ["memoryCheck", "governanceSelfTest", "governanceUnlock", ...APPROVED_BY_SEAL];
         const lock = readGovernanceLock(ctx.repoRoot);
         if (lock.locked) {
             if (!allowedWhileClosed.includes(capability)) {
@@ -140,7 +154,7 @@ export function createRouter(policy: Policy, capabilities: Record<CapabilityName
 
         // Kintsugi FAILED_CLOSED behaves like the governance lock (Justin's
         // decision, 2026-11-27): the same recovery/status capabilities run
-        // (now four, with provenanceReseal), everything else is refused,
+        // (now five, with provenanceReseal and approvalKeyAccept), everything else is refused,
         // read-only included. Before this the
         // only riskTolerance check was the Tier 2 gate below, so FAILED_CLOSED
         // ran every Tier 0/1 capability, writes included, exactly like
@@ -170,11 +184,14 @@ export function createRouter(policy: Policy, capabilities: Record<CapabilityName
         // proposeFixes (the only way to CONTROLLED) is refused, so requiring
         // CONTROLLED would leave Judgment with no way out. It enforces its own
         // gates (typed APPLY, sealed approver, audit ledger, self-test checks).
-        const exemptFromControlledGate = capability === "governanceUnlock" || capability === "provenanceReseal";
+        // approvalKeyAccept too: proposeFixes needs a signature, so until a key is
+        // accepted nothing could raise the policy to CONTROLLED.
+        const exemptFromControlledGate = capability === "governanceUnlock" || APPROVED_BY_SEAL.includes(capability);
         if (!exemptFromControlledGate && meta.tier >= 2 && kintsugiPolicy.riskTolerance !== "CONTROLLED") {
             throw new Error("risk_tolerance_insufficient");
         }
 
+        let signed: SignedApproval | undefined;
         if (capabilityRequiresApproval(capability)) {
             if (!isValidApproval(approval)) {
                 throw new ApprovalRequiredError(capability);
@@ -198,7 +215,8 @@ export function createRouter(policy: Policy, capabilities: Record<CapabilityName
             // re-seal, and would block a real handover (the current approver
             // signing off on a new one). The capability refuses before writing
             // anything unless the identity matches the sealed approver.
-            if (!meta.readOnly && capability !== "provenanceReseal") {
+            // approvalKeyAccept does the same.
+            if (!meta.readOnly && !APPROVED_BY_SEAL.includes(capability)) {
                 const expected = cfg.governance.approverIdentity.trim();
                 if (expected.length === 0) {
                     throw new RouterRefusalError("no_authority: approverIdentity not configured", "REFUSE_NO_AUTHORITY");
@@ -211,12 +229,14 @@ export function createRouter(policy: Policy, capabilities: Record<CapabilityName
             }
 
             // On top of the identity, never instead of it. Re-seal is covered too.
-            signing.check({ repoRoot: ctx.repoRoot, capability, planId: ctx.execution.planId, stepId: ctx.execution.stepId }, input, approval);
+            signed = signing.check({ repoRoot: ctx.repoRoot, capability, planId: ctx.execution.planId, stepId: ctx.execution.stepId }, input, approval);
+            // After a breach this shows what the old key approved.
+            if (signed) ctx.ledger?.append(ctx.sessionId, SIGNED_EVENT, { command: capability, plan: ctx.execution.planId, key: signed.key.fingerprint, reason: approval.reason });
         }
 
         const fn = capabilities[capability];
         if (!meta.readOnly) ctx.onWriteStart?.();
-        return fn({ ...ctx, approval }, input);
+        return fn({ ...ctx, approval, signing, signed }, input);
     }
 
     return {

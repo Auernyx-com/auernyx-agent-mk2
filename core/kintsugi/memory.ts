@@ -569,6 +569,16 @@ function readRecords(repoRoot: string): { records: KintsugiLedgerRecord[]; probl
     return { records, problems };
 }
 
+export function recordsWithCode(repoRoot: string, code: string): KintsugiRecord[] {
+    return readRecords(repoRoot).records.filter((r): r is KintsugiRecord => r.record_kind !== "MRR" && r.normalized_error_code === code);
+}
+
+export function newestRecordHash(repoRoot: string): string | undefined {
+    const base = path.join(repoRoot, LEDGER_RECORDS_DIR);
+    const tip = readChainTip(base);
+    return tip.state === "ok" ? tip.hash : getLastLedgerRecordSync(base)?.record_hash;
+}
+
 export async function getLastLedgerRecord(repoRoot: string): Promise<KintsugiLedgerRecord | undefined> {
     const recordsDir = path.join(repoRoot, LEDGER_RECORDS_DIR);
     let files: string[];

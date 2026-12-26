@@ -56,12 +56,13 @@ export function signApproval<A extends Partial<StepApproval>>(
 ): { approval: A } | { problem: string } {
     const { signing, plan, repoRoot, intent, input } = asked;
     // "broken" goes on unsigned: the refusal then says why and leaves a receipt.
-    // eslint-disable-next-line no-console
-    if (signing?.state === "off") console.error(SIGNING_OFF_WARNING);
     // A daemon from before signed approvals gives no answer, and would run this unsigned.
-    if (!signing && stepToSign(plan) && new SignedApprovals().keyFile().state !== "off") {
+    // One from before the key records says "off" when only the key file is gone.
+    if ((!signing || signing.state === "off") && stepToSign(plan) && new SignedApprovals().status(repoRoot).state !== "off") {
         return { problem: "This command needs a signed approval, but the daemon is an older version that doesn't check it. Restart the daemon." };
     }
+    // eslint-disable-next-line no-console
+    if (signing?.state === "off") console.error(SIGNING_OFF_WARNING);
     const step = signing?.state === "on" ? stepToSign(plan) : undefined;
     if (signing?.state !== "on" || !step) return { approval };
 
@@ -79,14 +80,15 @@ export function signApproval<A extends Partial<StepApproval>>(
         `  Repo:     ${visible(repoRoot)}`,
         `  Risk:     ${plan.riskClass}`,
         `  Reason:   ${visible(String(approval.reason))}`,
+        ...(signing.keyChange ? [`  New key:  ${visible(String(signing.keyChange.key))}, valid from ${visible(String(signing.keyChange.validAfter))}`] : []),
         ...(approval.allowDirty ? ["  Allowed:  uncommitted changes in the repo"] : []),
         "Valid for this one action, until 5 minutes after you started the command.",
     ].join("\n"));
 
-    const text = approvalText({ repoRoot, capability: step.tool.name, planId: plan.planId, stepId: step.id }, approval, signing.number);
+    const text = approvalText({ repoRoot, capability: step.tool.name, planId: plan.planId, stepId: step.id }, approval, signing.number, signing.keyChange);
     const r = spawnSync(SSH_KEYGEN, ["-q", "-Y", "sign", "-f", keyFile(), "-n", SIGNATURE_NAMESPACE], {
         input: text, env: signingEnv(), encoding: "utf8", stdio: ["pipe", "pipe", "inherit"],
     });
     if (r.status !== 0 || !r.stdout) return { problem: "The approval was not signed." };
-    return { approval: { ...approval, signature: { number: signing.number, value: r.stdout } } };
+    return { approval: { ...approval, signature: { number: signing.number, value: r.stdout, ...(signing.keyChange ? { keyChange: signing.keyChange } : {}) } } };
 }

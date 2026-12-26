@@ -116,6 +116,17 @@ Important: `.auernyx/kintsugi/` is a protected path. Governed mutations must ref
 - Limit: a seal is a plain hash with no key. It gives a legitimate change a record; it does not stop someone with file access from forging one. The approval of a re-seal is signed once signed approvals are on (see "Signed approvals").
 - CLI: `provenance reseal --apply` is the preview. `provenance reseal --hash <confirm.governanceHash> --apply` seals, and signs the approval when signed approvals are on. Add `--allow-dirty` when the config edit isn't committed yet. The identity is the approver named in the seal.
 
+### 9c) approvalKeyAccept
+- Purpose: Accept the key in `/etc/auernyx/approvers` for signed approvals on this install: the start of signing, and every change of key after it (added 2026-12-26). See "Signed approvals".
+- CLI: `signing accept-key` is the preview. `signing accept-key --apply` accepts the first key. A change also needs `--why scheduled|lost-key|breach|other`.
+- Input: `{ "apply": true, "why": "<reason>" }`. Without `apply` it only shows the key, what it replaces, what it would be flagged for and who must approve it.
+- Needs: a sealed install, writes on, its name in the allowlist, typed APPLY, the approver named in the seal, and a signature made with the **new** key. The signed text has one extra field, `keyChange`: the key and its date, the key record before it, the seal in force, and the newest Kintsugi record and audit ledger entry.
+- Router: the 5th recovery capability. It runs under Judgment, the governance lock and Kintsugi `FAILED_CLOSED` and clears none of them. It skips the Tier 2 `CONTROLLED` gate.
+- Refused: a key that was replaced earlier (`KEY_REVOKED`), the same key with another date (`KEY_DATE_CHANGED`).
+- Writes (apply only): `.auernyx/provenance/signing/NNNNNN.json` (never rewritten, each chained to the one before), a Kintsugi record (`SIGNING_KEY_CHANGE`), an audit ledger entry (`signing.key.accepted`) and the receipt.
+- Flagged: `other`, `scheduled` before day 25 of the old key, and lost or damaged key records. Then the Kintsugi record is `ELEVATED` and an infraction `FENERIS.SIGNING.KEY_CHANGE` is open, so `/health` is not ok until `infraction review`.
+- `breach`: the answer and the key record list what the old key approved on this install, from the audit ledger (`approval.signed`). `complete: false` means that ledger is damaged or was started again.
+
 ### 10) rollbackKnownGood
 - Purpose: List or restore a Kintsugi Known Good Snapshot (policy rollback).
 - Reads/Writes:
@@ -197,6 +208,7 @@ space are the same, and a leading `auernyx` is ignored. An exact capability name
 - `propose fixes`, `suggest fix`, `fix` → `proposeFixes`
 - `governance self-test` → `governanceSelfTest`; `governance unlock` → `governanceUnlock`
 - `reseal`, `re-seal`, `provenance reseal` → `provenanceReseal`
+- `signing accept-key` → `approvalKeyAccept`
 - `rollback`, `known good`, `kgs` → `rollbackKnownGood`
 - `skjoldr` or `firewall`, followed by:
   - `status` → `skjoldrFirewallStatus`
@@ -605,7 +617,7 @@ Current tiers (policy metadata, `core/policy.ts` — ground truth as of 2026-11-
 - Tier 0 (read-only): `scanRepo`, `searchDocPreview`, `memoryCheck`, `skjoldrFirewallStatus`, `skjoldrFirewallAdviseInboundRuleSets`, `analyzeDependency`, `mondaySystemStatus`, `mondayTier2Review`, `kennrDesignDiff`, `fenerisSecurityStatus`
 - Tier 1 (mutating, approval required): `searchDocApply`, `baselinePre`, `proposeFixes`, `governanceSelfTest`, `mondayInfractionReview`, `mondayOnboarding`, `wyerdTraderTradingCycle`, `kennrDesignExtract`, `kennrDesignDnaSynthesize`, `skadiLeadScan`
 - Tier 1 (read-only, `readOnly: true`): `fenerisPrep`, `baselinePost`
-- Tier 2 (high-risk, approval required): `docker`, `rollbackKnownGood`, `governanceUnlock`, `provenanceReseal`, `skjoldrFirewallApplyProfile`, `skjoldrFirewallApplyRulesetFile`, `skjoldrFirewallExportBaseline`, `skjoldrFirewallRestoreBaseline`
+- Tier 2 (high-risk, approval required): `docker`, `rollbackKnownGood`, `governanceUnlock`, `provenanceReseal`, `approvalKeyAccept`, `skjoldrFirewallApplyProfile`, `skjoldrFirewallApplyRulesetFile`, `skjoldrFirewallExportBaseline`, `skjoldrFirewallRestoreBaseline`
 
 Note: tier is a risk class, not read/write status, so `fenerisPrep` and `baselinePost` sit at tier 1 although they are read-only. The clients approve read-only commands automatically, with one exception: VS Code still asks for `fenerisPrep`, because it can add to the infraction log. The CLI does not ask.
 
@@ -613,14 +625,18 @@ Note: tier is a risk class, not read/write status, so `fenerisPrep` and `baselin
 
 A typed name proves nothing: the approver's name is in the config. With signed approvals on, these commands also need a signature made with the approver's private key:
 
-- every Tier 2 write, except the preview of a re-seal
+- every Tier 2 write, except the previews of `provenanceReseal` and `approvalKeyAccept`
 - `proposeFixes` with `apply`, except `enter-failed-closed`, which only tightens
 
 The typed name, APPLY, the lock and Judgment all still count.
 
-**Not finished: don't turn it on yet.** It is off until `/etc/auernyx/approvers` exists. Until then everything works as before; the daemon at its start, and the CLI on such a command, warn that it is off. Deleting that file turns signing off again, and there is no way yet to change or revoke a key.
+**Not finished: don't turn it on yet.** It is off until `/etc/auernyx/approvers` exists. Until then everything works as before; the daemon at its start, and the CLI on such a command, warn that it is off. Still to come: the 30-day limit on a key.
 
-- `/etc/auernyx/approvers` holds one public key per line: `approver namespaces="auernyx-approval" ssh-ed25519 AAAA...`. It counts for every Mk2 on the PC. It must be a plain file owned by root that nobody else can change, in a folder that is too. If it is there but isn't like that, can't be read, is empty, or has a line in another form, these commands are refused. No setting or environment variable moves it.
+- `/etc/auernyx/approvers` holds exactly one public key and the day it starts: `approver namespaces="auernyx-approval",valid-after="20261226" ssh-ed25519 AAAA...`. It counts for every Mk2 on the PC. It must be a plain file owned by root that nobody else can change, in a folder that is too. If it is there but isn't like that, can't be read, is empty, has a second key, no date, a date that is wrong or in the future, or a line in another form, these commands are refused. No setting or environment variable moves it.
+- Each install accepts the key once, with `signing accept-key --apply`, and again after every change. Until then, and whenever the key or its date differs from the accepted one, these commands are refused.
+- Once a key was accepted, a missing key file doesn't turn signing off: these commands are refused.
+- An earlier key is revoked for good.
+- Every accepted key has a record in `.auernyx/provenance/signing/`, and both ledgers know its hash. An edited or deleted record means these commands are refused. Put the files back, or accept the key again: that starts a new chain, names what was lost, and is flagged.
 - The private key is `~/.config/auernyx/approver_key`. The CLI shows what is being signed, then `ssh-keygen` asks for the passphrase in the terminal. There is no flag for the passphrase. The CLI refuses a key without a passphrase, because that one signs without asking anybody. A security key's file needs one too. The daemon can't tell: a signature looks the same either way.
 - What is signed: the repo, the command with its input (as the plan ID), the step, name, reason, flags, rollback points, time, and a one-time number. The number comes from the side that checks (`result.signing` in the `/plan` answer), works once, for 5 minutes, and not after a restart.
 - Refused as `REFUSE_NO_AUTHORITY` with a receipt, nothing changed. A wrong signature also opens an infraction (`FENERIS.REFUSAL.WRONG_SIGNATURE`); a missing, used or old one does not.

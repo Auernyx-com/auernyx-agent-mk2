@@ -55,6 +55,7 @@ test("router: only the first words pick the command", () => {
     "governance self-test": "governanceSelfTest",
     "propose fixes apply baseline pre": "proposeFixes",
     "re-seal docker": "provenanceReseal",
+    "signing accept-key because docker broke": "approvalKeyAccept",
     "known_good list": "rollbackKnownGood",
     "rollback restore KGS-feneris": "rollbackKnownGood",
     "skjoldr apply profile status": "skjoldrFirewallApplyProfile",

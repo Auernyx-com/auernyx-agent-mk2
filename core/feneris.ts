@@ -48,7 +48,7 @@ export type FenerisInfraction = {
     status: FenerisInfractionStatus;
     detected_by: {
         actor_id: "feneris";
-        method: "sentinel_scan" | "refusal"; // refusal: see refusalInfraction.ts
+        method: "sentinel_scan" | "refusal" | "key_change"; // see refusalInfraction.ts and approvalKeyAccept.ts
     };
     timestamps: {
         detected_at: string;

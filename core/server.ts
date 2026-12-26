@@ -23,6 +23,7 @@ import { proposeFixes } from "../capabilities/proposeFixes";
 import { governanceSelfTest } from "../capabilities/governanceSelfTest";
 import { governanceUnlock } from "../capabilities/governanceUnlock";
 import { provenanceReseal } from "../capabilities/provenanceReseal";
+import { approvalKeyAccept } from "../capabilities/approvalKeyAccept";
 import { rollbackKnownGood } from "../capabilities/rollbackKnownGood";
 import { skjoldrFirewallStatus } from "../capabilities/skjoldrFirewallStatus";
 import { skjoldrFirewallApplyProfile } from "../capabilities/skjoldrFirewallApplyProfile";
@@ -177,6 +178,7 @@ export function createCore(repoRoot: string, signing = new SignedApprovals()): A
         governanceSelfTest,
         governanceUnlock,
         provenanceReseal,
+        approvalKeyAccept,
         rollbackKnownGood,
 
         skjoldrFirewallStatus,
@@ -1581,7 +1583,7 @@ function startLockedDaemon(repoRoot: string, instance: { release: () => void }, 
                             // So the client can tell which repo it would change.
                             repoRoot: path.resolve(repoRoot),
                             // Only for a command that needs a signature: the one-time number to sign.
-                            signing: core.signing.forPlan(lifecycle.plan),
+                            signing: core.signing.forPlan(lifecycle.plan, repoRoot),
                         }
                     } satisfies DaemonRunResponse);
                 }
@@ -1680,11 +1682,11 @@ function startLockedDaemon(repoRoot: string, instance: { release: () => void }, 
         // The file, never the secret itself.
         // eslint-disable-next-line no-console
         if (secretSavedAt) console.log(`Secret for the /ui page is in ${secretSavedAt} (same one every start)`);
-        const keyFile = core.signing.keyFile();
+        const signing = core.signing.status(repoRoot);
         // eslint-disable-next-line no-console
-        if (keyFile.state === "off") console.error(SIGNING_OFF_WARNING);
+        if (signing.state === "off") console.error(SIGNING_OFF_WARNING);
         // eslint-disable-next-line no-console
-        if (keyFile.state === "broken") console.error(`WARNING: the trusted key file can't be used, so high-risk commands are refused: ${keyFile.problem}`);
+        if (signing.state === "broken") console.error(`WARNING: the trusted key can't be used, so high-risk commands are refused: ${signing.problem}`);
     });
 
     const cleanup = () => {
