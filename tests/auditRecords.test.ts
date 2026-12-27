@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import * as fs from "fs";
+import fsModule from "fs";
 import * as path from "path";
 import { execFile, spawnSync } from "child_process";
 import { promisify } from "util";
@@ -121,6 +122,285 @@ test("a ledger that only grew, or got its first lines back, is not a lost one", 
   a.append("a", "four");
   assert.equal(readLines(ledgerFile(root)).some((e) => e.event === "ledger.restarted"), false);
   assert.equal(readGovernanceLock(root).locked, false);
+});
+
+// The tip: what the last entry was, also when nothing was running.
+const ledgerTip = (root: string) => path.join(root, ".auernyx", "ledger-tip.json");
+const cutLines = (root: string, n: number) => {
+  const lines = fs.readFileSync(ledgerFile(root), "utf8").trimEnd().split("\n");
+  fs.writeFileSync(ledgerFile(root), lines.slice(0, -n).join("\n") + "\n");
+  return JSON.parse(lines[lines.length - 1]).hash as string;
+};
+const fill = (root: string) => { for (let i = 0; i < 8; i++) new Ledger(root).append("s", "one", { i }); };
+const restarts = (root: string) => readLines(ledgerFile(root)).filter((e) => e.event === "ledger.restarted");
+
+for (const n of [1, 5]) {
+  test(`${n} line(s) cut off the end while nothing runs: noticed, locked, and unlock is the way out`, async () => {
+    const root = sealedRepo();
+    fill(root);
+    const lost = cutLines(root, n);
+    const check = verifyLedgerIntegrity(root, { maxEntries: Infinity });
+    assert.equal(check.ok, false);
+    assert.match(check.warnings[0], /end of the ledger is missing/);
+    assert.equal(((await memoryCheck(ctx(root))) as any).ok, false);
+
+    createCore(root); // the next process
+    new Ledger(root).append("next", "next.start");
+    assert.deepEqual(restarts(root).map((e) => e.data.lostLedgerLastHash), [lost]);
+    assert.match(readGovernanceLock(root).reason!, /end of the audit ledger/);
+    assert.equal(verifyLedgerIntegrity(root).ok, true);
+
+    assert.equal((await unlock(root)).ok, true);
+    new Ledger(root).append("later", "later.start");
+    assert.equal(readGovernanceLock(root).locked, false, "stays unlocked");
+    assert.equal(restarts(root).length, 1);
+  });
+}
+
+test("unlock as the very first command after a cut records the loss", async () => {
+  const root = sealedRepo();
+  fill(root);
+  cutLines(root, 2);
+  assert.equal((await unlock(root)).ok, true);
+  assert.equal(readGovernanceLock(root).locked, false);
+  assert.equal(restarts(root).length, 1);
+  cutLines(root, 1);
+  new Ledger(root).append("s", "again");
+  assert.equal(readGovernanceLock(root).locked, true, "a second cut is noticed again");
+});
+
+test("a running daemon doesn't lock again after another process recorded the cut", async () => {
+  const root = sealedRepo();
+  fill(root);
+  const daemon = new Ledger(root);
+  daemon.append("daemon", "before");
+  cutLines(root, 2);
+  assert.equal((await unlock(root)).ok, true);
+  daemon.append("daemon", "after");
+  daemon.append("daemon", "after");
+  assert.equal(readGovernanceLock(root).locked, false);
+  cutLines(root, 1);
+  daemon.append("daemon", "again");
+  assert.equal(readGovernanceLock(root).locked, true);
+});
+
+test("a crash between the entry and the tip is no loss", () => {
+  const root = sealedRepo();
+  fill(root);
+  const before = fs.readFileSync(ledgerTip(root), "utf8");
+  new Ledger(root).append("s", "saved");
+  fs.writeFileSync(ledgerTip(root), before);
+  assert.equal(verifyLedgerIntegrity(root).ok, true);
+  new Ledger(root).append("s", "next");
+  assert.deepEqual(restarts(root), []);
+  assert.notEqual(fs.readFileSync(ledgerTip(root), "utf8"), before);
+});
+
+test("an install from before the tip gets one without an alarm; one deleted or damaged later is noticed", () => {
+  for (const spoil of [(p: string) => fs.rmSync(p), (p: string) => fs.writeFileSync(p, "{}"), (p: string) => fs.writeFileSync(p, "")]) {
+    const root = sealedRepo();
+    fill(root);
+    fs.rmSync(ledgerTip(root));
+    fs.rmSync(path.join(root, ".auernyx", "ledger-tip-started"));
+    assert.equal(verifyLedgerIntegrity(root).ok, true);
+    new Ledger(root).append("s", "first with a tip");
+    assert.deepEqual([restarts(root), readGovernanceLock(root).locked], [[], false]);
+
+    spoil(ledgerTip(root));
+    assert.equal(verifyLedgerIntegrity(root).ok, false);
+    new Ledger(root).append("s", "next");
+    assert.equal(restarts(root).length, 1);
+    assert.equal(readGovernanceLock(root).locked, true);
+    assert.equal(verifyLedgerIntegrity(root).ok, true);
+  }
+});
+
+test("a tip with a folder in its place: the entry is still saved, and it is said", (t) => {
+  const said = t.mock.method(console, "warn", () => undefined);
+  const root = sealedRepo();
+  fs.rmSync(ledgerTip(root));
+  fs.mkdirSync(ledgerTip(root));
+  assert.equal(new Ledger(root).append("s", "one").persisted, undefined);
+  assert.equal(readLines(ledgerFile(root)).pop().event, "one");
+  assert.ok(said.mock.calls.some((c) => /ledger-tip\.json could not be read/.test(String(c.arguments[0]))));
+});
+
+test("cut in the middle of a line: locked, the half line is kept in the record, and unlock works", async () => {
+  for (const bytes of [1, 2, 40, 700]) {
+    const root = sealedRepo();
+    fill(root);
+    const whole = fs.readFileSync(ledgerFile(root));
+    fs.writeFileSync(ledgerFile(root), whole.subarray(0, whole.length - bytes));
+    new Ledger(root).append("next", "next.start");
+    assert.equal(verifyLedgerIntegrity(root).ok, true, `${bytes} bytes`);
+    // Only the last line end is gone: nothing is lost.
+    assert.equal(readGovernanceLock(root).locked, bytes > 1);
+    assert.equal(restarts(root).length, bytes > 1 ? 1 : 0);
+    if (bytes === 1) continue;
+    assert.ok(whole.toString().includes(restarts(root)[0].data.unfinishedLine));
+    assert.equal((await unlock(root)).ok, true);
+    assert.equal(readGovernanceLock(root).locked, false);
+  }
+});
+
+test("cut inside a character, or down to less than one line, also with a daemon running", async () => {
+  for (const running of [false, true]) {
+    for (const where of ["character", "first line"]) {
+      const root = sealedRepo();
+      fill(root);
+      const daemon = new Ledger(root);
+      daemon.append("s", "last", { text: "caf\u00e9 ".repeat(20) });
+      const whole = fs.readFileSync(ledgerFile(root));
+      const at = where === "character" ? whole.lastIndexOf(0xc3) + 1 : 30;
+      fs.writeFileSync(ledgerFile(root), whole.subarray(0, at));
+      (running ? daemon : new Ledger(root)).append("s", "next");
+      assert.deepEqual(verifyLedgerIntegrity(root), { ...verifyLedgerIntegrity(root), ok: true, warnings: [] }, where);
+      assert.equal(restarts(root).length, 1);
+      assert.equal((await unlock(root)).ok, true);
+      assert.equal(readGovernanceLock(root).locked, false);
+    }
+  }
+});
+
+test("an entry that a power cut stopped halfway: recorded, not locked, also when unlock comes first", async () => {
+  for (const first of [(root: string) => void new Ledger(root).append("s", "next"), unlock]) {
+    const root = sealedRepo();
+    fill(root);
+    fs.appendFileSync(ledgerFile(root), '{"ts":"2026-12-');
+    assert.equal(verifyLedgerIntegrity(root).ok, false);
+    await first(root);
+    assert.equal(verifyLedgerIntegrity(root).ok, true);
+    assert.deepEqual(readLines(ledgerFile(root)).filter((e) => e.event === "ledger.unfinished_line").map((e) => e.data.unfinishedLine), ['{"ts":"2026-12-']);
+    assert.deepEqual([restarts(root), readGovernanceLock(root).locked], [[], false]);
+  }
+});
+
+test("a full disk while a half line is replaced puts the half line back", (t) => {
+  t.mock.method(console, "warn", () => undefined);
+  const root = sealedRepo();
+  fill(root);
+  fs.appendFileSync(ledgerFile(root), '{"ts":');
+  const before = fs.readFileSync(ledgerFile(root), "utf8");
+  const mock = t.mock.method(fsModule, "fsyncSync", () => { throw Object.assign(new Error("full"), { code: "ENOSPC" }); });
+  assert.equal(new Ledger(root).append("s", "one").persisted, false);
+  assert.equal(fs.readFileSync(ledgerFile(root), "utf8"), before);
+  mock.mock.mockImplementation(() => { throw Object.assign(new Error("no fsync here"), { code: "EINVAL" }); });
+  assert.equal(new Ledger(root).append("s", "one").persisted, undefined);
+});
+
+test("a ledger that can't be read: no crash at the start, and the check says it", { skip: process.platform === "win32" || process.getuid?.() === 0 }, (t) => {
+  t.mock.method(console, "warn", () => undefined);
+  const root = sealedRepo();
+  fs.chmodSync(path.join(root, "logs"), 0);
+  try {
+    assert.equal(new Ledger(root).append("s", "one").persisted, false);
+    const check = verifyLedgerIntegrity(root);
+    assert.equal(check.ok, false);
+    assert.match(check.warnings.join(), /can't be read \(EACCES\)/);
+  } finally {
+    fs.chmodSync(path.join(root, "logs"), 0o755);
+  }
+});
+
+test("a cut with a tip that can't be moved: recorded once, and unlock still works", async (t) => {
+  t.mock.method(console, "warn", () => undefined);
+  const root = sealedRepo();
+  fill(root);
+  const lost = cutLines(root, 2);
+  const real = fsModule.renameSync;
+  t.mock.method(fsModule, "renameSync", ((from: string, to: string) => {
+    if (to === ledgerTip(root)) throw new Error("in use");
+    real(from, to);
+  }) as typeof real);
+  assert.equal((await unlock(root)).ok, true);
+  for (let i = 0; i < 3; i++) new Ledger(root).append("s", "one");
+  assert.deepEqual(restarts(root).map((e) => e.data.lostLedgerLastHash), [lost]);
+  assert.equal(readGovernanceLock(root).locked, false);
+
+  fs.writeFileSync(ledgerTip(root), "{}");
+  await assert.rejects(unlock(root), /ledger_tip_not_saved/);
+});
+
+test("a tip that can't be read for a moment doesn't lock, isn't written over, and the check says it", (t) => {
+  t.mock.method(console, "warn", () => undefined);
+  const root = sealedRepo();
+  fill(root);
+  const lost = cutLines(root, 1);
+  const real = fsModule.readFileSync;
+  const busy = t.mock.method(fsModule, "readFileSync", ((file: any, ...rest: any[]) => {
+    if (file === ledgerTip(root)) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+    return (real as any)(file, ...rest);
+  }) as typeof real);
+  new Ledger(root).append("s", "one");
+  assert.equal(readGovernanceLock(root).locked, false);
+  assert.match(verifyLedgerIntegrity(root).warnings[0], /is unreadable/);
+  busy.mock.restore();
+  new Ledger(root).append("s", "two");
+  assert.deepEqual(restarts(root).map((e) => e.data.lostLedgerLastHash), [lost]);
+  assert.equal(readGovernanceLock(root).locked, true);
+});
+
+test("a loss after one that another process recorded is a new loss for the daemon", async () => {
+  const root = sealedRepo();
+  const daemon = new Ledger(root);
+  daemon.append("daemon", "d1");
+  fill(root);
+  cutLines(root, 2);
+  assert.equal((await unlock(root)).ok, true); // d1 is still there
+  const d2 = daemon.append("daemon", "d2").hash;
+  new Ledger(root).append("cli", "c");
+  fs.writeFileSync(ledgerFile(root), fs.readFileSync(ledgerFile(root), "utf8").split("\n").filter((l) => !l.endsWith(`"hash":"${d2}"}`)).join("\n"));
+  daemon.append("daemon", "d3");
+  assert.equal(readGovernanceLock(root).locked, true);
+});
+
+test("an older restart left by a cut doesn't pass for a recorded loss while the tip can't be read", async (t) => {
+  t.mock.method(console, "warn", () => undefined);
+  const root = sealedRepo();
+  for (let i = 0; i < 2; i++) {
+    fill(root);
+    cutLines(root, 1);
+    assert.equal((await unlock(root)).ok, true);
+  }
+  const daemon = new Ledger(root);
+  const lines = fs.readFileSync(ledgerFile(root), "utf8").split("\n");
+  const second = lines.map((l) => l.includes('"event":"ledger.restarted"')).lastIndexOf(true);
+  fs.writeFileSync(ledgerFile(root), lines.slice(0, second).join("\n") + "\n");
+  const real = fsModule.readFileSync;
+  t.mock.method(fsModule, "readFileSync", ((file: any, ...rest: any[]) => {
+    if (file === ledgerTip(root)) throw Object.assign(new Error("busy"), { code: "EBUSY" });
+    return (real as any)(file, ...rest);
+  }) as typeof real);
+  daemon.append("daemon", "next");
+  assert.equal(readGovernanceLock(root).locked, true);
+});
+
+test("a half line that can't be taken out: said why, nothing written", (t) => {
+  const said = t.mock.method(console, "warn", () => undefined);
+  const root = sealedRepo();
+  fs.appendFileSync(ledgerFile(root), '{"ts":');
+  const before = fs.readFileSync(ledgerFile(root), "utf8");
+  t.mock.method(fsModule, "truncateSync", () => { throw Object.assign(new Error("EPERM"), { code: "EPERM" }); });
+  assert.equal(new Ledger(root).append("s", "one").persisted, false);
+  assert.match(String(said.mock.calls[0].arguments[0]), /append-only/);
+  assert.equal(fs.readFileSync(ledgerFile(root), "utf8"), before);
+});
+
+test("the entry is on the disk before the tip names it", (t) => {
+  const root = sealedRepo();
+  const steps: string[] = [];
+  const fsync = fsModule.fsyncSync;
+  const rename = fsModule.renameSync;
+  t.mock.method(fsModule, "fsyncSync", (fd: number) => { fsync(fd); steps.push("disk"); });
+  t.mock.method(fsModule, "renameSync", (from: string, to: string) => { rename(from, to); steps.push("tip"); });
+  new Ledger(root).append("s", "one");
+  assert.deepEqual(steps, ["disk", "disk", "tip"]); // the entry, the new tip, then its name
+});
+
+test("with writes off no tip is written", () => {
+  const root = makeServerRepoRoot();
+  new Ledger(root, { writeEnabled: false }).append("s", "one");
+  assert.equal(fs.existsSync(ledgerTip(root)), false);
 });
 
 test("an install that was never sealed is not locked by a deleted ledger", () => {
