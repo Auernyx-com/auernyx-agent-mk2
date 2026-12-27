@@ -100,8 +100,8 @@ AUERNYX_WRITE_ENABLED=1 node dist/clients/cli/auernyx.js baseline pre --reason "
   - `vscode-policy.json`: VS Code-specific policy overrides (its `not_enforced` list names the settings no code reads)
 
 - **`governance/`**: Governance artifacts and alteration program
-  - `alteration-program/intent/`: Intent JSON files (1 per change)
-  - `alteration-program/schema/`: JSON schema for intent validation
+  - `alteration-program/intent/`: Old intent JSON files (history, not checked)
+  - `alteration-program/schema/`: JSON schemas for the old intent files (no check uses them)
 
 - **`.auernyx/`**: Runtime governance artifacts (gitignored, protected path)
   - `kintsugi/`: Kintsugi ledger, policy history, Known Good Snapshots
@@ -134,7 +134,7 @@ AUERNYX_WRITE_ENABLED=1 node dist/clients/cli/auernyx.js baseline pre --reason "
 - Validate with: `python3 tools/ci_gate.py` (set `MK2_BASE_REF` for PR context)
 
 ### Branch Registry Update (branch-registry-update.yml)
-**Triggers**: Hourly cron (17 * * * *), manual dispatch
+**Triggers**: Manual dispatch only (the daily schedule is paused)
 **Purpose**: Auto-discover connected branches and update compat matrix
 **Actions**: Runs `node tools/volatility/generate-matrix.mjs`, opens PR if changes detected
 

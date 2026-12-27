@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-26 — Docs and GitHub settings match what really happens
+
+- **Intent files are described as history.** `SECURITY.md`, `docs/mk2-capabilities.md` and the Copilot instructions said every
+  change needs one. The gate stopped checking them on 2026-02-20; it checks the authorization record.
+- `SECURITY.md` says version 1.x (it said 0.x), and the docs say that `docker` always refuses (they said it returns ok).
+- The intent ID in `schema/intent.schema.json`, the template and the examples has 8 characters after the dash, like all 13 real files.
+- The PR template no longer asks for an `approvals` list with "jason" or for the old intent evidence. The gate checks neither.
+- **The Dependabot auto-merge workflow is gone.** Its latest runs all failed at startup, and it needed a label that nothing sets.
+- **The daily Branch Registry Update is paused,** because the branch matrix it feeds doesn't work yet. It can still be started
+  by hand. Its badge is out of the README.
+- `@types/vscode` is pinned to 1.85.0, the oldest VS Code we support, so the compiler catches a newer API. Dependabot leaves it alone.
+
 ## 2026-12-26 — Five small fixes: Feneris repeats, gitignore check, Skadi, firewall advice, scam filter
 
 - **A Feneris scan no longer opens the same infraction again and again.** While one is open, the same problem adds no second

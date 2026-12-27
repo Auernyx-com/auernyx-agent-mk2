@@ -22,8 +22,8 @@ Important: `.auernyx/kintsugi/` is a protected path. Governed mutations must ref
 ### Governance: Alteration Program for Mk2 Itself
 
 - Changes to Mk2 itself (including capabilities and their configuration) are governed by the alteration program.
-- Every non-Dependabot PR must include **exactly one** intent JSON file under `governance/alteration-program/intent/` with filename `<intentId>.json` where `<intentId>` has the form `13digits-8hex` and matches the `intentId` field inside the file.
-- You can generate an intent file for a commit with: `python3 tools/intent_generator.py --commit <sha>`, then add the resulting file to `governance/alteration-program/intent/` as part of your PR.
+- Every non-Dependabot PR to `main` must include **exactly one** authorization record of its own under `governance/alteration-program/authorization/records/`. `tools/open-pr.sh "<title>"` writes it and opens the PR.
+- The files under `governance/alteration-program/intent/` are history. The gate stopped checking them on 2026-02-20, and a PR doesn't need one.
 
 ---
 
@@ -61,7 +61,7 @@ Important: `.auernyx/kintsugi/` is a protected path. Governed mutations must ref
 
 ### 5) docker (placeholder)
 - Purpose: Reserved for Docker operations.
-- Current behavior: returns `{ "ok": true }`.
+- Current behavior: always refuses with `BRANCH_NOT_CONNECTED`. No Docker module is connected, and nothing runs.
 
 ### 6) memoryCheck
 - Purpose: Quick health/integrity summary.

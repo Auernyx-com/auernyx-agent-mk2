@@ -1,8 +1,8 @@
 name: Branch Registry Update
 
 on:
-  schedule:
-    - cron: "17 4 * * *"  # once daily — 4:17am UTC
+  # The daily schedule is paused (2026-12-26): the branch matrix it feeds
+  # doesn't work yet. Start it by hand from the Actions tab.
   workflow_dispatch:
 
 permissions:

@@ -15,9 +15,7 @@ We provide security updates for the following versions:
 | Version | Supported | Notes                           |
 | ------- | --------- | ------------------------------- |
 | main    | ✅ Yes    | Active development branch       |
-| 0.x.x   | ✅ Yes    | Pre-release, actively maintained|
-
-**Note:** This project is in pre-release (0.x.x series). Breaking changes may occur between minor versions as we stabilize the governance model and API surface.
+| 1.x     | ✅ Yes    | Actively maintained             |
 
 ## Reporting a Vulnerability
 
@@ -69,7 +67,7 @@ If you cannot use GitHub Security Advisories, email: **admin@auernyx.com**
 
 ### Code Changes
 - All changes must go through the **alteration program** governance flow
-- Intent files must be properly formatted and approved before merge
+- Every PR to `main` needs one authorization record of its own in `governance/alteration-program/authorization/records/`; `tools/open-pr.sh` writes it
 - Run `python3 tools/ci_gate.py` locally before pushing
 - Never commit secrets, tokens, or credentials to the repository
 
@@ -93,7 +91,7 @@ python3 tools/ci_gate.py
 
 ### Dependency Management
 - Dependencies are managed via npm and reviewed by Dependabot
-- All dependency updates require an intent file in the alteration program
+- Dependabot PRs need an approval from an allowlisted login; their authorization record is filed after the merge
 - Security updates are expedited through the governance process
 - Review `npm audit` output before accepting dependency changes
 
@@ -127,9 +125,9 @@ python3 tools/ci_gate.py
 **Risk:** Path traversal vulnerabilities in capability implementations. Mitigation: All file operations undergo validation before execution.
 
 ### Governance Controls (Alteration Program)
-- Every code change requires an **intent file** in `governance/alteration-program/intent/`
+- Every PR to `main` needs an **authorization record** in `governance/alteration-program/authorization/records/`, by a login in `allowlist.json`
 - CI gate (`mk2-alteration-gate.yml`) enforces fail-closed invariants
-- Intent files are hash-chained and tamper-evident
+- The files in `governance/alteration-program/intent/` are history: no check has read them since 2026-02-20, and they are not hash-chained
 - Audit trail stored in `.auernyx/kintsugi/` ledger (append-only)
 
 **Security property:** Changes to governance-critical code cannot bypass review due to CI enforcement. This is a foundational security control.
