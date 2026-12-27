@@ -7,9 +7,9 @@
   - After a review, a problem that is still there or comes back is raised again. Broken receipts are not, as before.
   - The answer still names every problem, also broken receipts that are already open (it left those out).
     `infractions_raised` now counts only the new ones; `already_open` is new.
-  - With a damaged infraction log the scan saves nothing and says so (`log_problem`). It used to add to the broken file.
+  - With a damaged infraction log the scan saves nothing and reports a failure (`log_problem`). It used to add to the broken file.
   - A Judgment infraction that is open from before this version is raised once more, because the text now names the cause.
-- **`must_be_gitignored` is on in `config/vscode-policy.json`.** Without `.canon/` and `var/canon/` in `.gitignore`, writing
+- **`must_be_gitignored` is on in `config/vscode-policy.json`.** Without exactly the lines `.canon/` and `var/canon/` in `.gitignore`, writing
   commands are refused (`canon_not_gitignored`). Check that file before updating an install.
 - **`skadi` refuses before any outside call** (`BRANCH_NOT_CONNECTED`), like `docker`. Its worker needs an admin token that
   Auernyx doesn't have, so every scan was turned away. The scan code that couldn't work is gone.

@@ -6,6 +6,7 @@ import * as path from "path";
 import { infractionStorePath, runSentinelScan, appendInfraction, readOpenInfractions, hasCriticalOpenInfractions } from "../core/feneris";
 import { recordHilDisposition } from "../core/monday";
 import { activateJudgment, ensureGenesisRecord } from "../core/provenance";
+import { reportedFailure } from "../core/reportedFailure";
 import { writeGovernanceLock } from "../core/governanceLock";
 
 // First test coverage for feneris.ts — the sentinel scan's individual
@@ -258,6 +259,7 @@ test("with a damaged infraction log the scan names the problems, saves nothing a
   assert.equal(report.infractions_raised, 0);
   assert.match(report.log_problem ?? "", /damaged at line 2/);
   assert.match(report.summary, /1 problem\(s\) found.*Nothing was saved/);
+  assert.match(reportedFailure([{ output: report }]) ?? "", /Nothing was saved/, "the clients don't show it as a normal run");
   assert.equal(fs.readFileSync(infractionStorePath(root), "utf8"), before);
 });
 

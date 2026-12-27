@@ -42,7 +42,7 @@ Important: `.auernyx/kintsugi/` is a protected path. Governed mutations must ref
 - Writes (only when writes are on):
   - `.auernyx/feneris/infractions.ndjson`, one open infraction per problem. While it is open, the next scans add no second one. A problem that changed (another lock reason, a newly broken receipt) is a new one.
 - After `infraction review`, a problem that is still there or comes back is raised again at the next scan. Broken receipts are not: they can't be repaired.
-- Output: `infractions` names every problem seen, `infractions_raised` counts the new ones, `already_open` the rest. With a damaged infraction log nothing is saved, and `log_problem` says why.
+- Output: `infractions` names every problem seen, `infractions_raised` counts the new ones, `already_open` the rest. With a damaged infraction log nothing is saved, and the answer is `ok: false` with the reason in `log_problem`.
 
 ### 3) baselinePre
 - Purpose: Record a “Known Good Snapshot” (KGS) of key config files.

@@ -73,7 +73,10 @@ export type FenerisScanReport = {
     session_id: string;
     infractions_raised: number; // new ones only
     already_open: number;
-    log_problem?: string; // the infraction log is damaged, so nothing was saved
+    // The infraction log is damaged, so nothing was saved: the clients show the run as failed.
+    ok?: false;
+    error?: string;
+    log_problem?: string;
     infractions: FenerisInfraction[]; // every problem seen: new and already open
     summary: string;
     constraints_honored: string[];
@@ -527,7 +530,7 @@ export function runSentinelScan(repoRoot: string, sessionId: string, options?: {
         session_id: sessionId,
         infractions_raised: raised,
         already_open: alreadyOpen,
-        ...(logProblem ? { log_problem: logProblem } : {}),
+        ...(logProblem ? { ok: false as const, error: summary, log_problem: logProblem } : {}),
         infractions,
         summary,
         constraints_honored: [

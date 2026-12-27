@@ -81,6 +81,7 @@ Most common intents:
 | `write_disabled` | Writes are disabled by config/env | Set `AUERNYX_WRITE_ENABLED=1` (for a daemon, restart it with that set) |
 | `preflight_git_dirty` | Uncommitted changes in the repo | Commit or stash, then retry |
 | `preflight_git_unavailable` | Git can't answer, so nobody can see what is uncommitted. `--allow-dirty` doesn't help | Make sure git works and this folder is a git repo, then retry |
+| `canon_not_gitignored` | `.gitignore` doesn't have both lines `.canon/` and `var/canon/`. They must be exactly that: `/.canon/` or `var/canon` don't count | Add the two lines, then retry |
 | `governance_locked` | The lock is on, its file is damaged or missing, or the audit ledger is missing | Read the reason, fix the cause, then run `governance unlock` |
 | `KINTSUGI_RECORDS_LOST` (from `governance unlock`) | Kintsugi records are missing or damaged | Put them back from a backup. Without one: check the list, then `governance unlock --accept-loss <hash>` with typed APPLY |
 | `SEALED_APPROVER_MISMATCH` (from `provenanceReseal`) | The identity is not the approver named in the seal; nothing was written | Use the identity the preview's `approverSource` points to. A wrong one opened an infraction: after the re-seal, run `infraction review` |
