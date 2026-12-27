@@ -1,6 +1,7 @@
 import { randomUUID } from "crypto";
 import * as fs from "fs";
 import * as path from "path";
+import { hasBeenSealed } from "./sealState";
 
 // The hash of the newest audit ledger entry, kept outside the ledger: lines cut off its end
 // leave a chain that still fits. The rule: this hash is somewhere in the ledger. It is
@@ -99,6 +100,22 @@ export function ledgerEndProblem(repoRoot: string): string | undefined {
         return `The audit ledger can't be read (${(e as NodeJS.ErrnoException).code}).`;
     }
     return ledgerTipProblem(tip, ledger) ?? (unfinishedLine(ledger) === undefined ? undefined : "The ledger ends in an unfinished line.");
+}
+
+// Lines cut off the ledger turn the lock on at its next entry, which can come after a command
+// has run. Until then this says why the system counts as locked. Only a sealed install has a lock.
+// Narrower than ledgerEndProblem: half a line from a crash is no loss, and a file that can't be
+// read says nothing about one, also when it stays that way.
+export function lockedByMissingEntries(repoRoot: string): string | undefined {
+    const tip = readLedgerTip(repoRoot);
+    if (tip.state === "unreadable") return undefined;
+    let missing: string | undefined;
+    try {
+        missing = ledgerTipProblem(tip, readLedgerBytes(repoRoot));
+    } catch {
+        return undefined;
+    }
+    return missing && hasBeenSealed(repoRoot) ? `${missing} Run governanceUnlock: it records the loss and re-checks everything before clearing the lock.` : undefined;
 }
 
 // Not only handed to the system: on the disk when this returns.
