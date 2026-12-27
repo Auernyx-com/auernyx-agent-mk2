@@ -1,0 +1,9 @@
+{
+  "governance_record": "2026-12-27-branch-fix-ledger-cut-first-command",
+  "authorization_logic": "Ghostwolf101 authorized via allowlist for branch fix/ledger-cut-first-command: fix: refuse the first command after a cut ledger (K55) (record committed by the author in the PR's first push, tools/open-pr.sh)",
+  "signature": "Ghostwolf101-2026-12-27-fix/ledger-cut-first-command",
+  "authorizedBy": "Ghostwolf101",
+  "authorizedAt": "2026-12-27",
+  "reason": "fix/ledger-cut-first-command: fix: refuse the first command after a cut ledger (K55)",
+  "branch": "fix/ledger-cut-first-command"
+}
