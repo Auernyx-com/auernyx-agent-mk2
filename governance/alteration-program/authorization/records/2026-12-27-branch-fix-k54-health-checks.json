@@ -1,0 +1,9 @@
+{
+  "governance_record": "2026-12-27-branch-fix-k54-health-checks",
+  "authorization_logic": "Ghostwolf101 authorized via allowlist for branch fix/k54-health-checks: fix: /health does less work when the key signature is bad (K54) (record committed by the author in the PR's first push, tools/open-pr.sh)",
+  "signature": "Ghostwolf101-2026-12-27-fix/k54-health-checks",
+  "authorizedBy": "Ghostwolf101",
+  "authorizedAt": "2026-12-27",
+  "reason": "fix/k54-health-checks: fix: /health does less work when the key signature is bad (K54)",
+  "branch": "fix/k54-health-checks"
+}

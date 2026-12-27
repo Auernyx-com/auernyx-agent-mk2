@@ -268,6 +268,21 @@ test("rate limiting allows exactly maxRequests within the window, then 429s, sha
   }
 });
 
+test("wrong secrets on /health/detail use up the request limit, so it can't be guessed fast", async () => {
+  const repoRoot = makeServerRepoRoot();
+  const daemon = await startTestDaemon(repoRoot, { rateMax: 3, rateWindowMs: 60_000 });
+  try {
+    const statuses: number[] = [];
+    for (let i = 0; i < 5; i++) {
+      const r = await httpRequest(daemon.port, "GET", "/health/detail", { headers: { "x-auernyx-secret": `guess${i}` } });
+      statuses.push(r.status);
+    }
+    assert.deepEqual(statuses, [401, 401, 401, 429, 429]);
+  } finally {
+    daemon.close();
+  }
+});
+
 test("/health is never subject to rate limiting", async () => {
   const repoRoot = makeServerRepoRoot();
   const daemon = await startTestDaemon(repoRoot, { rateMax: 1, rateWindowMs: 60_000 });
