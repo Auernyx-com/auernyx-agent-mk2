@@ -31,7 +31,7 @@ New-Item -ItemType Directory -Force -Path $filesDir | Out-Null
 
 # The full path, because it is cut off each file's full path below.
 $StagingRoot = (Get-Item -Force -LiteralPath $StagingRoot).FullName
-$files = @(Get-ChildItem -LiteralPath $StagingRoot -Recurse -File)
+$files = @(Get-ChildItem -Force -LiteralPath $StagingRoot -Recurse -File) # -Force: hidden files too
 if ($files.Count -eq 0) { throw "No files found in staging root." }
 
 $manifestFiles = @()

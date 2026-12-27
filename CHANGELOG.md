@@ -4,6 +4,7 @@
 
 - **`tools/build_payload.ps1` runs again.** A stray backslash on its first line stopped the whole script. It also works now
   with a single file, and with a relative folder path (that put the files under wrong paths and still said "PAYLOAD BUILT").
+  Hidden files are included; they were left out without a word.
 - **`AUERNYX_BRANCH_ENTRY_SQUAD_BAT` is read,** as `config/branches.json` says. Dashes in a branch name become underscores.
   The spelling with a dash (`..._SQUAD-BAT`), which was never documented, no longer works.
 - **Generated intent records no longer claim checks that nobody did.** `tools/dependabot`, `tools/intent_generator.py` and

@@ -246,16 +246,17 @@ test("intent records: the three tools say that nobody reviewed the change, and c
 
 // ─── Update payload builder ──────────────────────────────────────────────────
 
-test("payload builder: one file or many, full or relative folder, and the updater accepts the result", { skip: noPwsh }, () => {
+test("payload builder: one file or many, full or relative folder, hidden files too, and the updater accepts the result", { skip: noPwsh }, () => {
   const root = temp("payload");
   git(root, "init", "-q");
   put(root, "one/docs/a.md", "a");
   put(root, "many/docs/a.md", "a");
   put(root, "many/docs/sub/b.md", "b");
+  put(root, "many/docs/.hidden/.c", "c");
   const cases: [string, string, string[]][] = [
     ["p1", path.join(root, "one"), ["docs/a.md"]],
-    ["p2", path.join(root, "many"), ["docs/a.md", "docs/sub/b.md"]],
-    ["p3", "many/", ["docs/a.md", "docs/sub/b.md"]],
+    ["p2", path.join(root, "many"), ["docs/.hidden/.c", "docs/a.md", "docs/sub/b.md"]],
+    ["p3", "many/", ["docs/.hidden/.c", "docs/a.md", "docs/sub/b.md"]],
     ["p4", "./one", ["docs/a.md"]],
   ];
   for (const [id, staging, want] of cases) {
@@ -268,6 +269,7 @@ test("payload builder: one file or many, full or relative folder, and the update
   const apply = run(root, "pwsh", ["-NoProfile", "-File", path.join(REPO, "tools", "apply_updates.ps1"), "-RepoRoot", root, "-QuarantineRoot", temp("quarantine"), "-ActorId", "t", "-PayloadId", "p3"]);
   assert.equal(apply.code, 0, apply.out);
   assert.equal(fs.readFileSync(path.join(root, "docs/sub/b.md"), "utf8"), "b");
+  assert.equal(fs.readFileSync(path.join(root, "docs/.hidden/.c"), "utf8"), "c");
 });
 
 // ─── Path and retired-word scans ─────────────────────────────────────────────
