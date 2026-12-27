@@ -4,14 +4,12 @@ import { kennrDesignExtract } from "../capabilities/kennrDesignExtract";
 import { kennrDesignDnaSynthesize } from "../capabilities/kennrDesignDnaSynthesize";
 import { kennrDesignDiff } from "../capabilities/kennrDesignDiff";
 import { skadiLeadScan } from "../capabilities/skadiLeadScan";
+import { GovernanceRefusalError, isBeforeAnyChange } from "../core/governanceRefusal";
 import { mockFetchSequence, mockFetchNetworkFailure } from "./helpers/mockFetch";
 
-// First test coverage for the 4 capabilities that call an external Cloudflare
-// Worker directly via global fetch: Kennr's 3 (extract, DNA synthesize,
-// diff) and Skadi's 1 (lead scan). All 4 share the same shape (validate
-// input -> fetch -> handle non-ok -> handle exception -> success), all 4
-// self-report hil_gate: BYPASSED_POC (documented, honest, not something to
-// "fix" — see memory).
+// Kennr's 3 capabilities (extract, DNA synthesize, diff) call an external
+// Cloudflare Worker through global fetch and self-report hil_gate: BYPASSED_POC
+// (documented, honest, not something to "fix"). Skadi's lead scan always refuses.
 
 const ctx = { repoRoot: "/fake", sessionId: "test-session" } as any;
 
@@ -110,42 +108,17 @@ test("kennrDesignDiff succeeds end to end against a mocked Worker response", asy
   }
 });
 
-test("skadiLeadScan uses the day-of-week rotation when no market index is given", async () => {
+test("skadiLeadScan refuses before any outside call: Auernyx has no token for its worker", async () => {
   const mock = mockFetchSequence([{ ok: true, status: 200, body: { leads: [] } }]);
   try {
-    const result = await skadiLeadScan(ctx, {});
-    assert.equal(result.approved, true);
-    assert.ok(typeof result.market === "string" && result.market.length > 0);
-  } finally {
-    mock.restore();
-  }
-});
-
-test("skadiLeadScan clamps an out-of-range market index into the valid 0-6 range", async () => {
-  const mockHigh = mockFetchSequence([{ ok: true, status: 200, body: { leads: [] } }]);
-  try {
-    const result = await skadiLeadScan(ctx, { market: 999 });
-    assert.equal(result.market, "Palisade"); // index 6, the last market
-  } finally {
-    mockHigh.restore();
-  }
-
-  const mockLow = mockFetchSequence([{ ok: true, status: 200, body: { leads: [] } }]);
-  try {
-    const result = await skadiLeadScan(ctx, { market: -50 });
-    assert.equal(result.market, "Grand Junction"); // index 0, the first market
-  } finally {
-    mockLow.restore();
-  }
-});
-
-test("skadiLeadScan reports failure cleanly on a non-ok Worker response", async () => {
-  const mock = mockFetchSequence([{ ok: false, status: 503, body: {}, text: "unavailable" }]);
-  try {
-    const result = await skadiLeadScan(ctx, { market: 0 });
-    assert.equal(result.approved, false);
-    assert.equal(result.market, "Grand Junction");
-    assert.ok(result.reasoning.includes("503"));
+    await assert.rejects(skadiLeadScan(ctx, { market: 0 }), (err: unknown) => {
+      assert.ok(err instanceof GovernanceRefusalError);
+      assert.equal(err.refusal.refusalReason, "BRANCH_NOT_CONNECTED");
+      assert.match(err.refusal.notes ?? "", /Skadi isn't connected.*Nothing ran/);
+      assert.equal(isBeforeAnyChange(err), true);
+      return true;
+    });
+    assert.equal(mock.calls.length, 0);
   } finally {
     mock.restore();
   }

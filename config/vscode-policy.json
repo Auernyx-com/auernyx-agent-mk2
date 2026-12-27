@@ -33,7 +33,7 @@
     "var/canon/**"
   ],
   "canon_rules": {
-    "must_be_gitignored": false,
+    "must_be_gitignored": true,
     "never_commit_canon": true
   },
   "git_rules": {

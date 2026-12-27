@@ -81,6 +81,7 @@ Most common intents:
 | `write_disabled` | Writes are disabled by config/env | Set `AUERNYX_WRITE_ENABLED=1` (for a daemon, restart it with that set) |
 | `preflight_git_dirty` | Uncommitted changes in the repo | Commit or stash, then retry |
 | `preflight_git_unavailable` | Git can't answer, so nobody can see what is uncommitted. `--allow-dirty` doesn't help | Make sure git works and this folder is a git repo, then retry |
+| `canon_not_gitignored` | `.gitignore` doesn't have both lines `.canon/` and `var/canon/`. They must be exactly that: `/.canon/` or `var/canon` don't count | Add the two lines, then retry |
 | `governance_locked` | The lock is on, its file is damaged or missing, or the audit ledger is missing | Read the reason, fix the cause, then run `governance unlock` |
 | `KINTSUGI_RECORDS_LOST` (from `governance unlock`) | Kintsugi records are missing or damaged | Put them back from a backup. Without one: check the list, then `governance unlock --accept-loss <hash>` with typed APPLY |
 | `SEALED_APPROVER_MISMATCH` (from `provenanceReseal`) | The identity is not the approver named in the seal; nothing was written | Use the identity the preview's `approverSource` points to. A wrong one opened an infraction: after the re-seal, run `infraction review` |
@@ -89,7 +90,7 @@ Most common intents:
 | `signing_key_problem` | Something about the key for signed approvals is off: the key file is missing, wrong or not accepted here, a date doesn't match, the key records are damaged, or the PC's clock is behind the audit ledger. Every write waits until it is resolved | Read the reason. For the key: `signing accept-key` shows what would be accepted, then the same with `--apply` (and `--why` for a change). For the clock: set it right |
 | `kintsugi_failed_closed` | Risk tolerance is `FAILED_CLOSED`, or the policy file is damaged, missing or was edited by hand | Run `memory` to see which, then `governance unlock` with typed APPLY |
 | `needs_details` | VS Code can't pass on the details this command takes; nothing ran | `rollback`, `propose`, `skjoldr`: use the CLI. Others: send `input` through the daemon API |
-| `not_connected` | VS Code: `docker` has no module yet, and `skadi` doesn't send the token its worker requires; nothing ran | None: Auernyx has to be changed first |
+| `not_connected` (VS Code), `BRANCH_NOT_CONNECTED` (CLI, daemon) | `docker` has no module yet, and `skadi` has no token for its worker; nothing ran | None: Auernyx has to be changed first |
 | `COMMAND_FAILED` | The command hit an error; it is not a refusal | Read the reason, fix the cause, then retry. If a write had started, check the receipt first |
 | `reported_failure` | VS Code: a step ran but reported a failure | Read the reason shown, then check the receipt |
 | `daemon_other_repo` | The daemon was started for another repo; nothing ran | Stop it or start one for this repo. CLI: `--local` runs the command without the daemon |

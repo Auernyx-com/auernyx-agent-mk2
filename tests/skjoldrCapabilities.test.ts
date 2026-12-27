@@ -152,6 +152,9 @@ test("skjoldrFirewallAdviseInboundRuleSets: returns advisory recommendations wit
   assert.equal(result.ok, true);
   assert.ok(result.advice.length > 0);
   assert.ok(result.notes.some((n: string) => n.includes("read-only")));
+  assert.match(result.summary, /General advice.*Your own rules were not checked/);
+  assert.ok(result.notes.some((n: string) => n.includes("Your own rules were not checked")));
+  assert.doesNotMatch(JSON.stringify([result.summary, result.advice, result.notes]), /analy[sz]/i);
 });
 
 test("skjoldrFirewallRestoreBaseline: stops before restoring when its own backup reports a failure", async () => {

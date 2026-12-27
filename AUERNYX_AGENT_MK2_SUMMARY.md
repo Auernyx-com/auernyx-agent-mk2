@@ -96,9 +96,9 @@ Currently declared but unconnected:
 Connected branches (revenue/product side, not just internal governance):
 - **Wyerd Trader** — `wyerdTraderTradingCycle` evaluates a 3-seat model consensus against fail-closed trading rules (BASTION veto is a hard stop, confidence floor is binding, needs 2/3 consensus) and approves/refuses a paper trade
 - **Kennr** (Design DNA Extractor) — `kennrDesignExtract`, `kennrDesignDnaSynthesize`, `kennrDesignDiff`, all calling a fixed Kennr CF Worker endpoint
-- **Skadi** (Western Slope CO lead gen) — `skadiLeadScan`, calling the Skadi CF Worker
+- **Skadi** (Western Slope CO lead gen) — `skadiLeadScan`, not connected: it always refuses, because Auernyx has no admin token for the Skadi CF Worker
 
-All five of the above, plus `fenerisSecurityStatus` (see the Feneris persona row above — six capabilities total), still report `hil_gate.status: "BYPASSED_POC"` — a live system would pause for human approval before outbound action; that gate isn't built yet, but the bypass stays visible in every output and receipt rather than being silent.
+The Wyerd Trader and Kennr capabilities, plus `fenerisSecurityStatus` (see the Feneris persona row above — five capabilities total), still report `hil_gate.status: "BYPASSED_POC"` — a live system would pause for human approval before outbound action; that gate isn't built yet, but the bypass stays visible in every output and receipt rather than being silent.
 
 ## Clients
 

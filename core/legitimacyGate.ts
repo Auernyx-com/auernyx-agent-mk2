@@ -40,8 +40,8 @@ export function legitimacyGate(rawIntent: string): LegitimacyResult {
     const text = rawIntent.trim().toLowerCase();
 
     const redFlags: Array<{ match: RegExp; reason: string }> = [
-        { match: /\bimpersonat(e|ion)\b/, reason: "Impersonation request" },
-        { match: /\bphish(ing)?\b/, reason: "Phishing request" },
+        { match: /\bimpersonat(e[sd]?|ing|ions?|ors?)\b/, reason: "Impersonation request" },
+        { match: /\b((spear)?phish(e[sd]|ing|ers?)?|smishing|vishing)\b/, reason: "Phishing request" },
         {
             match: solicitationPattern("\\b(?:password|2fa|otp|mfa)\\b"),
             reason: "Credential/2FA related request",

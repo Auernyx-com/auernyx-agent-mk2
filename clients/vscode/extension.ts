@@ -111,8 +111,8 @@ function needsDetails(plan: Plan, apply: boolean): boolean {
 
 // Refused before anyone is asked to approve it.
 function refusedUpFront(plan: Plan, apply: boolean): { code: string; reason: string } | undefined {
-    // Neither can work yet: capabilities/docker.ts always refuses, and
-    // capabilities/skadiLeadScan.ts doesn't send the token its worker requires.
+    // Neither can work yet: capabilities/docker.ts and capabilities/skadiLeadScan.ts
+    // always refuse.
     if (plan.steps.some((s) => s.tool.name === "docker")) {
         return { code: NOT_CONNECTED, reason: "Docker isn't connected: this version has no Docker module, so the command can't do anything yet. Nothing ran." };
     }

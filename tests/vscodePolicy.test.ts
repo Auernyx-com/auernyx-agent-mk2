@@ -100,3 +100,10 @@ test("canonGitignoreStatus passes when both required canon entries are present, 
   assert.equal(result.ok, true);
   assert.deepEqual(result.missing, []);
 });
+
+test("this repo's own policy file refuses writes when the canon folders are not gitignored", () => {
+  const repo = path.join(__dirname, "..", "..");
+  assert.equal(fs.existsSync(path.join(repo, "config", "vscode-policy.json")), true);
+  assert.equal(loadVsCodePolicy(repo).canon_rules.must_be_gitignored, true);
+  assert.deepEqual(canonGitignoreStatus(repo), { ok: true, missing: [] });
+});

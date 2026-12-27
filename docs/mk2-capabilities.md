@@ -38,9 +38,11 @@ Important: `.auernyx/kintsugi/` is a protected path. Governed mutations must ref
   - Links are not followed. `unreadable` names the first 20 folders that couldn't be read; their files are not in `fileCount`.
 
 ### 2) fenerisPrep
-- Purpose: Create a Windows scaffold folder and `init.ps1` skeleton.
-- Writes:
-  - `feneris-windows/init.ps1`
+- Purpose: Look for governance problems: allowlist, Obsidian's Judgment, governance lock, broken receipts, Kintsugi policy, genesis record.
+- Writes (only when writes are on):
+  - `.auernyx/feneris/infractions.ndjson`, one open infraction per problem. While it is open, the next scans add no second one. A problem that changed (another lock reason, a newly broken receipt) is a new one.
+- After `infraction review`, a problem that is still there or comes back is raised again at the next scan. Broken receipts are not: they can't be repaired.
+- Output: `infractions` names every problem seen, `infractions_raised` counts the new ones, `already_open` the rest. With a damaged infraction log nothing is saved, and the answer is `ok: false` with the reason in `log_problem`.
 
 ### 3) baselinePre
 - Purpose: Record a “Known Good Snapshot” (KGS) of key config files.
@@ -143,7 +145,7 @@ Important: `.auernyx/kintsugi/` is a protected path. Governed mutations must ref
 - `skjoldrFirewallApplyRulesetFile` — apply a ruleset file (mutating). A relative `rulesetPath` is read from the repo root. Skjoldr gets a temporary copy; `rulesetHash` is its SHA-256.
 - `skjoldrFirewallExportBaseline` — export baseline
 - `skjoldrFirewallRestoreBaseline` — restore baseline. A relative `baselineSnapshotPath`, typed or in the config, is read from the repo root; the hash must match. Skjoldr gets a temporary copy, and the hash is checked on that copy.
-- `skjoldrFirewallAdviseInboundRuleSets` — analyze inbound rules and provide recommendations (read-only)
+- `skjoldrFirewallAdviseInboundRuleSets` — general advice on inbound rules, the same for everyone; your own rules are not checked (read-only)
 
 The temporary copy is in the system temp folder. Other accounts can't open it; on Windows that depends on the permissions of that folder, so don't point `TEMP` at a shared one.
 
@@ -182,8 +184,8 @@ How the configured Skjoldr command is launched (`buildSkjoldrSpawnSpec` in `core
 - Notes: all three call a fixed Kennr worker URL, never a caller-supplied endpoint. `hil_gate.status` is `BYPASSED_POC` on all three.
 
 ### 16) Skadi — lead scan
-- `skadiLeadScan` — triggers one lead-generation scan against a Western Slope CO market via the Skadi CF Worker (mutating)
-- Notes: market index is clamped to the valid 0–6 range regardless of input; defaults to the day-of-week rotation if omitted. The worker has required an `x-admin-token` header since 2026-08-29 (docs/SECURITY_INCIDENT_2026-08-29.md) and this capability doesn't send one, so scans are expected to fail with HTTP 401. `hil_gate.status` is `BYPASSED_POC`.
+- `skadiLeadScan` — always refuses with `BRANCH_NOT_CONNECTED`, before any outside call (mutating)
+- Notes: its worker has required an `x-admin-token` header since 2026-08-29 (docs/SECURITY_INCIDENT_2026-08-29.md), and Auernyx has no token to send. The CLI and the daemon refuse when the command runs, after the approval; VS Code refuses before asking.
 
 ### 17) Feneris — security status
 - `fenerisSecurityStatus` — reads current state from the host-level Feneris daemon over its local Unix socket (`/run/feneris/feneris.sock`) (read-only)

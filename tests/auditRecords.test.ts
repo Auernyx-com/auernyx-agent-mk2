@@ -692,9 +692,14 @@ test("Feneris finds an old broken receipt behind newer good ones, and reports it
   }
   const scan = () => runSentinelScan(root, "s", { writeEnabled: true }).infractions.filter((i) => i.rule_id === "FENERIS.RECEIPT.INCOMPLETE");
   assert.match(scan()[0]?.notes ?? "", /1000-aaaaaaaaaaaa/);
-  assert.deepEqual(scan(), []);
+  const again = runSentinelScan(root, "s", { writeEnabled: true });
+  assert.deepEqual([again.infractions.length, again.infractions_raised, again.already_open], [1, 0, 1], "still named, not raised again");
   fs.rmSync(path.join(receipts, "1003-aaaaaaaaaaaa", "final.json"));
-  assert.equal(scan()[0]?.notes, "Incomplete receipts: 1003-aaaaaaaaaaaa");
+  assert.deepEqual(scan().map((i) => i.notes), ["Incomplete receipts: 1000-aaaaaaaaaaaa", "Incomplete receipts: 1003-aaaaaaaaaaaa"]);
+
+  // Reviewed: a broken receipt can't be repaired, so it stays quiet.
+  for (const { infraction_id } of scan()) recordHilDisposition(root, { infraction_id, decision: "confirmed", rationale: "r", assessed_by: "t" });
+  assert.deepEqual(scan(), []);
 });
 
 // ─── Provenance audit log ───────────────────────────────────────────────────
@@ -850,7 +855,7 @@ test("incomplete receipts found one at a time still add up to an error", () => {
   const root = sealedRepo();
   const severities = [1, 2, 3].map((i) => {
     fs.mkdirSync(path.join(root, ".auernyx", "receipts", `${1000 + i}-aaaaaaaaaaaa`), { recursive: true });
-    return runSentinelScan(root, "s", { writeEnabled: true }).infractions.find((x) => x.rule_id === "FENERIS.RECEIPT.INCOMPLETE")?.severity;
+    return runSentinelScan(root, "s", { writeEnabled: true }).infractions.filter((x) => x.rule_id === "FENERIS.RECEIPT.INCOMPLETE").pop()?.severity; // the new one is last
   });
   assert.deepEqual(severities, ["warn", "warn", "error"]);
 });
