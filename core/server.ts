@@ -900,7 +900,8 @@ function redact(value: unknown): unknown {
             out[k] = v;
             continue;
         }
-        if (key.includes("secret") || key === "x-auernyx-secret" || key === "authorization") {
+        // unfinishedLine: a piece of an entry as plain text, so the names in it can't be checked.
+        if (key.includes("secret") || key === "unfinishedline" || key === "x-auernyx-secret" || key === "authorization") {
             out[k] = "[REDACTED]";
             continue;
         }

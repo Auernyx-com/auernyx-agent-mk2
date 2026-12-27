@@ -9,7 +9,7 @@
 - After a `breach`, the list of what the old key approved no longer says it is complete when the end of the ledger is gone.
 - Existing installs get the file at their next entry, without an alarm. Deleting or damaging it later is noticed.
 - A ledger that ends in half a line (a power cut while writing, or a cut file) no longer stays broken for good: the half line
-  is moved into the entry that records it. If only the entry being written was lost, nothing is locked.
+  is moved into the entry that records it (`GET /ledger` hides it, it could hold a secret). If only the entry being written was lost, nothing is locked.
 - Every entry is now on the disk before the command goes on, so a power cut is no false alarm. That takes about 13 ms per
   entry on a normal disk (was under 1 ms).
 - It finds accidents and careless edits. Whoever can write both files can still make them fit.

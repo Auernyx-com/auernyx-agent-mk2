@@ -310,7 +310,7 @@ test("/ledger hides secret and authorization fields at any depth, and nothing el
   try {
     const entry = {
       event: "test.entry",
-      data: { note: "keep me", apiSecret: "hide-1", list: [{ "X-Auernyx-Secret": "hide-2" }, { Authorization: "hide-3" }] },
+      data: { note: "keep me", apiSecret: "hide-1", unfinishedLine: '{"mySecret":"hide-4', list: [{ "X-Auernyx-Secret": "hide-2" }, { Authorization: "hide-3" }] },
     };
     fs.appendFileSync(path.join(repoRoot, "logs", "ledger.ndjson"), JSON.stringify(entry) + "\n");
     const r = await httpRequest(daemon.port, "GET", "/ledger");
@@ -320,6 +320,7 @@ test("/ledger hides secret and authorization fields at any depth, and nothing el
     assert.deepEqual(got.data, {
       note: "keep me",
       apiSecret: "[REDACTED]",
+      unfinishedLine: "[REDACTED]",
       list: [{ "X-Auernyx-Secret": "[REDACTED]" }, { Authorization: "[REDACTED]" }],
     });
   } finally {
