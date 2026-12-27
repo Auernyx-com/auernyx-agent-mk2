@@ -6,6 +6,7 @@ import { Approval, ApprovalRequiredError, approvalIdentity, isValidApproval, isV
 import { loadConfig } from "./config";
 import { readGovernanceLock } from "./governanceLock";
 import { asRefusal, RouterRefusalError } from "./governanceRefusal";
+import { lockedByMissingEntries } from "./ledgerTip";
 import { judgmentInForce } from "./provenance";
 import { isRiskToleranceFailClosed, readKintsugiPolicy } from "./kintsugi/memory";
 import type { PlanStep } from "./planner";
@@ -151,6 +152,9 @@ export function createRouter(policy: Policy, capabilities: Record<CapabilityName
                 throw new RouterRefusalError(`governance_locked: ${lock.reason ?? "(unset)"}`, "REFUSE_SYSTEM_LOCKED");
             }
         }
+        // Not in the lock file yet; the entry for this refusal turns the lock on.
+        const missingEntries = allowedWhileClosed.includes(capability) ? undefined : lockedByMissingEntries(ctx.repoRoot);
+        if (missingEntries) throw new RouterRefusalError(`governance_locked: ${missingEntries}`, "REFUSE_SYSTEM_LOCKED");
 
         // Kintsugi FAILED_CLOSED behaves like the governance lock (Justin's
         // decision, 2026-11-27): the same recovery/status capabilities run

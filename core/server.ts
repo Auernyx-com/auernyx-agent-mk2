@@ -52,6 +52,7 @@ import { checkProvenanceAudit, ensureGenesisRecord, verifyProvenance, activateJu
 import { configuredDaemonSecret, loadOrCreateDaemonSecret } from "./daemonSecret";
 import { checkRequestSource } from "./requestSource";
 import { readGovernanceLock } from "./governanceLock";
+import { lockedByMissingEntries } from "./ledgerTip";
 import { infractionLogProblem } from "./feneris";
 import { dispositionLogProblem, getTrulyOpenInfractions } from "./monday";
 import { getModuleHealthStatus, moduleRegistryProblem, type ModuleState } from "./moduleRegistry";
@@ -974,7 +975,9 @@ interface TreeHealth {
 
 async function computeTreeHealth(repoRoot: string, signing: SignedApprovals): Promise<TreeHealth> {
     const judgment = judgmentInForce(repoRoot);
-    const lock = readGovernanceLock(repoRoot);
+    const lockFile = readGovernanceLock(repoRoot);
+    const missingEntries = lockFile.locked ? undefined : lockedByMissingEntries(repoRoot); // the router refuses then too
+    const lock = missingEntries ? { locked: true, reason: missingEntries } : lockFile;
     const openInfractions = getTrulyOpenInfractions(repoRoot); // reviewed ones no longer count
     // A damaged log reads as empty. Both counts are then unknown (null), not 0.
     const logProblem = infractionLogProblem(repoRoot);

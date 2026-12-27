@@ -1,5 +1,17 @@
 # Changelog
 
+## 2026-12-26 — The first command after a cut ledger is refused too
+
+- **Lines cut off the end of the audit ledger stop the very next command.** Before, a running daemon still ran one command, and
+  only its ledger entry turned the governance lock on. With signed approvals on it was the same. The router now checks this itself.
+  `governance unlock` is the way out, as before, and the same five commands run as with the lock on.
+  - With writes turned off, nothing can turn the lock on, so all other commands are refused until the loss is accepted with
+    `governance unlock` (writes on). A missing ledger already worked that way.
+  - `/health` shows the trunk as out of tolerance and locked in this state too.
+  - Unchanged: half a line left by a crash or power cut doesn't lock.
+  - Still not caught before the command: a cut while `.auernyx/ledger-tip.json` can't be read, and a ledger put back together with
+    that file from the same older copy.
+
 ## 2026-12-26 — Three tools fixed: payload builder, SQUAD branch setting, intent records
 
 - **`tools/build_payload.ps1` runs again.** A stray backslash on its first line stopped the whole script. It also works now
