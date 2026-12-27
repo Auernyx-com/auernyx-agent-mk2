@@ -240,7 +240,7 @@ function nextValidStateForRefusal(code: string, reason: string, mayHaveRun: bool
     if (reason === "risk_tolerance_insufficient") return "High-risk commands need the Kintsugi risk tolerance at CONTROLLED. To propose that with the CLI: propose apply enable-riskTolerance-controlled --apply (it asks you to type APPLY).";
     if (reason.includes("approverIdentity not configured")) return "Set governance.approverIdentity in config/auernyx.config.json first. On a sealed repo that edit needs a re-seal.";
     if (reason.startsWith("SEALED_APPROVER_MISMATCH")) return "Type the approver identity exactly as named in the seal, not as in an edited config.";
-    if (reason.startsWith("AUDIT_INVARIANT_VIOLATION: Ledger integrity")) return "Put logs/ledger.ndjson back from a backup and try again. After that, run infraction review.";
+    if (reason.startsWith("AUDIT_INVARIANT_VIOLATION: Ledger integrity")) return "Put logs/ledger.ndjson back from a backup and try again. If that turns the governance lock on (newer entries are lost), run governance unlock. After that, run infraction review.";
     if (reason.startsWith("this command needs a signed approval")) return "VS Code can't sign yet: run and approve this one from the terminal, with the CLI.";
     if (reason.startsWith("signing_key_")) return "Resolve what the reason says. For the key itself, use the terminal: auernyx signing accept-key.";
     if (reason.startsWith("no_authority")) return "Type the approver identity exactly as set in config/auernyx.config.json (governance.approverIdentity).";

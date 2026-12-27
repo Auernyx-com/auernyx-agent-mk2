@@ -1,5 +1,19 @@
 # Changelog
 
+## 2026-12-26 — Lines cut off the end of the audit ledger are noticed
+
+- The hash of the newest entry of `logs/ledger.ndjson` is now kept in `.auernyx/ledger-tip.json`. If no entry has that hash,
+  lines were lost: the ledger check fails, and the next entry records it (`ledger.restarted`) and turns the governance lock
+  on. `governance unlock` is the way out. Before, only a process that was already running noticed.
+- **An older ledger put back from a backup counts as lost lines too,** because newer entries are gone: run `governance unlock`.
+- After a `breach`, the list of what the old key approved no longer says it is complete when the end of the ledger is gone.
+- Existing installs get the file at their next entry, without an alarm. Deleting or damaging it later is noticed.
+- A ledger that ends in half a line (a power cut while writing, or a cut file) no longer stays broken for good: the half line
+  is moved into the entry that records it. If only the entry being written was lost, nothing is locked.
+- Every entry is now on the disk before the command goes on, so a power cut is no false alarm. That takes about 13 ms per
+  entry on a normal disk (was under 1 ms).
+- It finds accidents and careless edits. Whoever can write both files can still make them fit.
+
 ## 2026-12-26 — /health no longer starts ssh-keygen on every request
 
 - While signed approvals are on, every `/health` and `/health/detail` request started ssh-keygen to check the newest

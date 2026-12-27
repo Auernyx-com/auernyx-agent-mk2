@@ -1,6 +1,7 @@
 import * as crypto from "crypto";
 import * as fs from "fs";
 import * as path from "path";
+import { ledgerEndProblem } from "./ledgerTip";
 import { auditLedgerLost } from "./sealState";
 
 export type LedgerIntegrityResult = {
@@ -119,5 +120,7 @@ export function verifyLedgerIntegrity(repoRoot: string, options?: { maxEntries?:
         prevHash = hash;
     }
 
-    return { ok: true, warnings, checkedEntries: checked, lastHash: prevHash, truncated };
+    const cutOff = ledgerEndProblem(repoRoot);
+    if (cutOff) warnings.push(cutOff);
+    return { ok: !cutOff, warnings, checkedEntries: checked, lastHash: prevHash, truncated };
 }

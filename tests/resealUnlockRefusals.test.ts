@@ -99,6 +99,9 @@ test("re-seal with a broken audit ledger is refused; it works once the ledger is
 
   repair();
   assert.equal(output(await run(root, "reseal provenance", input)).ok, true);
+  // The refusal's own entries are not in the ledger that was put back: lost, so locked.
+  assert.match(readGovernanceLock(root).reason!, /end of the audit ledger/);
+  assert.equal(output(await run(root, "governance unlock")).ok, true);
   await reviewAll(root);
 });
 

@@ -187,6 +187,16 @@ test("breach with a damaged audit ledger says the list may not be complete", lin
   assert.match(answer.warnings.join(), /may not be complete/);
 });
 
+test("breach with the end of the audit ledger cut off says the list may not be complete", linux, async () => {
+  const s = setUp();
+  await elevate(s, s.keys.key, "cut off");
+  const ledger = path.join(s.root, "logs", "ledger.ndjson");
+  const lines = fs.readFileSync(ledger, "utf8").split("\n");
+  fs.writeFileSync(ledger, lines.slice(0, lines.findIndex((l) => l.includes("approval.signed"))).join("\n") + "\n");
+  const list = out(await accept(s, newKey(s), "breach")).oldKeyApprovals;
+  assert.deepEqual([list.complete, list.approvals], [false, []]);
+});
+
 // Section 3: records that were edited or deleted.
 
 for (const [name, spoil, why] of [
