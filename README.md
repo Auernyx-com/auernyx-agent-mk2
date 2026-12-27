@@ -1,7 +1,5 @@
 # Auernyx Agent Mk2
 
-[![Branch Registry Update](https://github.com/Auernyx-com/auernyx-agent-mk2/actions/workflows/branch-registry-update.yml/badge.svg)](https://github.com/Auernyx-com/auernyx-agent-mk2/actions/workflows/branch-registry-update.yml)
-
 Governed AI orchestrator with policy-first execution, modular design, and receipt-backed operations.
 
 ## Two Independent Agents
@@ -175,7 +173,6 @@ This repository now includes a dependency-review scaffold for governed Dependabo
 
 - `capabilities/analyzeDependency.ts` — read-only dependency analysis capability scaffold
 - `.github/workflows/auernyx-dependency-review.yml` — checks every changed direct package of a Dependabot PR (`tools/dependency-review.mjs`), comments the results, and is red if one could not be checked
-- `.github/workflows/dependabot-auto-merge.yml` — constrained Dependabot auto-merge flow
 - `.github/PULL_REQUEST_TEMPLATE/dependabot.md` — dependency review checklist
 - `docs/auernyx-dependency-analysis.md` and `docs/dependency-review-integration.md` — architecture + integration references
 

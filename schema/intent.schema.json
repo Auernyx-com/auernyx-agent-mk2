@@ -23,7 +23,7 @@
   "properties": {
     "intentId": {
       "type": "string",
-      "pattern": "^[0-9]{13}-[a-f0-9]{12}$"
+      "pattern": "^[0-9]{13}-[a-f0-9]{8}$"
     },
     "createdAt": {
       "type": "string",

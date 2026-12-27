@@ -1,5 +1,5 @@
 {
-  "intentId": "<13digitms-12hex>",
+  "intentId": "<13digitms-8hex>",
   "createdAt": "<utc-iso8601>",
   "actorId": "<varsity-editor-id>",
   "system": "<target-system>",

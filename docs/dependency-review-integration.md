@@ -4,7 +4,6 @@
 
 - `.github/dependabot.yml` (weekly schedule, PR cap 3)
 - `.github/CODEOWNERS` (owner-gated governance surfaces)
-- `.github/workflows/dependabot-auto-merge.yml` (Dependabot auto-merge guardrails)
 - `.github/workflows/auernyx-dependency-review.yml` (checks each changed package, with `tools/dependency-review.mjs`)
 - `.github/PULL_REQUEST_TEMPLATE/dependabot.md` (review checklist)
 - `capabilities/analyzeDependency.ts` (analysis scaffold)
@@ -15,7 +14,6 @@
 2. `auernyx-dependency-review` workflow runs `analyzeDependency` for each changed direct package. It is red if one could not be checked.
 3. Workflow comments the results.
 4. Human reviewers apply checklist and governance evidence.
-5. Optional auto-merge applies only to low-risk patch-style Dependabot updates.
 
 ## Next implementation steps
 

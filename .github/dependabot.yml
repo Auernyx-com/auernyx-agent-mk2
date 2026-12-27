@@ -12,6 +12,10 @@ updates:
       # Bump this together with the node-version in .github/workflows/.
       - dependency-name: "@types/node"
         update-types: ["version-update:semver-major"]
+      # @types/vscode stays at the oldest VS Code we support ("engines" in
+      # package.json), so the compiler catches a newer API. Bump both together.
+      - dependency-name: "@types/vscode"
+        update-types: ["version-update:semver-major", "version-update:semver-minor"]
     labels:
       - "dependencies"
       - "dependabot"
