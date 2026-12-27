@@ -1,5 +1,15 @@
 # Changelog
 
+## 2026-12-26 — `/health` does less work when the key signature is bad
+
+Only matters while signed approvals are on.
+
+- **`/health` checks a bad signature on the newest key record once a minute, not on every request.** Before, each request
+  started ssh-keygen, and if that hung, the whole daemon stood still for up to 10 seconds each time. Now that is at most once
+  a minute. After a bad answer, a command still checks again every time, so it sees at once that a broken ssh-keygen works again;
+  `/health` can be up to a minute behind if no command ran.
+- **`/health/detail` checks the secret first.** Before, it did all its work and then answered 401.
+
 ## 2026-12-26 — The first command after a cut ledger is refused too
 
 - **Lines cut off the end of the audit ledger stop the very next command.** Before, a running daemon still ran one command, and

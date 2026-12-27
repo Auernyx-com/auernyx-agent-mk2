@@ -258,6 +258,40 @@ for (const [status, problem] of [[255, /is wrong/], [127, /could not be checked/
   });
 }
 
+test("/health asks a failing ssh-keygen once a minute, a command every time, and nobody without the secret", linux, async (t) => {
+  const s = setUp();
+  const daemon = await startTestDaemon(s.root, { writeEnabled: true, signing: asDaemon(s.keys) });
+  const health = async () => (await httpRequest(daemon.port, "GET", "/health")).status;
+  try {
+    assert.equal(limit(setUp()), undefined); // another repo's answer pushes out the good one that was remembered
+    let checks = countChecks(t, 255);
+    assert.equal((await httpRequest(daemon.port, "GET", "/health/detail", { noSecret: true })).status, 401);
+    assert.equal(checks(), 0, "no secret, no work");
+    for (let i = 0; i < 5; i++) {
+      assert.equal(await health(), 503);
+      assert.match(((await httpRequest(daemon.port, "GET", "/health/detail")).json as any).tree.trunk.signing_key.message, /is wrong/);
+    }
+    assert.equal(checks(), 1);
+    assert.equal(limit(s)?.locked, true);
+    assert.equal(checks(), 2, "a command asks again");
+
+    const real = performance.now.bind(performance);
+    const clock = t.mock.method(performance, "now", () => real() + 61_000);
+    assert.equal(await health(), 503);
+    assert.equal(checks(), 3, "a minute later /health asks again");
+    clock.mock.restore();
+
+    // It works again: the command sees it at once, and /health from then on.
+    t.mock.restoreAll();
+    checks = countChecks(t);
+    assert.equal(limit(s), undefined);
+    assert.equal(await health(), 200);
+    assert.equal(checks(), 1);
+  } finally {
+    daemon.close();
+  }
+});
+
 test("a remembered good answer ends when ssh-keygen is replaced or gone", linux, (t) => {
   const s = setUp();
   assert.equal(limit(s), undefined);

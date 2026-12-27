@@ -129,7 +129,7 @@ function ledgerEntries(repoRoot: string, event: string): Array<{ ts: string; dat
     });
 }
 
-export function readKeyRecords(repoRoot: string): KeyRecords {
+export function readKeyRecords(repoRoot: string, forHealth = false): KeyRecords {
     const files = readFiles(repoRoot);
     const twins = readTwins(repoRoot);
     const recorded = files.flatMap(({ seq, record: r }) => (r ? [{ seq, hash: r.record_hash, key: r.key_change.key, validAfter: r.key_change.validAfter }] : []));
@@ -140,24 +140,27 @@ export function readKeyRecords(repoRoot: string): KeyRecords {
     const all = new Map(sources.flatMap((s) => [...s]));
     const inOrder = (entries: Array<[string, Known]>) => entries.map(([, k]) => k).sort((a, b) => a.seq - b.seq);
     const accepted = inOrder([...all].filter(([id]) => sources.filter((s) => s.has(id)).length >= Math.min(2, sources.length)));
-    return { known: inOrder([...all]), accepted, newest: accepted[accepted.length - 1], problem: findProblem(files, twins.flat()) };
+    return { known: inOrder([...all]), accepted, newest: accepted[accepted.length - 1], problem: findProblem(files, twins.flat(), forHealth) };
 }
 
 // /health comes through here on every request and needs no login, so the last good answer is
 // remembered instead of starting ssh-keygen each time. The same key, text and signature always
-// give the same answer: no date is part of this check. Only "good" is remembered, only in memory,
-// and only while ssh-keygen is the same file: once it is gone or replaced, it is asked again.
-let lastGood: string | undefined;
-function checkRecordSignature({ key, signed_text, signature }: KeyRecord): ReturnType<typeof verifySignature> {
+// give the same answer: no date is part of this check. It is remembered only in memory, and only
+// while ssh-keygen is the same file: once it is gone or replaced, it is asked again.
+// Any other answer counts for /health only, and for a minute: a command always asks again, so
+// it sees at once that a broken ssh-keygen works again.
+const BAD_ANSWER_MS = 60_000;
+let last: { checked: string; verdict: ReturnType<typeof verifySignature>; at: number } | undefined;
+function checkRecordSignature({ key, signed_text, signature }: KeyRecord, forHealth: boolean): ReturnType<typeof verifySignature> {
     const program = fs.statSync(SSH_KEYGEN, { throwIfNoEntry: false });
     const checked = sha256Hex(JSON.stringify([key, signed_text, signature, program && [program.ino, program.size, program.mode, program.mtimeMs, program.ctimeMs]]));
-    if (checked === lastGood) return "good";
+    if (last?.checked === checked && (last.verdict === "good" || (forHealth && performance.now() - last.at < BAD_ANSWER_MS))) return last.verdict;
     const verdict = verifySignature(key, signed_text, signature);
-    if (verdict === "good") lastGood = checked;
+    last = { checked, verdict, at: performance.now() }; // not the PC's clock: that can be set back
     return verdict;
 }
 
-function findProblem(files: ReturnType<typeof readFiles>, twins: Known[]): string | undefined {
+function findProblem(files: ReturnType<typeof readFiles>, twins: Known[], forHealth: boolean): string | undefined {
     if (!files.length) return twins.length ? "the key records are missing" : undefined;
     // What came before a restart is history, and accepted as lost.
     const start = Math.max(0, files.map((f) => Boolean(f.record?.restart)).lastIndexOf(true));
@@ -183,7 +186,7 @@ function findProblem(files: ReturnType<typeof readFiles>, twins: Known[]): strin
 
     const newest = previous!;
     if (!newest.signed_text.includes(`\n${keyChangeLine(newest.key_change)}\n`)) return `key record ${newest.seq} does not match the text that was signed`;
-    const verdict = checkRecordSignature(newest);
+    const verdict = checkRecordSignature(newest, forHealth);
     if (verdict === "unchecked") return `the signature on key record ${newest.seq} could not be checked`;
     return verdict === "wrong" ? `the signature on key record ${newest.seq} is wrong` : undefined;
 }

@@ -95,12 +95,12 @@ export class SignedApprovals {
 
     // The key file and this install's own records together: "on" only with the key that
     // was accepted here. Once signing has started, a missing key file never means "off".
-    status(repoRoot: string): KeyFile {
+    status(repoRoot: string, forHealth = false): KeyFile {
         const keyFile = this.keyFile();
         if (keyFile.state === "broken" || process.platform !== "linux") return keyFile;
         const broken = (problem: string): KeyFile => ({ state: "broken", problem });
         try {
-            const { newest, problem } = readKeyRecords(repoRoot);
+            const { newest, problem } = readKeyRecords(repoRoot, forHealth);
             if (keyFile.state === "off") {
                 return newest || problem ? broken(`${this.approversFile} is missing, but signed approvals have started here. Put it back`) : keyFile;
             }
@@ -119,8 +119,9 @@ export class SignedApprovals {
     // What stands in the way of writing, or soon will. A key that is too old, and anything
     // about the key, its dates, its records or the clock that is off: nothing here guesses
     // which part is right, every write is refused until it is resolved.
-    keyLimit(repoRoot: string): KeyLimit | undefined {
-        const key = this.status(repoRoot);
+    // forHealth: a bad signature found less than a minute ago is not checked again.
+    keyLimit(repoRoot: string, forHealth = false): KeyLimit | undefined {
+        const key = this.status(repoRoot, forHealth);
         if (key.state === "off") return undefined;
         const problem = key.state === "broken" ? key.problem : clockProblem(repoRoot, this.now());
         if (problem) return { locked: true, message: `signing_key_problem: ${problem}. Until this is resolved, commands that change something are refused` };

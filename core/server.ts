@@ -988,7 +988,7 @@ async function computeTreeHealth(repoRoot: string, signing: SignedApprovals): Pr
     // FAILED_CLOSED refuses the same commands as the lock, and a signing key that
     // is too old or has a problem refuses every write, so the trunk shows all three.
     const { policy, problem: policyProblem } = readKintsugiPolicy(repoRoot);
-    const keyLimit = signing.keyLimit(repoRoot);
+    const keyLimit = signing.keyLimit(repoRoot, true);
     const closed = lock.locked || isRiskToleranceFailClosed(policy.riskTolerance) || keyLimit?.locked;
     const registryProblem = moduleRegistryProblem(repoRoot);
 
@@ -1256,6 +1256,7 @@ function startLockedDaemon(repoRoot: string, instance: { release: () => void }, 
         }
 
         if (req.method === "GET" && (req.url === "/health" || req.url === "/health/detail")) {
+            if (req.url === "/health/detail" && !requireSecret(req, res, secret)) return;
             const health = await computeTreeHealth(repoRoot, core.signing);
             const ok = health.root === "WITHIN_TOLERANCE"
                     && health.trunk === "WITHIN_TOLERANCE"
@@ -1263,7 +1264,6 @@ function startLockedDaemon(repoRoot: string, instance: { release: () => void }, 
                     && health.leaf === "WITHIN_TOLERANCE";
 
             if (req.url === "/health/detail") {
-                if (!requireSecret(req, res, secret)) return;
                 return writeJson(res, ok ? 200 : 503, {
                     ok,
                     tree: {
