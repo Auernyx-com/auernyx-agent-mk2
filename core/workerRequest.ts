@@ -1,4 +1,4 @@
-// The Kennr and Skadi capabilities call their Cloudflare Workers through here.
+// The Kennr capabilities call their Cloudflare Worker through here.
 // Shorter than the 120 s a client waits for the daemon, so the client still gets
 // the reason below.
 const WORKER_TIMEOUT_MS = 110_000;

@@ -7,10 +7,12 @@
 import * as fs from "fs";
 import * as path from "path";
 import { sha256Hex, stableStringify } from "./crypto";
-import { isJudgmentActive, judgmentPath, genesisPath, priorSealEvidence, genesisAbsenceApproved } from "./provenance";
+import { activeJudgment, judgmentPath, genesisPath, priorSealEvidence, genesisAbsenceApproved } from "./provenance";
 import { readGovernanceLock } from "./governanceLock";
 import { readKintsugiPolicy } from "./kintsugi/memory";
 import type { CapabilityName } from "./policy";
+// monday.ts imports this file too. That works because both only use each other inside functions.
+import { getTrulyOpenInfractions } from "./monday";
 
 // ─── Score types ────────────────────────────────────────────────────────────
 
@@ -69,8 +71,10 @@ export type FenerisInfraction = {
 export type FenerisScanReport = {
     scanned_at: string;
     session_id: string;
-    infractions_raised: number;
-    infractions: FenerisInfraction[];
+    infractions_raised: number; // new ones only
+    already_open: number;
+    log_problem?: string; // the infraction log is damaged, so nothing was saved
+    infractions: FenerisInfraction[]; // every problem seen: new and already open
     summary: string;
     constraints_honored: string[];
 };
@@ -228,7 +232,9 @@ function checkAllowlistIntegrity(repoRoot: string, ts: string): FenerisInfractio
 }
 
 function checkJudgmentActive(repoRoot: string, ts: string): FenerisInfraction | null {
-    if (!isJudgmentActive(repoRoot)) return null;
+    const judgment = activeJudgment(repoRoot);
+    if (!judgment) return null;
+    const { code, reason, details } = judgment.failure;
 
     let judgmentContent: unknown = null;
     try {
@@ -255,7 +261,7 @@ function checkJudgmentActive(repoRoot: string, ts: string): FenerisInfraction | 
             origin_point: `check:obsidian-judgment|component:provenance|path:.auernyx/provenance/judgment.json`,
             rationale: "Obsidian's Judgment is active. Provenance verification failed — governance files may have been tampered with. All non-read-only operations are blocked by Obsidian. Feneris records independently as its own infraction for dual-witness purposes."
         },
-        notes: "Provenance failure triggered Obsidian's Judgment. HIL must investigate the cause before clearing."
+        notes: `Provenance failure triggered Obsidian's Judgment (${code}: ${reason}). HIL must investigate the cause before clearing.${details ? ` Details: ${stableStringify(details)}` : ""}`
     };
 }
 
@@ -305,11 +311,14 @@ function checkGovernanceLock(repoRoot: string, ts: string): FenerisInfraction | 
     };
 }
 
-function checkReceiptChain(repoRoot: string, ts: string): FenerisInfraction | null {
+// Returns the open infractions whose receipts are still broken, plus a new one for
+// receipts no infraction has named yet. A reviewed one stays quiet: a broken receipt
+// can't be repaired, so it would come back forever.
+function checkReceiptChain(repoRoot: string, ts: string, open: FenerisInfraction[]): FenerisInfraction[] {
     const receiptsDir = path.join(repoRoot, ".auernyx", "receipts");
 
     if (!fs.existsSync(receiptsDir)) {
-        return {
+        return [{
             schema: "aesir.governance.infraction.v1",
             infraction_id: makeId("receipt-store-missing", ts),
             scope: "trunk",
@@ -325,7 +334,7 @@ function checkReceiptChain(repoRoot: string, ts: string): FenerisInfraction | nu
                 rationale: "Receipt directory does not exist. Likely a fresh system that has not yet executed any operations. Low severity but noted — the audit trail has not yet been established."
             },
             notes: "System appears new. No operations have produced receipts yet."
-        };
+        }];
     }
 
     const scanStartMs = Date.parse(ts);
@@ -343,23 +352,23 @@ function checkReceiptChain(repoRoot: string, ts: string): FenerisInfraction | nu
             })
             .sort();
     } catch {
-        return null;
+        return [];
     }
 
-    if (runDirs.length === 0) return null;
+    if (runDirs.length === 0) return [];
 
     // Every receipt is checked, so one already raised must not come back each scan.
-    const reported = new Set(
-        readOpenInfractions(repoRoot)
-            .filter((i) => i.rule_id === "FENERIS.RECEIPT.INCOMPLETE")
-            .flatMap((i) => String(i.notes ?? "").replace("Incomplete receipts: ", "").split(", "))
-    );
+    const isReceiptOne = (i: FenerisInfraction) => i.rule_id === "FENERIS.RECEIPT.INCOMPLETE";
+    const receiptsIn = (i: FenerisInfraction) => String(i.notes ?? "").replace("Incomplete receipts: ", "").split(", ");
+    const reported = new Set(readOpenInfractions(repoRoot).filter(isReceiptOne).flatMap(receiptsIn));
     const incomplete = runDirs.filter((d) => {
         const finalPath = path.join(d, "final.json");
         return !fs.existsSync(finalPath);
     });
     const unreported = incomplete.filter((d) => !reported.has(path.basename(d)));
-    if (unreported.length === 0) return null;
+    const incompleteIds = new Set(incomplete.map((d) => path.basename(d)));
+    const stillOpen = open.filter((i) => isReceiptOne(i) && receiptsIn(i).some((id) => incompleteIds.has(id)));
+    if (unreported.length === 0) return stillOpen;
 
     const observed = {
         checked_runs: runDirs.length,
@@ -372,7 +381,7 @@ function checkReceiptChain(repoRoot: string, ts: string): FenerisInfraction | nu
         ? { scope: 5, severity: 7, sensitivity: 5, blast_radius: 5 }
         : { scope: 3, severity: 5, sensitivity: 4, blast_radius: 3 };
 
-    return {
+    return [...stillOpen, {
         schema: "aesir.governance.infraction.v1",
         infraction_id: makeId("receipt-incomplete", ts),
         scope: "trunk",
@@ -388,7 +397,7 @@ function checkReceiptChain(repoRoot: string, ts: string): FenerisInfraction | nu
             rationale: `${incomplete.length} of ${runDirs.length} run receipts are missing final.json, ${unreported.length} not reported before. A complete receipt is mandatory — every run must finalize. Missing finals indicate interrupted runs, crashes, or deliberate suppression of the audit trail.`
         },
         notes: `Incomplete receipts: ${observed.incomplete_ids.join(", ")}`
-    };
+    }];
 }
 
 // unapproved: the caller found, from the approval records, that the policy was never approved.
@@ -465,35 +474,60 @@ function checkGenesisRecord(repoRoot: string, ts: string): FenerisInfraction | n
 
 // ─── Sentinel scan ───────────────────────────────────────────────────────────
 
+// The same problem in the same state. The notes say what exactly is wrong, so a
+// problem that changed (another lock reason, another cause) counts as a new one.
+function sameProblem(a: FenerisInfraction, b: FenerisInfraction): boolean {
+    return a.rule_id === b.rule_id && a.notes === b.notes
+        && a.feneris_assessment?.origin_point === b.feneris_assessment?.origin_point;
+}
+
+// While an infraction is open, the same problem adds no second one. Once reviewed, it
+// is raised again if the problem is still there or comes back.
 export function runSentinelScan(repoRoot: string, sessionId: string, options?: { writeEnabled?: boolean }): FenerisScanReport {
     const ts = new Date().toISOString();
+
+    const logProblem = infractionLogProblem(repoRoot);
+    const open = getTrulyOpenInfractions(repoRoot);
 
     const checks = [
         checkAllowlistIntegrity(repoRoot, ts),
         checkJudgmentActive(repoRoot, ts),
         checkGovernanceLock(repoRoot, ts),
-        checkReceiptChain(repoRoot, ts),
+        ...checkReceiptChain(repoRoot, ts, open),
         checkKintsugiPolicy(repoRoot, ts),
         checkGenesisRecord(repoRoot, ts),
     ];
 
-    const infractions = checks.filter((c): c is FenerisInfraction => c !== null);
+    const infractions = checks
+        .filter((c): c is FenerisInfraction => c !== null)
+        .map((found) => open.find((i) => sameProblem(i, found)) ?? found);
+    const isNew = infractions.filter((i) => !open.includes(i));
 
-    for (const infraction of infractions) {
-        appendInfraction(repoRoot, infraction, options);
+    // A damaged log reads as empty, so nobody can tell what is new, and a new line
+    // could end up glued to a broken one.
+    if (!logProblem) {
+        for (const infraction of isNew) appendInfraction(repoRoot, infraction, options);
     }
 
     const criticalCount = infractions.filter((i) => i.severity === "critical").length;
     const errorCount = infractions.filter((i) => i.severity === "error").length;
 
-    const summary = infractions.length === 0
-        ? "Sentinel scan complete. No infractions detected. System within tolerance."
-        : `Sentinel scan complete. ${infractions.length} infraction(s) raised: ${criticalCount} critical, ${errorCount} error. All status OPEN — HIL disposition required.`;
+    const raised = logProblem ? 0 : isNew.length;
+    const alreadyOpen = infractions.length - isNew.length;
+    const found = `Sentinel scan complete. ${infractions.length} problem(s) found (${criticalCount} critical, ${errorCount} error)`;
+
+    const summary = logProblem
+        ? `${found}. Nothing was saved: ${logProblem}`
+        : infractions.length === 0
+            ? "Sentinel scan complete. No infractions detected. System within tolerance."
+            : `${found}: ${raised} new, ${alreadyOpen} already open. All status OPEN — HIL disposition required.`;
 
     return {
         scanned_at: ts,
         session_id: sessionId,
-        infractions_raised: infractions.length,
+        infractions_raised: raised,
+        already_open: alreadyOpen,
+        ...(logProblem ? { log_problem: logProblem } : {}),
         infractions,
         summary,
         constraints_honored: [

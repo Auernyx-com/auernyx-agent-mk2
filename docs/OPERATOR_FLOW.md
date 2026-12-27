@@ -89,7 +89,7 @@ Most common intents:
 | `signing_key_problem` | Something about the key for signed approvals is off: the key file is missing, wrong or not accepted here, a date doesn't match, the key records are damaged, or the PC's clock is behind the audit ledger. Every write waits until it is resolved | Read the reason. For the key: `signing accept-key` shows what would be accepted, then the same with `--apply` (and `--why` for a change). For the clock: set it right |
 | `kintsugi_failed_closed` | Risk tolerance is `FAILED_CLOSED`, or the policy file is damaged, missing or was edited by hand | Run `memory` to see which, then `governance unlock` with typed APPLY |
 | `needs_details` | VS Code can't pass on the details this command takes; nothing ran | `rollback`, `propose`, `skjoldr`: use the CLI. Others: send `input` through the daemon API |
-| `not_connected` | VS Code: `docker` has no module yet, and `skadi` doesn't send the token its worker requires; nothing ran | None: Auernyx has to be changed first |
+| `not_connected` (VS Code), `BRANCH_NOT_CONNECTED` (CLI, daemon) | `docker` has no module yet, and `skadi` has no token for its worker; nothing ran | None: Auernyx has to be changed first |
 | `COMMAND_FAILED` | The command hit an error; it is not a refusal | Read the reason, fix the cause, then retry. If a write had started, check the receipt first |
 | `reported_failure` | VS Code: a step ran but reported a failure | Read the reason shown, then check the receipt |
 | `daemon_other_repo` | The daemon was started for another repo; nothing ran | Stop it or start one for this repo. CLI: `--local` runs the command without the daemon |

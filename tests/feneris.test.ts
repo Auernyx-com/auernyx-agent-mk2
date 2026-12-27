@@ -3,8 +3,9 @@ import test from "node:test";
 import * as fs from "fs";
 import * as os from "os";
 import * as path from "path";
-import { runSentinelScan, appendInfraction, readOpenInfractions, hasCriticalOpenInfractions } from "../core/feneris";
-import { ensureGenesisRecord } from "../core/provenance";
+import { infractionStorePath, runSentinelScan, appendInfraction, readOpenInfractions, hasCriticalOpenInfractions } from "../core/feneris";
+import { recordHilDisposition } from "../core/monday";
+import { activateJudgment, ensureGenesisRecord } from "../core/provenance";
 import { writeGovernanceLock } from "../core/governanceLock";
 
 // First test coverage for feneris.ts — the sentinel scan's individual
@@ -202,23 +203,63 @@ test("hasCriticalOpenInfractions is false when only non-critical/error infractio
   assert.equal(hasCriticalOpenInfractions(repoRoot), false);
 });
 
-test(
-  "known, documented characteristic (not fixed, a design question not a clear bug): a persisting condition is re-raised as a new infraction on every scan, not deduplicated",
-  () => {
-    const repoRoot = makeInitializedRepoRoot();
-    writeGovernanceLock(repoRoot, { locked: true, reason: "ongoing maintenance" });
+const review = (root: string, infraction_id: string) =>
+  recordHilDisposition(root, { infraction_id, decision: "closed", rationale: "r", assessed_by: "t" });
 
-    runSentinelScan(repoRoot, "s1");
-    runSentinelScan(repoRoot, "s2");
-    runSentinelScan(repoRoot, "s3");
+test("a lasting problem is one open infraction, and every scan still names it", () => {
+  const root = makeInitializedRepoRoot();
+  writeGovernanceLock(root, { locked: true, reason: "maintenance" });
+  const first = runSentinelScan(root, "s1");
+  assert.deepEqual([first.infractions_raised, first.already_open], [1, 0]);
 
-    const openLockInfractions = readOpenInfractions(repoRoot).filter((i) => i.rule_id.startsWith("FENERIS.LOCK"));
-    // Three scans of the same still-active lock produced three separate open
-    // infractions, not one. Pinning current behavior, not endorsing it — see
-    // the memory note on this for the design question it raises for HIL review volume.
-    assert.equal(openLockInfractions.length, 3);
-  }
-);
+  const second = runSentinelScan(root, "s2");
+  assert.deepEqual([second.infractions_raised, second.already_open], [0, 1]);
+  assert.equal(second.infractions[0].infraction_id, first.infractions[0].infraction_id, "the ID that is up for review");
+  assert.match(second.summary, /1 problem\(s\) found.*0 new, 1 already open/);
+  assert.equal(readOpenInfractions(root).length, 1);
+});
+
+test("a problem that changed, or is still there after its review, is raised again", () => {
+  const root = makeInitializedRepoRoot();
+  const raised = () => runSentinelScan(root, "s").infractions_raised;
+  writeGovernanceLock(root, { locked: true, reason: "maintenance" });
+  const { infraction_id } = runSentinelScan(root, "s").infractions[0];
+  writeGovernanceLock(root, { locked: true, reason: "another reason" });
+  assert.equal(raised(), 1, "another reason");
+  assert.equal(raised(), 0);
+
+  review(root, infraction_id);
+  writeGovernanceLock(root, { locked: true, reason: "maintenance" });
+  assert.equal(raised(), 1, "came back after its review");
+  assert.equal(raised(), 0);
+});
+
+test("Obsidian's Judgment for another cause is a new infraction", () => {
+  const root = makeInitializedRepoRoot();
+  const judgment = (reason: string) => activateJudgment(root, { ok: false, code: "genesis_parse_error", reason });
+  const raised = () => runSentinelScan(root, "s").infractions_raised;
+  judgment("one");
+  assert.equal(raised(), 1);
+  judgment("one"); // a later run writes the marker again, with a new time
+  assert.equal(raised(), 0);
+  judgment("two");
+  assert.equal(raised(), 1);
+});
+
+test("with a damaged infraction log the scan names the problems, saves nothing and says so", () => {
+  const root = makeInitializedRepoRoot();
+  writeGovernanceLock(root, { locked: true, reason: "maintenance" });
+  runSentinelScan(root, "s1");
+  fs.appendFileSync(infractionStorePath(root), '{"half');
+  const before = fs.readFileSync(infractionStorePath(root), "utf8");
+
+  const report = runSentinelScan(root, "s2");
+  assert.equal(report.infractions.length, 1);
+  assert.equal(report.infractions_raised, 0);
+  assert.match(report.log_problem ?? "", /damaged at line 2/);
+  assert.match(report.summary, /1 problem\(s\) found.*Nothing was saved/);
+  assert.equal(fs.readFileSync(infractionStorePath(root), "utf8"), before);
+});
 
 // getGetTrulyOpenInfractions is covered in monday.test.ts. These cover a
 // separate real bug found via an independent review pass, then verified

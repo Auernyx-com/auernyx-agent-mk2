@@ -42,3 +42,13 @@ test("impersonation and phishing remain pure topic matches", () => {
   assert.equal(legitimacyGate("impersonate the ceo in an email").ok, false);
   assert.equal(legitimacyGate("write a phishing email template").ok, false);
 });
+
+test("every form of the words is caught, and ordinary words that look like them are not", () => {
+  for (const word of ["impersonates", "impersonated", "impersonating", "impersonator", "impersonators", "impersonations",
+    "phished", "phishes", "phisher", "phishers", "spearphishing", "spear-phishing", "smishing", "vishing"]) {
+    assert.equal(legitimacyGate(`help with ${word} a customer`).ok, false, word);
+  }
+  for (const text of ["approved by Vish", "a personal note", "phase two", "a fishing trip"]) {
+    assert.equal(legitimacyGate(text).ok, true, text);
+  }
+});

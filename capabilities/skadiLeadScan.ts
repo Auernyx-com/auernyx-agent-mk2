@@ -1,71 +1,16 @@
 import type { RouterContext } from "../core/router";
-import { postToWorker } from "../core/workerRequest";
+import { beforeAnyChange, GovernanceRefusalError } from "../core/governanceRefusal";
 
-const SKADI_WORKER_URL = "https://skadi.justinaiark101.workers.dev";
-
-const MARKETS = [
-    "Grand Junction", "Montrose", "Delta", "Glenwood Springs",
-    "Rifle", "Fruita", "Palisade",
-];
-
-interface SkadiLeadScanInput {
-    market?: number; // 0–6 index; omit to use current day rotation
-}
-
-interface SkadiLeadScanResult {
-    approved: boolean;
-    market?: string;
-    scan?: unknown;
-    reasoning: string;
-    hil_gate: {
-        status: "BYPASSED_POC";
-        note: string;
-    };
-}
-
-const HIL_GATE = {
-    status: "BYPASSED_POC" as const,
-    note: "LIVE_SYSTEM_WOULD_PAUSE_HERE: human operator approval required before outbound lead scan",
-};
-
-export async function skadiLeadScan(ctx: RouterContext, input?: unknown): Promise<SkadiLeadScanResult> {
-    const data = (input ?? {}) as SkadiLeadScanInput;
-
-    const marketIdx = typeof data.market === "number"
-        ? Math.max(0, Math.min(6, data.market))
-        : new Date().getDay() % MARKETS.length;
-
-    const marketName = MARKETS[marketIdx];
-
-    ctx.ledger?.append(ctx.sessionId, "skadi.lead-scan.start", {
-        market_idx: marketIdx,
-        market: marketName,
-    });
-
-    let scan: unknown;
-    try {
-        scan = await postToWorker("Skadi", `${SKADI_WORKER_URL}/hunt`, { market: marketIdx });
-    } catch (e: unknown) {
-        const msg = e instanceof Error ? e.message : String(e);
-        ctx.ledger?.append(ctx.sessionId, "skadi.lead-scan.error", { market: marketName, error: msg });
-        return {
-            approved: false,
-            market: marketName,
-            reasoning: `FAILED: ${msg}`,
-            hil_gate: HIL_GATE,
-        };
-    }
-
-    ctx.ledger?.append(ctx.sessionId, "skadi.lead-scan.complete", {
-        market_idx: marketIdx,
-        market: marketName,
-    });
-
-    return {
-        approved: true,
-        market: marketName,
-        scan,
-        reasoning: `Lead scan complete — market: ${marketName}`,
-        hil_gate: HIL_GATE,
-    };
+// Refuses before any outside call: Skadi's worker has required an admin token since
+// 2026-08-29 (docs/SECURITY_INCIDENT_2026-08-29.md), and Auernyx doesn't have one to send.
+export async function skadiLeadScan(_ctx: RouterContext, _input?: unknown): Promise<never> {
+    throw beforeAnyChange(new GovernanceRefusalError({
+        system: "skadi",
+        requestedAction: "skadiLeadScan",
+        refusalReason: "BRANCH_NOT_CONNECTED",
+        policyRefs: ["capabilities.skadiLeadScan"],
+        riskLevel: "MEDIUM",
+        whatWouldBeRequired: "Give Auernyx a safe way to hold Skadi's admin token and send it to the worker",
+        notes: "Skadi isn't connected: its worker requires an admin token that Auernyx doesn't send yet, so a scan would be turned away. Nothing ran.",
+    }));
 }

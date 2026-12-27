@@ -9,7 +9,6 @@ import { analyzeDependency } from "../capabilities/analyzeDependency";
 import { kennrDesignDiff } from "../capabilities/kennrDesignDiff";
 import { kennrDesignDnaSynthesize } from "../capabilities/kennrDesignDnaSynthesize";
 import { kennrDesignExtract } from "../capabilities/kennrDesignExtract";
-import { skadiLeadScan } from "../capabilities/skadiLeadScan";
 import { evidenceFromFileHash, sha256FileHex } from "../core/evidence";
 import { getKintsugiPolicy } from "../core/kintsugi/memory";
 import { getDaemonAddress } from "../core/daemonClient";
@@ -385,15 +384,14 @@ test("a worker that stops halfway through its answer is given up on", async () =
   }
 });
 
-test("every Kennr and Skadi call has a time limit", async () => {
-  const mock = mockFetchSequence(Array.from({ length: 4 }, () => ({ ok: true, status: 200, body: {} })));
+test("every Kennr call has a time limit", async () => {
+  const mock = mockFetchSequence(Array.from({ length: 3 }, () => ({ ok: true, status: 200, body: {} })));
   const ctx = { repoRoot: "/fake", sessionId: "s" } as any;
   try {
     await kennrDesignExtract(ctx, { url: "https://example.com" });
     await kennrDesignDnaSynthesize(ctx, { extraction_ids: ["a", "b"] });
     await kennrDesignDiff(ctx, { dna_a_id: "a", dna_b_id: "b" });
-    await skadiLeadScan(ctx, { market: 0 });
-    assert.equal(mock.calls.length, 4);
+    assert.equal(mock.calls.length, 3);
     for (const call of mock.calls) assert.ok(call.init?.signal instanceof AbortSignal, call.url);
   } finally {
     mock.restore();

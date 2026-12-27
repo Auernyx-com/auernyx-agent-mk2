@@ -35,17 +35,15 @@ function parseInput(input: unknown): SkjoldrAdviseInboundRuleSetsInput {
     return result;
 }
 
-function analyzeFirewallStatus(statusData: unknown): RulesetAdvice[] {
+// Fixed tips, the same for everyone. Nothing here looks at the actual rules.
+function generalAdvice(): RulesetAdvice[] {
     const advice: RulesetAdvice[] = [];
-    
-    // Analyze the firewall status and provide recommendations
-    // This is a scaffold - real implementation would parse actual firewall data
     
     advice.push({
         category: "security",
         severity: "info",
-        title: "Baseline Inbound Rule Analysis",
-        detail: "Analyzed current inbound firewall rule configuration",
+        title: "Unused Inbound Rules",
+        detail: "Inbound rules for ports and services that are no longer used leave needless openings",
         recommendation: "Review inbound rules for unused ports and services. Consider implementing least-privilege access patterns."
     });
     
@@ -82,7 +80,7 @@ export async function skjoldrFirewallAdviseInboundRuleSets(
         throw skjoldrUnavailable(status);
     }
     if (!status.json) {
-        throw asRefusal(new Error("Refusing to analyze firewall rules without JSON mode."));
+        throw asRefusal(new Error("Refusing to read the firewall status without JSON mode."));
     }
     
     const common = ["--json", "--timeout", String(status.timeoutMs)];
@@ -98,10 +96,8 @@ export async function skjoldrFirewallAdviseInboundRuleSets(
         throw new Error("Skjoldr status check returned ok=false");
     }
     
-    // Analyze the status and generate advice
-    const advice = analyzeFirewallStatus(currentStatus.data);
+    const advice = generalAdvice();
     
-    // Log the analysis to ledger
     if (ctx.ledger) {
         ctx.ledger.append(ctx.sessionId, "skjoldr.advise.inbound.invoked", {
             profile: parsed.currentProfile ?? "(default)",
@@ -111,10 +107,7 @@ export async function skjoldrFirewallAdviseInboundRuleSets(
         });
     }
     
-    const criticalCount = advice.filter(a => a.severity === "critical").length;
-    const warningCount = advice.filter(a => a.severity === "warning").length;
-    
-    const summary = `Analyzed inbound firewall rules: ${advice.length} recommendations (${criticalCount} critical, ${warningCount} warnings)`;
+    const summary = `General advice on inbound firewall rules: ${advice.length} tips. Your own rules were not checked.`;
     
     return {
         ok: true,
@@ -122,8 +115,8 @@ export async function skjoldrFirewallAdviseInboundRuleSets(
         advice,
         summary,
         notes: [
-            "This capability provides advisory analysis of inbound firewall rules.",
-            "Recommendations are generated based on security best practices and governance patterns.",
+            "This is general advice, the same for every firewall. Your own rules were not checked.",
+            "The severity of a tip says how much it matters in general, not that something is wrong here.",
             "This is a read-only capability - no changes are made to firewall configuration.",
             "Use 'skjoldr apply-profile' or 'skjoldr apply-ruleset' to implement changes."
         ]

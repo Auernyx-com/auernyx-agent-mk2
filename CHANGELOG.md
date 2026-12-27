@@ -1,5 +1,22 @@
 # Changelog
 
+## 2026-12-26 — Five small fixes: Feneris repeats, gitignore check, Skadi, firewall advice, scam filter
+
+- **A Feneris scan no longer opens the same infraction again and again.** While one is open, the same problem adds no second
+  one. A problem that changed (another lock reason, another cause of the Judgment, a newly broken receipt) is a new one.
+  - After a review, a problem that is still there or comes back is raised again. Broken receipts are not, as before.
+  - The answer still names every problem, also broken receipts that are already open (it left those out).
+    `infractions_raised` now counts only the new ones; `already_open` is new.
+  - With a damaged infraction log the scan saves nothing and says so (`log_problem`). It used to add to the broken file.
+  - A Judgment infraction that is open from before this version is raised once more, because the text now names the cause.
+- **`must_be_gitignored` is on in `config/vscode-policy.json`.** Without `.canon/` and `var/canon/` in `.gitignore`, writing
+  commands are refused (`canon_not_gitignored`). Check that file before updating an install.
+- **`skadi` refuses before any outside call** (`BRANCH_NOT_CONNECTED`), like `docker`. Its worker needs an admin token that
+  Auernyx doesn't have, so every scan was turned away. The scan code that couldn't work is gone.
+- **The firewall advice says what it is:** general advice, the same for everyone. It was called an analysis of your rules.
+- **The scam filter knows more word forms:** impersonating, impersonated, impersonator, phished, phisher, spearphishing and
+  similar, plus smishing and vishing. It reads the approval reason too, so a reason with one of these words is refused.
+
 ## 2026-12-26 — Lines cut off the end of the audit ledger are noticed
 
 - The hash of the newest entry of `logs/ledger.ndjson` is now kept in `.auernyx/ledger-tip.json`. If no entry has that hash,
