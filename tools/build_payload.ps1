@@ -1,4 +1,3 @@
-\
 # tools/build_payload.ps1
 # Creates a single-use updates payload from a staging folder of files.
 # Output: updates/incoming/<payloadId>/manifest.json + manifest.sha256 + files/<tree>
@@ -30,7 +29,9 @@ $payloadDir = Join-Path $IncomingRoot $PayloadId
 $filesDir = Join-Path $payloadDir "files"
 New-Item -ItemType Directory -Force -Path $filesDir | Out-Null
 
-$files = Get-ChildItem -Path $StagingRoot -Recurse -File
+# The full path, because it is cut off each file's full path below.
+$StagingRoot = (Get-Item -Force -LiteralPath $StagingRoot).FullName
+$files = @(Get-ChildItem -LiteralPath $StagingRoot -Recurse -File)
 if ($files.Count -eq 0) { throw "No files found in staging root." }
 
 $manifestFiles = @()

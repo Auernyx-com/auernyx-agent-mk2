@@ -4,7 +4,7 @@ Dependabot Governance Restoration Tool
 
 This tool generates retroactive intent files for merged Dependabot PRs that
 bypassed governance controls. It creates properly formatted intent JSON files
-marked as closed with governanceBreach amendments.
+marked as closed (as draft if they touch governance) with governanceBreach amendments.
 
 Usage:
   python3 tools/restore-dependabot-governance.py
@@ -20,24 +20,12 @@ import sys
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Dict, List, Optional, Tuple
-import os
+
+from intent_generator import NOT_REVIEWED, NOT_REVIEWED_NOTE, classify
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 INTENT_DIR = REPO_ROOT / "governance" / "alteration-program" / "intent"
-
-# Default runtime path prefixes for this repository's layout.
-# These are intentionally project-specific but can be overridden by setting
-# the DEPENDABOT_RUNTIME_PREFIXES environment variable to a comma-separated list,
-# e.g. "src/,core/,capabilities/,clients/".
-_default_runtime_prefixes: Tuple[str, ...] = ("src/", "core/", "capabilities/", "clients/")
-_env_runtime_prefixes = os.getenv("DEPENDABOT_RUNTIME_PREFIXES")
-if _env_runtime_prefixes:
-    RUNTIME_PREFIXES: Tuple[str, ...] = tuple(
-        prefix.strip() for prefix in _env_runtime_prefixes.split(",") if prefix.strip()
-    )
-else:
-    RUNTIME_PREFIXES = _default_runtime_prefixes
 
 
 def run_cmd(cmd: List[str], cwd: Optional[Path] = None, check: bool = True) -> Tuple[str, int]:
@@ -65,74 +53,6 @@ def generate_intent_id() -> str:
     return f"{timestamp_ms}-{random_hex}"
 
 
-def classify_dependency_change(package: str, changed_files: List[str]) -> Tuple[str, str]:
-    """
-    Classify dependency changes.
-
-    Returns (changeClass, riskClass)
-
-    Dependency updates are typically leaf changes (they don't modify architecture),
-    but major version bumps or updates impacting runtime paths carry higher risk.
-    """
-    # Check if this is a dev dependency or production dependency.
-    # We intentionally use a heuristic based on common JS/TS tooling packages so we
-    # don't need to parse package.json but still avoid hardcoding a tiny list.
-    dev_dep_prefixes = (
-        "@types/",
-        "eslint-config-",
-        "eslint-plugin-",
-        "babel-",
-    )
-    dev_dep_names = {
-        "typescript",
-        "ts-node",
-        "ts-jest",
-        "ts-loader",
-        "eslint",
-        "prettier",
-        "jest",
-        "vitest",
-        "mocha",
-        "chai",
-        "nyc",
-        "webpack",
-        "rollup",
-        "vite",
-        "babel",
-        "babel-cli",
-        "babel-core",
-        "babel-loader",
-        "lint-staged",
-        "husky",
-        "nodemon",
-    }
-    is_dev_dep = (
-        "@types" in package
-        or package in dev_dep_names
-        or any(package.startswith(prefix) for prefix in dev_dep_prefixes)
-    )
-
-    # Dependency updates are leaf changes (don't affect architecture)
-    # unless they're core runtime dependencies
-    if is_dev_dep:
-        return "leaf", "low"
-
-    # For production dependencies, raise risk if the change appears to touch runtime code.
-    # We intentionally use a simple heuristic based on common runtime directories so we
-    # don't need to know the full project layout. The prefixes are defined at module
-    # level (RUNTIME_PREFIXES) and are specific to this repository's structure.
-    touches_runtime = any(
-        any(path.startswith(prefix) for prefix in RUNTIME_PREFIXES)
-        for path in changed_files or []
-    )
-
-    if touches_runtime:
-        return "leaf", "medium"
-
-    # Production dependencies that only touch non-runtime files (e.g. lockfiles) stay low risk
-    return "leaf", "low"
-
-
 def generate_retroactive_intent(commit_sha: str, commit_info: Dict, dep_info: Dict) -> Dict:
     """Generate a retroactive intent file for a Dependabot commit."""
     intent_id = generate_intent_id()
@@ -140,11 +60,7 @@ def generate_retroactive_intent(commit_sha: str, commit_info: Dict, dep_info: Di
     now_iso = now.isoformat()
     now_date_iso = now.date().isoformat()
     
-    # Classify the change
-    change_class, risk_class = classify_dependency_change(
-        dep_info.get("package", ""),
-        commit_info.get("changed_files", [])
-    )
+    change_class, governance_impact = classify(commit_info.get("changed_files", []))
     
     # Build scope
     scope = {
@@ -153,15 +69,13 @@ def generate_retroactive_intent(commit_sha: str, commit_info: Dict, dep_info: Di
             f"Version: {dep_info['from_version']} → {dep_info['to_version']}",
             "Automated Dependabot dependency bump"
         ],
-        "out": [
-            "No code logic changes",
-            "No governance infrastructure changes",
-            "No capability modifications"
-        ]
+        "out": []
     }
     
     # Build evidence notes
     evidence_notes = f"""RETROACTIVE INTENT - GOVERNANCE BREACH REMEDIATION
+
+{NOT_REVIEWED_NOTE}
 
 This intent file was created retroactively for a Dependabot commit that merged
 without governance approval due to a bypass in the mk2-alteration-gate workflow.
@@ -197,19 +111,21 @@ Files Changed:
         "system": "auernyx-agent-mk2",
         "changeClass": change_class,
         "scope": scope,
-        "riskClass": risk_class,
-        "governanceImpact": False,  # Dependency updates don't change governance
+        "riskClass": NOT_REVIEWED,
+        "governanceImpact": governance_impact,
         "actorId": "dependabot-restoration",
         "createdAt": now_iso,
-        "status": "closed",  # Mark as closed since it's already merged
+        # Already merged, so closed. With governance impact, closing needs a receipt
+        # (scripts/mk2_alter.py close), so that one stays open.
+        "status": "draft" if governance_impact else "closed",
         "verification": {
-            "plan": f"Retroactive intent for merged Dependabot PR #{dep_info['pr_number']}. Dependency update was reviewed and merged.",
+            "plan": f"Retroactive intent for merged Dependabot PR #{dep_info['pr_number']}. {NOT_REVIEWED_NOTE}",
             "requiredChecks": [
                 "mk2-alteration-gate"
             ]
         },
         "evidence": {
-            "required": False,
+            "required": governance_impact,
             "receiptRefs": [],
             "notes": evidence_notes
         },

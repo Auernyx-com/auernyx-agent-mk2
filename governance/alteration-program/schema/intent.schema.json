@@ -72,7 +72,8 @@
       "enum": [
         "low",
         "medium",
-        "high"
+        "high",
+        "not_reviewed"
       ]
     },
     "governanceImpact": {

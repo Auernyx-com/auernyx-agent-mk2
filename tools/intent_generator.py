@@ -21,13 +21,16 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[1]
 INTENT_DIR = REPO_ROOT / "governance" / "alteration-program" / "intent"
 
-# Path classification for risk + layer determination
+# These tools only list the changed files. Nobody looked at what changed, so the
+# record says that instead of guessing a risk.
+NOT_REVIEWED = "not_reviewed"
+NOT_REVIEWED_NOTE = "Not reviewed: this tool only listed the changed files."
+
+# Path classification for the layer
 GOVERNANCE_PATHS  = ["governance/", ".github/workflows/"]
 CORE_PATHS        = ["core/", "src/core/"]
-TOOLS_PATHS       = ["tools/", "clients/"]
 DEPENDENCY_FILES  = ["package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml",
-                     "requirements.txt", "Cargo.toml", "Cargo.lock", "go.mod", "go.sum",
-                     ".github/dependabot.yml"]
+                     "requirements.txt", "Cargo.toml", "Cargo.lock", "go.mod", "go.sum"]
 
 
 def run(cmd: list[str]) -> str:
@@ -38,66 +41,39 @@ def run(cmd: list[str]) -> str:
 
 
 def get_changed_files(commit_sha: str) -> list[str]:
-    diff = run(["git", "diff-tree", "--no-commit-id", "-r", "--name-only", commit_sha])
-    return [f.strip() for f in diff.splitlines() if f.strip()]
+    # -z: without it, git puts quotes around names with special characters.
+    diff = run(["git", "diff-tree", "--no-commit-id", "-r", "-z", "--name-only", commit_sha])
+    return [f for f in diff.split("\0") if f]
 
 
-def classify(files: list[str]) -> tuple[str, str, bool]:
-    """Returns (changeClass, riskClass, governanceImpact)."""
-    governance_touched = any(
-        any(f.startswith(p) for p in GOVERNANCE_PATHS) for f in files
-    )
-    core_touched = any(
-        any(f.startswith(p) for p in CORE_PATHS) for f in files
-    )
-    tools_touched = any(
-        any(f.startswith(p) for p in TOOLS_PATHS) for f in files
-    )
-    dep_touched = any(
-        any(f == d or f.endswith("/" + d) for d in DEPENDENCY_FILES) for f in files
-    )
+def classify(files: list[str]) -> tuple[str, bool]:
+    """Returns (changeClass, governanceImpact), from the paths alone.
 
-    # changeClass: governance files → trunk, core/ → branch, deps/tools → leaf
-    if governance_touched:
-        change_class = "trunk"
-    elif core_touched:
-        change_class = "branch"
-    else:
-        change_class = "leaf"
-
-    # riskClass
-    if governance_touched:
-        risk_class = "medium"
-    elif core_touched:
-        risk_class = "medium"
-    else:
-        risk_class = "low"
-
-    return change_class, risk_class, governance_touched
+    No files (git lists none for a merge commit) means unknown, which counts as governance.
+    """
+    governance_touched = not files or any(f.startswith(p) for p in GOVERNANCE_PATHS for f in files)
+    core_touched = any(f.startswith(p) for p in CORE_PATHS for f in files)
+    change_class = "trunk" if governance_touched else "branch" if core_touched else "leaf"
+    return change_class, governance_touched
 
 
 def build_title(files: list[str], actor_id: str) -> str:
-    dep_files = [f for f in files if any(f.endswith(d) for d in ["package.json", "package-lock.json",
-                 "yarn.lock", "requirements.txt", "Cargo.toml", "go.mod"])]
-    if dep_files:
-        names = [Path(f).name for f in dep_files[:2]]
-        suffix = " and others" if len(dep_files) > 2 else ""
-        return f"Automated dependency update: {', '.join(names)}{suffix}"
+    names = [Path(f).name for f in files]
+    if all(n in DEPENDENCY_FILES for n in names):
+        suffix = " and others" if len(names) > 2 else ""
+        return f"Automated dependency update: {', '.join(names[:2])}{suffix}"
     return f"Automated update by {actor_id} ({len(files)} file(s) changed)"
 
 
-def build_scope(files: list[str], change_class: str, governance_impact: bool) -> dict:
+def build_scope(files: list[str]) -> dict:
     scope_in = list(dict.fromkeys(
         str(Path(f).parent) if Path(f).parent != Path(".") else f
         for f in files
-    )) or files
-
-    out = ["No manual source logic changes"]
-    if not governance_impact:
-        out.append("No governance file changes")
-    out.append("No API contract changes")
-
-    return {"in": scope_in[:8], "out": out}
+    ))
+    if len(scope_in) > 8:
+        scope_in = scope_in[:8] + [f"(+{len(scope_in) - 8} more)"]
+    # "out" would be a claim about what the commit does not touch.
+    return {"in": scope_in, "out": []}
 
 
 def make_intent_id() -> str:
@@ -113,7 +89,7 @@ def generate(commit_sha: str, actor_id: str) -> Path:
     if not files:
         raise SystemExit(f"No changed files found for commit {commit_sha}")
 
-    change_class, risk_class, governance_impact = classify(files)
+    change_class, governance_impact = classify(files)
     intent_id = make_intent_id()
     now = datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
 
@@ -122,18 +98,18 @@ def generate(commit_sha: str, actor_id: str) -> Path:
         "title":           build_title(files, actor_id),
         "system":          "dependency-management",
         "changeClass":     change_class,
-        "scope":           build_scope(files, change_class, governance_impact),
-        "riskClass":       risk_class,
+        "scope":           build_scope(files),
+        "riskClass":       NOT_REVIEWED,
         "governanceImpact": governance_impact,
         "actorId":         actor_id,
         "createdAt":       now,
         "status":          "draft",
         "verification": {
             "plan": (
-                f"Automated dependency update for commit {commit_sha[:12]}. "
+                f"{NOT_REVIEWED_NOTE} Commit {commit_sha[:12]}. "
                 f"Changed files: {', '.join(files[:5])}"
                 + (f" (+{len(files)-5} more)" if len(files) > 5 else "") +
-                ". Verify CI checks pass and no governance paths are unexpectedly modified."
+                "."
             ),
             "requiredChecks": ["mk2-alteration-gate", "typescript-compile"],
         },
@@ -141,6 +117,7 @@ def generate(commit_sha: str, actor_id: str) -> Path:
             "required":   governance_impact,
             "receiptRefs": [],
             "notes": (
+                f"{NOT_REVIEWED_NOTE}\n"
                 f"Auto-generated intent for {actor_id} commit {commit_sha}.\n"
                 f"Changed files ({len(files)}): {', '.join(files)}.\n"
                 f"Governance paths touched: {governance_impact}."

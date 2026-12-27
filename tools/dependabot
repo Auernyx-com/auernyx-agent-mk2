@@ -2,7 +2,7 @@
 import argparse, json, os, secrets, time
 from datetime import datetime, timezone
 
-INTENT_DIR = "governance/alteration-program/intent"
+from intent_generator import INTENT_DIR, NOT_REVIEWED, NOT_REVIEWED_NOTE, build_scope, build_title, classify, get_changed_files
 
 def now():
     return datetime.now(timezone.utc).isoformat().replace("+00:00", "Z")
@@ -23,24 +23,29 @@ def main():
     ap.add_argument("--actor-id", required=True)
     a = ap.parse_args()
 
+    files = get_changed_files(a.commit)
+    if not files:
+        raise SystemExit(f"No changed files found for commit {a.commit}")
+    change_class, governance_impact = classify(files)
+
     iid = new_intent_id()
     obj = {
         "intentId": iid,
-        "title": f"Automated dependency update {a.commit[:8]}",
+        "title": build_title(files, a.actor_id),
         "system": "auernyx-agent-mk2",
-        "changeClass": "leaf",
-        "scope": {"in": ["dependencies"], "out": []},
-        "riskClass": "low",
-        "governanceImpact": False,
+        "changeClass": change_class,
+        "scope": build_scope(files),
+        "riskClass": NOT_REVIEWED,
+        "governanceImpact": governance_impact,
         "actorId": a.actor_id,
         "commitRef": a.commit,
         "createdAt": now(),
-        "status": "in_review",
+        "status": "draft",
         "verification": {
-            "plan": "Automated dependency update via Dependabot.",
+            "plan": NOT_REVIEWED_NOTE,
             "requiredChecks": ["mk2-alteration-gate"]
         },
-        "evidence": {"required": False, "receiptRefs": [], "notes": ""},
+        "evidence": {"required": governance_impact, "receiptRefs": [], "notes": NOT_REVIEWED_NOTE},
         "amendments": []
     }
 
