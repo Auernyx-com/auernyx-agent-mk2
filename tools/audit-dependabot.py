@@ -78,8 +78,8 @@ def get_commit_info(commit_sha: str) -> Dict:
     body = '\n'.join(lines[5:]) if len(lines) > 5 else ""
     
     # Get changed files
-    files_output = run_git("diff-tree", "--no-commit-id", "--name-only", "-r", commit_sha)
-    changed_files = [f for f in files_output.split('\n') if f.strip()]
+    files_output = run_git("diff-tree", "--no-commit-id", "--name-only", "-r", "-z", commit_sha)
+    changed_files = [f for f in files_output.split('\0') if f]  # -z: names without quotes
     
     # Get merge info (is this a merge commit?)
     parents_output = run_git("rev-list", "--parents", "-n", "1", commit_sha)

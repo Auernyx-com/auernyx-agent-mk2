@@ -292,7 +292,7 @@ function Invoke-BranchWithReceipt {
   $entryRaw = $cfg.entry
   $entrySource = 'config'
   if ([string]::IsNullOrWhiteSpace($entryRaw)) {
-    $envName = ('AUERNYX_BRANCH_ENTRY_{0}' -f $BranchName.ToUpperInvariant())
+    $envName = ('AUERNYX_BRANCH_ENTRY_{0}' -f $BranchName.ToUpperInvariant().Replace('-', '_'))
     $envVal = [Environment]::GetEnvironmentVariable($envName)
     if (-not [string]::IsNullOrWhiteSpace($envVal)) {
       $entryRaw = $envVal

@@ -1,0 +1,9 @@
+{
+  "governance_record": "2026-12-27-branch-fix-group-j-pr3",
+  "authorization_logic": "Ghostwolf101 authorized via allowlist for branch fix/group-j-pr3: fix: payload builder, SQUAD branch setting, intent records (F46, F55, F59) (record committed by the author in the PR's first push, tools/open-pr.sh)",
+  "signature": "Ghostwolf101-2026-12-27-fix/group-j-pr3",
+  "authorizedBy": "Ghostwolf101",
+  "authorizedAt": "2026-12-27",
+  "reason": "fix/group-j-pr3: fix: payload builder, SQUAD branch setting, intent records (F46, F55, F59)",
+  "branch": "fix/group-j-pr3"
+}

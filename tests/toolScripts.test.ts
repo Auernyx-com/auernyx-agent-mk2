@@ -172,7 +172,7 @@ test("momentum: an apply that failed, or left no record of its own, fails", { sk
 
 test("Dependabot audit: without a working git it fails, and the restore script stops", { skip: !unix }, () => {
   const root = temp("audit");
-  copyIn(root, "tools/audit-dependabot.py", "tools/restore-dependabot-governance.py");
+  copyIn(root, "tools/audit-dependabot.py", "tools/restore-dependabot-governance.py", "tools/intent_generator.py");
   const python = which("python3");
   const audit = path.join(root, "tools", "audit-dependabot.py");
   const restore = path.join(root, "tools", "restore-dependabot-governance.py");
@@ -196,6 +196,80 @@ test("Dependabot audit: without a working git it fails, and the restore script s
   assert.equal(run(root, python, [restore, "--dry-run"]).code, 0);
   git(root, "commit", "-q", "--allow-empty", "-m", "bump x from 1.0.0 to 1.0.1");
   assert.equal(run(root, python, [audit]).code, 1);
+});
+
+// ─── Generated intent records ────────────────────────────────────────────────
+
+test("intent records: the three tools say that nobody reviewed the change, and claim nothing about it", { skip: !unix }, () => {
+  const python = which("python3");
+  const tools = ["tools/audit-dependabot.py", "tools/restore-dependabot-governance.py", "tools/intent_generator.py", "tools/dependabot"];
+  const schema = JSON.parse(fs.readFileSync(path.join(REPO, "governance/alteration-program/schema/intent.schema.json"), "utf8"));
+  for (const governance of [false, true]) {
+    const root = temp("intent");
+    copyIn(root, ...tools);
+    git(root, "init", "-q");
+    git(root, "add", "-A");
+    git(root, "commit", "-qm", "work");
+    // Looks like a small update of a dev package, but changes the source too.
+    put(root, "package.json", "{}");
+    put(root, "core/router.ts", "changed");
+    if (governance) put(root, "governance/règle.json", "{}"); // git quotes this name
+    git(root, "add", "package.json", "core", ...(governance ? ["governance"] : []));
+    git(root, "commit", "-qm", "bump prettier from 1.0.0 to 1.0.1 (#7)");
+    const sha = run(root, "git", ["rev-parse", "HEAD"]).out.trim();
+
+    const dir = path.join(root, "governance/alteration-program/intent");
+    for (const args of [["tools/dependabot", "--commit", sha, "--actor-id", "tester"], ["tools/intent_generator.py", "--commit", sha, "--actor-id", "tester"], ["tools/restore-dependabot-governance.py"]]) {
+      const label = `${args[0]} governance=${governance}`;
+      // From another folder: the record still belongs in the repo's own intent folder.
+      const r = run(path.join(root, "core"), python, [path.join(root, args[0]), ...args.slice(1)]);
+      assert.equal(r.code, 0, `${label}\n${r.out}`);
+      const files = fs.readdirSync(dir);
+      assert.equal(files.length, 1, label);
+      const text = fs.readFileSync(path.join(dir, files[0]), "utf8");
+      const intent = JSON.parse(text);
+      assert.equal(intent.riskClass, "not_reviewed", label);
+      assert.ok(schema.properties.riskClass.enum.includes(intent.riskClass), label);
+      assert.deepEqual(intent.scope.out, [], label);
+      assert.equal(intent.governanceImpact, governance, label);
+      assert.equal(intent.changeClass, governance ? "trunk" : "branch", label);
+      assert.equal(intent.evidence.required, governance, label);
+      // Governance records can only be closed with a receipt.
+      assert.equal(intent.status, args[0].includes("restore") && !governance ? "closed" : "draft", label);
+      assert.match(intent.verification.plan, /Not reviewed/, label);
+      assert.match(intent.evidence.notes, /Not reviewed/, label);
+      assert.doesNotMatch(text, /was reviewed|in_review|Automated dependency update/, label);
+      fs.rmSync(dir, { recursive: true });
+    }
+  }
+});
+
+// ─── Update payload builder ──────────────────────────────────────────────────
+
+test("payload builder: one file or many, full or relative folder, hidden files too, and the updater accepts the result", { skip: noPwsh }, () => {
+  const root = temp("payload");
+  git(root, "init", "-q");
+  put(root, "one/docs/a.md", "a");
+  put(root, "many/docs/a.md", "a");
+  put(root, "many/docs/sub/b.md", "b");
+  put(root, "many/docs/.hidden/.c", "c");
+  const cases: [string, string, string[]][] = [
+    ["p1", path.join(root, "one"), ["docs/a.md"]],
+    ["p2", path.join(root, "many"), ["docs/.hidden/.c", "docs/a.md", "docs/sub/b.md"]],
+    ["p3", "many/", ["docs/.hidden/.c", "docs/a.md", "docs/sub/b.md"]],
+    ["p4", "./one", ["docs/a.md"]],
+  ];
+  for (const [id, staging, want] of cases) {
+    const r = run(root, "pwsh", ["-NoProfile", "-File", path.join(REPO, "tools", "build_payload.ps1"), "-StagingRoot", staging, "-IncomingRoot", "updates/incoming", "-IntentId", "i1", "-PayloadId", id]);
+    assert.equal(r.code, 0, `${id}\n${r.out}`);
+    const manifest = JSON.parse(fs.readFileSync(path.join(root, "updates/incoming", id, "manifest.json"), "utf8"));
+    assert.deepEqual(manifest.files.map((f: any) => f.relPath).sort(), want, id);
+    for (const f of want) assert.ok(fs.existsSync(path.join(root, "updates/incoming", id, "files", f)), `${id} ${f}`);
+  }
+  const apply = run(root, "pwsh", ["-NoProfile", "-File", path.join(REPO, "tools", "apply_updates.ps1"), "-RepoRoot", root, "-QuarantineRoot", temp("quarantine"), "-ActorId", "t", "-PayloadId", "p3"]);
+  assert.equal(apply.code, 0, apply.out);
+  assert.equal(fs.readFileSync(path.join(root, "docs/sub/b.md"), "utf8"), "b");
+  assert.equal(fs.readFileSync(path.join(root, "docs/.hidden/.c"), "utf8"), "c");
 });
 
 // ─── Path and retired-word scans ─────────────────────────────────────────────
@@ -251,7 +325,8 @@ function branchRepo(baseline?: string, folder = "trunk") {
   };
   const dir = path.join(root, "artifacts", "receipts", "branches");
   return {
-    go: () => run(root, "pwsh", ["-NoProfile", "-File", path.join(root, "go.ps1")], env),
+    root,
+    go: (extra: Record<string, string> = {}) => run(root, "pwsh", ["-NoProfile", "-File", path.join(root, "go.ps1")], { ...env, ...extra }),
     ran: () => fs.existsSync(path.join(root, "ran.txt")),
     receipts: () => fs.readdirSync(dir).filter((f) => f.endsWith(".json")).map((f) => JSON.parse(fs.readFileSync(path.join(dir, f), "utf8").replace(/^\uFEFF/, ""))),
   };
@@ -269,6 +344,17 @@ test("branch launcher: no baseline script, or a failing one, means the branch do
     assert.equal(receipt.baseline.requested, true);
     assert.equal(receipt.execution.kind, "not_run");
   }
+});
+
+test("branch launcher: a name with a dash reads the documented setting, with an underscore", { skip: noPwsh }, () => {
+  const b = branchRepo();
+  copyIn(b.root, "config/branches.json"); // the real one: squad-bat has no entry
+  put(b.root, "go.ps1", `. "$PSScriptRoot/consumers/branches/lib/BranchInvoke.ps1"\n$r = Invoke-BranchWithReceipt -BranchName 'squad-bat'\nexit $r.exitCode`);
+  assert.equal(b.go().code, 2);
+  const r = b.go({ AUERNYX_BRANCH_ENTRY_SQUAD_BAT: path.join(b.root, "entry.ps1") });
+  assert.equal(r.code, 0, r.out);
+  assert.equal(b.ran(), true);
+  assert.equal(b.receipts()[0].branch.entrySource, "env");
 });
 
 test("branch launcher: a baseline without output works, a failure after the branch shows, receipts are never overwritten", { skip: noPwsh }, () => {

@@ -1,5 +1,22 @@
 # Changelog
 
+## 2026-12-26 — Three tools fixed: payload builder, SQUAD branch setting, intent records
+
+- **`tools/build_payload.ps1` runs again.** A stray backslash on its first line stopped the whole script. It also works now
+  with a single file, and with a relative folder path (that put the files under wrong paths and still said "PAYLOAD BUILT").
+  Hidden files are included; they were left out without a word.
+- **`AUERNYX_BRANCH_ENTRY_SQUAD_BAT` is read,** as `config/branches.json` says. Dashes in a branch name become underscores.
+  The spelling with a dash (`..._SQUAD-BAT`), which was never documented, no longer works.
+- **Generated intent records no longer claim checks that nobody did.** `tools/dependabot`, `tools/intent_generator.py` and
+  `tools/restore-dependabot-governance.py` write the risk as `not_reviewed` (new in the governance intent schema) and say that
+  they only listed the changed files. Before, they wrote things like "low" risk, "No code logic changes" or "reviewed and merged".
+  - Governance impact and change class come from the changed files. If git lists none (a merge commit), it counts as governance.
+    Then evidence is required, and the restore script writes "draft" instead of "closed", because closing needs a receipt.
+  - Files with special characters in their names are recognized, also by `tools/audit-dependabot.py`.
+  - `tools/dependabot` writes the status "draft" (it was "in_review") and stops if the commit has no changed files.
+    It always writes into its own repo, also when started from another folder.
+  - The setting `DEPENDABOT_RUNTIME_PREFIXES` is gone; it only fed the guessed risk. Old records are unchanged.
+
 ## 2026-12-26 — Docs and GitHub settings match what really happens
 
 - **Intent files are described as history.** `SECURITY.md`, `docs/mk2-capabilities.md` and the Copilot instructions said every
