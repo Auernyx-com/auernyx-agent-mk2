@@ -513,6 +513,9 @@ Returns:
 Headers:
 - `x-auernyx-secret: <shared secret>` (always required: yours, or the one saved in `.auernyx/daemon.secret`)
 
+Notes:
+- Rate limiting may return `rate_limited`. Plain `/health` has no limit.
+
 ### GET /ledger
 Purpose:
 - Read-only inspection of the append-only hash-chained ledger (for future dev inspection).

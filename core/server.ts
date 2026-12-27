@@ -1256,7 +1256,7 @@ function startLockedDaemon(repoRoot: string, instance: { release: () => void }, 
         }
 
         if (req.method === "GET" && (req.url === "/health" || req.url === "/health/detail")) {
-            if (req.url === "/health/detail" && !requireSecret(req, res, secret)) return;
+            if (req.url === "/health/detail" && (!checkRateLimit(req, res) || !requireSecret(req, res, secret))) return;
             const health = await computeTreeHealth(repoRoot, core.signing);
             const ok = health.root === "WITHIN_TOLERANCE"
                     && health.trunk === "WITHIN_TOLERANCE"

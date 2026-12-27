@@ -9,6 +9,8 @@ Only matters while signed approvals are on.
   a minute. After a bad answer, a command still checks again every time, so it sees at once that a broken ssh-keygen works again;
   `/health` can be up to a minute behind if no command ran.
 - **`/health/detail` checks the secret first.** Before, it did all its work and then answered 401.
+- **`/health/detail` has the same request limit as `/ledger` and `/config`** (429 `rate_limited`), so nobody can guess the secret
+  there as fast as they like. Plain `/health` needs no secret and has no limit, as before.
 
 ## 2026-12-26 — The first command after a cut ledger is refused too
 
