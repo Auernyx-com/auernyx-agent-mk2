@@ -855,7 +855,7 @@ test("incomplete receipts found one at a time still add up to an error", () => {
   const root = sealedRepo();
   const severities = [1, 2, 3].map((i) => {
     fs.mkdirSync(path.join(root, ".auernyx", "receipts", `${1000 + i}-aaaaaaaaaaaa`), { recursive: true });
-    return runSentinelScan(root, "s", { writeEnabled: true }).infractions.filter((x) => x.rule_id === "FENERIS.RECEIPT.INCOMPLETE").at(-1)?.severity; // the new one is last
+    return runSentinelScan(root, "s", { writeEnabled: true }).infractions.filter((x) => x.rule_id === "FENERIS.RECEIPT.INCOMPLETE").pop()?.severity; // the new one is last
   });
   assert.deepEqual(severities, ["warn", "warn", "error"]);
 });
